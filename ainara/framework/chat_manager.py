@@ -2449,8 +2449,9 @@ class ChatManager:
                             f"/user_skills/components/{component}/index.html"
                         )
 
-                    # Panel identity (#30, docs/proposals/nexus-panel-mode.md
-                    # §5): computed here once, vendor-agnostic — the frontend
+                    # Panel identity (#30, docs/architecture/
+                    # skill-ui-surfaces.md): computed here once,
+                    # vendor-agnostic — the frontend
                     # never re-derives it by path-splitting. Panels are
                     # singletons (component_path); views get one instance per
                     # skill-declared instance key, falling back to the query.

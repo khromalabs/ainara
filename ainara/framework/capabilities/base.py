@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional, Tuple
 
 # Valid surface modes for skills that declare a UI component
-# (docs/proposals/nexus-panel-mode.md, issue #29). Binary by design:
+# (docs/architecture/skill-ui-surfaces.md, issue #29). Binary by design:
 # two behaviors means two components.
 UI_MODES = ("view", "panel")
 

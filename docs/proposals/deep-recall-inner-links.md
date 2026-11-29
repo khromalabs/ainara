@@ -1,6 +1,6 @@
 # Proposal: Deep Recall Inner Links (AI-powered history search)
 
-**Status:** Draft — idea captured directly as a proposal; no issue opened yet (open one when implementation starts, per the proposals-first workflow in `AGENTS.md`).
+**Status:** Draft — idea captured directly as a proposal; no issue opened yet (open one when implementation starts, per the proposal workflow in `AGENTS.md`).
 **Author:** Rubén Gómez
 **Date:** 2026-11-27
 **Related:** `ainara/framework/deep_recall.py` (engine + CitationLedger), `ainara/orakle/skills/memory/deep_recall.py` (core skill), `docs/architecture/orakle-routing.md` (Skill/REST split), digest trail marker `_orakle_offload_digest_`

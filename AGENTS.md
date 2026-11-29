@@ -57,16 +57,16 @@ before proposing changes that cut against them.
   framework-computed and injected into the generation prompt as data —
   the model words the truth, it never computes or states numbers itself.
 
-### Tiered skills model (see `docs/proposals/optional-skills-registry.md`, Github issue #17)
+### Tiered skills model (decided in Github issue #17 — resolved via the
+Nexus market model; the separate curated-skills repo was discarded)
 - **Core skills** (`ainara/orakle/skills/`) must be universally useful: *would
   virtually every user expect it to just work on first run?* If not, it
-  belongs in the curated optional registry or the user's own directory.
+  belongs outside core — as a Nexus App or in the user's own directory.
 - **Core bloat directly degrades routing**: every discovered skill is a
   semantic-matcher candidate for every query. Keep core small.
 - **User skills** live in `user_skills.directory` (LLM-generated skills also go
-  there — never into core); curated optional skills will install to their own
-  directory. Capability-id prefixes (`user_`, future `opt_`) guarantee no
-  collision with core ids by construction.
+  there — never into core). Capability-id prefixes (`user_`, Nexus apps use
+  their own namespace) guarantee no collision with core ids by construction.
 - **Nexus Apps** are for complex bundles (UI components, licensing,
   multi-capability apps). One skill file + SKILL.md → skill tier; more than
   that → Nexus.
@@ -145,7 +145,7 @@ before proposing changes that cut against them.
   `asyncio.to_thread` inside `async run()`.
 - Skills with a UI component declare their surface mode with the
   `ui_mode` class attribute (`"view"` default, or `"panel"` for a
-  singleton living surface — see `docs/proposals/nexus-panel-mode.md`).
+  singleton living surface — see `docs/architecture/skill-ui-surfaces.md`).
   View-mode skills may set the reserved `instance_key` field in their
   result to control when a re-invocation updates an existing panel;
   panel-mode skills may set `close_panel: true` to ask the framework to
@@ -193,15 +193,22 @@ before proposing changes that cut against them.
 ### Repo conventions
 - `docs/` holds tracked, shareable documentation and proposals; `notes/` is
   the gitignored home for local working notes.
-- Proposals-first workflow: new ideas land as `docs/proposals/*.md` drafts
-  (status header, motivation, design sketch). A GitHub issue is opened only
-  when a proposal moves toward implementation — i.e. it would take real
-  time or many coordinated steps — and becomes the canonical
-  discussion/decision record from then on; the proposal is updated to
-  mirror the agreed decisions back. Small, self-evident changes need
-  neither.
-- Until an idea earns an issue, the proposal itself is the record: reference
-  it from code comments and commits instead of opening a tracking issue.
+- Proposals are for LONG-TERM work only: an idea earns a `docs/proposals/*.md`
+  draft (status header, motivation, design sketch) only when it spans multiple
+  sessions or needs coordinated steps. Everyday fixes, small refactors and
+  single-session changes NEVER get a proposal — just do them (a commit message
+  or code comment is enough of a record). A GitHub issue is opened only when a
+  proposal moves toward implementation and becomes the canonical
+  discussion/decision record from then on; the proposal is updated to mirror
+  the agreed decisions back.
+- Proposal hygiene: `docs/proposals/` holds only ACTIVE designs, never
+  history. When a proposal materializes in an implementation, either (a) its
+  durable content — decisions, contracts, architecture — is folded into the
+  appropriate `docs/` pages (e.g. `docs/architecture/`) with cross-references
+  updated, and the proposal file is deleted, or (b) if nothing durable remains,
+  it is simply deleted. An implemented proposal left in place is a corpse;
+  prune it in the same change that implements it. Abandoned proposals that
+  will not be pursued are deleted too (git history remembers them).
 
 ## Branching, PRs & Releases
 

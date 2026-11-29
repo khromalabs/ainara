@@ -1,6 +1,6 @@
 # Proposal: Deep Recall search quality — evidence, echo hygiene, fusion
 
-**Status:** Draft — idea captured directly as a proposal; no issue opened yet (open one when implementation starts, per the proposals-first workflow in `AGENTS.md`).
+**Status:** Draft — idea captured directly as a proposal; no issue opened yet (open one when implementation starts, per the proposal workflow in `AGENTS.md`).
 **Implementation status (2026-11-29):** §1.1 (P0 score-space fix) is implemented on the dev branch: `vector_base.py` contract, `chroma.py` normalization + probe, `vector_recipe.py` epoch, `_SemanticFloorBreaker`, guard tests. §1.2/§1.3 and §2 are design-only.
 **Author:** Rubén Gómez
 **Date:** 2026-11-29
