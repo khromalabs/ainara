@@ -239,15 +239,25 @@ class FasterWhisperSTT(STTBackend):
         self.condition_on_previous_text = optimal_config.get(
             "condition_on_previous_text", False
         )
-        self.initial_prompt = config_manager.get(
-            "stt.modules.faster_whisper.initial_prompt",
-            optimal_config.get("initial_prompt"),
-        )
+        # Session language (needed below to localize the initial prompt)
+        self.language = config_manager.get("stt.language", None)
 
-        # Load hotwords and repository configuration
-        self.hotwords = config_manager.get(
+        # Initial prompt in the session language; a user-set prompt wins
+        self.initial_prompt = config_manager.get(
+            "stt.modules.faster_whisper.initial_prompt", None
+        ) or self._default_initial_prompt()
+
+        # Hotwords: faster-whisper expects ONE comma-separated string, not
+        # a list (a list would break the transcribe() call when set)
+        raw_hotwords = config_manager.get(
             "stt.modules.faster_whisper.hotwords", []
         )
+        if isinstance(raw_hotwords, (list, tuple, set)):
+            self.hotwords = ", ".join(
+                str(w).strip() for w in raw_hotwords if str(w).strip()
+            )
+        else:
+            self.hotwords = str(raw_hotwords).strip()
 
         # Default to Systran (official) instead of guillaumekln
         repo_prefix = config_manager.get(
@@ -263,13 +273,14 @@ class FasterWhisperSTT(STTBackend):
             "stt.modules.faster_whisper.silence_duration_s", 2
         )
 
-        # If using CPU, set number of threads
+        # If using CPU, cap threads to leave headroom for Kokoro TTS and
+        # the chat LLM, which run concurrently with transcription
         if self.device == "cpu":
-            self.num_workers = optimal_config.get(
-                "cpu_threads", os.cpu_count() or 4
-            )
+            cores = optimal_config.get("cpu_threads") or os.cpu_count() or 4
+            self.num_workers = max(2, cores - 2)
             logger.info(
                 f"Using {self.num_workers} CPU threads for Faster-Whisper"
+                f" ({cores} cores, 2 reserved)"
             )
         else:
             self.num_workers = 1
@@ -284,7 +295,6 @@ class FasterWhisperSTT(STTBackend):
             f"beam_size={self.beam_size}, best_of={self.best_of}"
         )
         self.model = None
-        self.language = config_manager.get("stt.language", None)
 
     def load_model(self):
         """Load the model if not already loaded"""
@@ -393,6 +403,24 @@ class FasterWhisperSTT(STTBackend):
         """Clear the internal context buffer"""
         self.context_buffer.clear()
 
+    # Transcripts below this confidence are excluded from the dynamic
+    # prompt so a garbage transcription cannot reinforce itself
+    CONTEXT_PROMPT_FLOOR = 0.6
+
+    def _default_initial_prompt(self) -> str:
+        """Initial prompt in the session language (Whisper biases decoding
+        towards the language of the prompt text)."""
+        lang = (self.language or "en").lower()[:2]
+        prompts = {
+            "en": "Ainara is a personal AI assistant.",
+            "es": "Ainara es una asistente personal de IA.",
+            "fr": "Ainara est une assistante personnelle d'IA.",
+            "de": "Ainara ist eine persönliche KI-Assistentin.",
+            "pt": "Ainara é uma assistente pessoal de IA.",
+            "it": "Ainara è un'assistente personale di IA.",
+        }
+        return prompts.get(lang, prompts["en"])
+
     def _get_dynamic_prompt(self) -> str:
         """
         Combine base prompt with recent context.
@@ -481,14 +509,31 @@ class FasterWhisperSTT(STTBackend):
                 word_timestamps=self.word_timestamps,
                 condition_on_previous_text=self.condition_on_previous_text,
                 initial_prompt=current_prompt,  # [MODIFIED] Use dynamic prompt
-                hotwords=self.hotwords,  # [NEW] Add hotwords support
+                hotwords=self.hotwords or None,  # [NEW] Hotwords (string)
             )
 
-            # [MODIFIED] Process segments to extract text and calculate confidence
+            # [MODIFIED] Process segments with explicit anti-hallucination
+            # gates (mirrors faster-whisper's internal defaults so they are
+            # visible in our confidence / dynamic-prompt logic)
             text_segments = []
             min_confidence = 1.0  # Start at 100%
 
             for segment in segments:
+                # Silence-hallucination gate: high no_speech_prob
+                if segment.no_speech_prob > 0.6:
+                    logger.debug(
+                        "Dropped segment (no_speech_prob="
+                        f"{segment.no_speech_prob:.2f}): {segment.text!r}"
+                    )
+                    continue
+                # Repetition/loop gate: high compression ratio
+                if segment.compression_ratio > 2.4:
+                    logger.debug(
+                        "Dropped segment (compression_ratio="
+                        f"{segment.compression_ratio:.2f}):"
+                        f" {segment.text!r}"
+                    )
+                    continue
                 text_segments.append(segment.text)
                 # Convert log probability to linear probability (0.0 to 1.0)
                 segment_confidence = math.exp(segment.avg_logprob)
@@ -496,11 +541,18 @@ class FasterWhisperSTT(STTBackend):
                 if segment_confidence < min_confidence:
                     min_confidence = segment_confidence
 
-            transcript = " ".join(text_segments)
+            transcript = " ".join(text_segments).strip()
 
-            # [NEW] Update context buffer with the new result
-            if transcript.strip():
-                self.context_buffer.append(transcript.strip())
+            # An empty result (e.g. VAD filtered everything) is NOT a
+            # confident one: report 0.0, not the 1.0 the loop started at
+            if not transcript:
+                min_confidence = 0.0
+
+            # [NEW] Feed the dynamic prompt only above the confidence floor
+            # so low-confidence (garbage/hallucinated) transcriptions do not
+            # get reinforced into subsequent decodes
+            if transcript and min_confidence >= self.CONTEXT_PROMPT_FLOOR:
+                self.context_buffer.append(transcript)
 
             logger.info(
                 f"Detected language: {info.language} with probability"
