@@ -20,9 +20,56 @@
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 
+import numpy as np
+
+# --- Score-space contract ------------------------------------------------
+#
+# Every vector collection in this framework is written and queried in
+# ONE canonical score space, defined here:
+#
+#   1. Embeddings are L2-UNIT-NORMALIZED on write (add_documents) and
+#      the query vector is unit-normalized on read (search*).
+#   2. Collections use the squared-L2 distance metric (Chroma default).
+#      Between unit vectors, squared L2 = 2 - 2*cos(distance), so
+#      similarity_from_distance() recovers the true cosine similarity
+#      in [-1, 1] with ONE shared conversion.
+#
+# Consumers must NEVER convert distances by hand (the historical
+# `1 - dist/2` duplicated here and there is how an unnormalized index
+# silently invalidated every score in the system for over a year).
+# Import and use VectorStorageBackend.similarity_from_distance.
+#
+# Changing anything in this contract (metric, normalization, embedding
+# model) invalidates every existing collection: bump the recipe in
+# ainara/framework/vector_recipe.py so the mirror rebuilds, and run
+# scripts/test_vector_similarity_space.py.
+
+SCORE_SPACE_VERSION = "l2-unit"
+
+
+def to_unit_vector(vector) -> list:
+    """Project a raw embedding onto the unit sphere (contract step 1).
+
+    Zero vectors are returned unchanged (degenerate input; the
+    similarity they produce is meaningless but the write must not
+    crash)."""
+    arr = np.asarray(vector, dtype=float)
+    norm = float(np.linalg.norm(arr))
+    if norm == 0.0:
+        return arr.tolist()
+    return (arr / norm).tolist()
+
 
 class VectorStorageBackend(ABC):
     """Abstract base class for vector storage backends."""
+
+    @staticmethod
+    def similarity_from_distance(distance: float) -> float:
+        """Cosine similarity from a raw collection distance (contract
+        step 2). The SINGLE conversion point: valid because every
+        stored and queried vector is unit-normalized (see the
+        score-space contract above this class)."""
+        return 1.0 - (float(distance) / 2.0)
 
     @abstractmethod
     def add_documents(self, documents: List[Dict[str, Any]]) -> List[str]:

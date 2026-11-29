@@ -113,6 +113,59 @@ def group_extraction_turns(new_messages):
 STOPWORDS = set(SPACY_STOP_WORDS)
 
 
+class _SemanticFloorBreaker:
+    """Circuit breaker for the semantic injection floor (GREEN 2.0
+    §7.1).
+
+    The floor is a weak gate by doctrine — but a gate can also break.
+    Production incident 2026-11: the similarity formula was invalid
+    for the index's score space, every candidate scored below the
+    floor, and retrieval returned zero memories for days with nothing
+    louder than INFO lines. A sustained 100% prune is not a weak gate
+    doing its job; it is a defect, and it is mechanically detectable.
+
+    Policy: N consecutive retrievals that prune EVERY candidate (over
+    non-empty candidate sets) trip the breaker; the floor then fails
+    OPEN (is skipped) until any retrieval keeps at least one candidate,
+    which restores it. Candidate sets of zero prove nothing about the
+    floor and are ignored. """
+
+    def __init__(self, streak_limit: int = 5):
+        self._streak_limit = streak_limit
+        self._streak = 0
+        self._fail_open = False
+
+    @property
+    def active(self) -> bool:
+        """Whether the floor gate should be applied on this retrieval."""
+        return not self._fail_open
+
+    @property
+    def fail_open(self) -> bool:
+        return self._fail_open
+
+    def record(self, pruned: int, total: int) -> Optional[str]:
+        """Feed one retrieval's outcome (candidate count and how many
+        the floor pruned). Returns 'fail_open' on the transition to
+        fail-open, 'restored' on the transition back to active, else
+        None — the caller logs those transitions."""
+        if total <= 0:
+            return None
+        if pruned < total:
+            # The floor kept something: the score space is behaving.
+            transition = (
+                "restored" if self._fail_open else None
+            )
+            self._streak = 0
+            self._fail_open = False
+            return transition
+        self._streak += 1
+        if self._streak >= self._streak_limit and not self._fail_open:
+            self._fail_open = True
+            return "fail_open"
+        return None
+
+
 class GREENMemories:
     """Manages the user's semantic memories (beliefs, preferences, facts)."""
 
@@ -239,6 +292,11 @@ class GREENMemories:
         # lazily after any vocabulary change (see _refresh_topic_list).
         self._topic_cache: Optional[Tuple[List[str], np.ndarray]] = None
         self._topic_cache_lock = threading.Lock()
+
+        # Injection-floor circuit breaker (see _SemanticFloorBreaker):
+        # sustained 100% prunes fail open instead of silently blinding
+        # contextual retrieval.
+        self._floor_breaker = _SemanticFloorBreaker()
 
         # Check if we need to force a full rescan of chat history
         self._check_and_force_rescan()
@@ -1599,15 +1657,24 @@ class GREENMemories:
                         f" {memory_topic}, x{topic_boost_mult:.2f})"
                     )
 
-                # For normalized vectors, cosine similarity can be calculated from
-                # squared L2 distance using: 1 - (distance / 2)
-                semantic_score = 1 - (score / 2)
+                # Score-space contract (vector_base): the collection
+                # stores unit-normalized vectors under squared L2, so
+                # this recovers the true cosine similarity in [-1, 1].
+                semantic_score = self.vector_storage.similarity_from_distance(
+                    score
+                )
 
                 # GREEN 2.0 §7.1 — semantic-only injection floor (weak gate,
                 # strong ordering): applied BEFORE boosts and the combined
                 # score, so importance/recency can no longer carry unrelated
-                # memories into the injection block.
-                if semantic_score < self.scoring_config["semantic_floor"]:
+                # memories into the injection block. Gated by the circuit
+                # breaker: a sustained 100% prune is a score-space defect,
+                # not a weak gate doing its job — fail open instead.
+                if (
+                    self._floor_breaker.active
+                    and semantic_score
+                    < self.scoring_config["semantic_floor"]
+                ):
                     pruned_count += 1
                     continue
 
@@ -1655,6 +1722,26 @@ class GREENMemories:
 
                 ranked_memories.append((memory, combined_score))
 
+            transition = self._floor_breaker.record(
+                pruned_count, len(results_with_distances)
+            )
+            if transition == "fail_open":
+                logger.critical(
+                    "SEMANTIC FLOOR DISABLED (fail-open): %d consecutive"
+                    " retrievals pruned 100%% of their candidates. The"
+                    " score space is almost certainly broken (formula"
+                    " vs metric/normalization mismatch — see the"
+                    " score-space contract in"
+                    " framework/storage/vector_base.py). The floor is"
+                    " skipped until a retrieval keeps at least one"
+                    " candidate.",
+                    self._floor_breaker._streak_limit,
+                )
+            elif transition == "restored":
+                logger.info(
+                    "Semantic floor restored: a retrieval kept"
+                    " candidates again."
+                )
             if pruned_count:
                 logger.info(
                     f"Semantic floor {self.scoring_config['semantic_floor']}"

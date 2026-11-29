@@ -231,17 +231,32 @@ class TestVectorRecipe(unittest.TestCase):
         self.assertEqual(data["models"]["chat"], "model-a")
 
     def test_legacy_v2_marker_compat(self):
-        """Pre-v3 markers carried a single global recipe_version=2: the
-        chat schema did not change since, so chat stays current, while
-        the profile family reads as stale (it needs the v3 epoch
-        mirrors) and will rebuild once."""
+        """Pre-v3 markers carried a single global recipe_version=2 and
+        no score-space epoch: under the current recipes (chat v3,
+        profile v4 — unit-normalized embeddings, score-space
+        "l2-unit") BOTH families read as stale and rebuild. That is
+        exactly how the 2026-11 score-space migration reaches indexes
+        built before it: stale by marker, rebuilt from the relational
+        source of truth, no data at risk."""
         with open(os.path.join(self.tmpdir, ".vector_recipe"), "w") as f:
             json.dump({
                 "recipe_version": 2,
                 "models": {"chat": "model-a", "profile": "model-a"},
             }, f)
-        self.assertTrue(is_current(self.tmpdir, "chat", "model-a"))
+        self.assertFalse(is_current(self.tmpdir, "chat", "model-a"))
+        self.assertIn(
+            "recipe version",
+            stale_reason(self.tmpdir, "chat", "model-a"),
+        )
         self.assertFalse(is_current(self.tmpdir, "profile", "model-a"))
+
+    def test_marked_current_under_new_recipes(self):
+        """Marking both families current under the v3/v4 recipes (which
+        record the score-space epoch) makes both current."""
+        mark_current(self.tmpdir, "chat", "model-a")
+        mark_current(self.tmpdir, "profile", "model-a")
+        self.assertTrue(is_current(self.tmpdir, "chat", "model-a"))
+        self.assertTrue(is_current(self.tmpdir, "profile", "model-a"))
 
     def test_profile_needs_v3(self):
         """A v2-era chat-only marker must not satisfy the profile

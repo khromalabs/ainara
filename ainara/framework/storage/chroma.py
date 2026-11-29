@@ -22,9 +22,15 @@ import os
 import uuid
 from typing import Any, Dict, List, Optional
 
+import numpy as np
+
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-from .vector_base import VectorStorageBackend
+from .vector_base import (
+    SCORE_SPACE_VERSION,
+    VectorStorageBackend,
+    to_unit_vector,
+)
 
 from ainara.framework.config import config
 
@@ -88,6 +94,67 @@ class ChromaVectorStorage(VectorStorageBackend):
             f" {collection_name}"
         )
 
+        # Mechanical score-space probe (vector_base contract): detect a
+        # collection built under a different contract (unnormalized
+        # vectors, different embedding model/pooling) LOUDLY at startup
+        # instead of silently invalidating every similarity score. One
+        # embed call; runs only when the collection is non-empty.
+        self._verify_score_space()
+
+    def _verify_score_space(self) -> bool:
+        """Verify the live collection follows the score-space contract:
+        stored vectors are unit-normalized AND re-embedding a stored
+        text reproduces its direction (catches both a stale unnormalized
+        index and embedding-model drift). Logs CRITICAL and returns
+        False on violation; never raises."""
+        try:
+            if self.collection.count() == 0:
+                return True
+            got = self.collection.get(
+                limit=1, include=["documents", "embeddings"]
+            )
+            stored = np.asarray(got["embeddings"][0], dtype=float)
+            norm = float(np.linalg.norm(stored))
+            fresh = to_unit_vector(
+                next(self.embedding_model.embed([got["documents"][0]]))
+            )
+            direction = float(
+                np.dot(stored, np.asarray(fresh)) / (norm + 1e-12)
+            )
+            if abs(norm - 1.0) > 0.01:
+                logger.critical(
+                    "SCORE SPACE VIOLATION in collection %r: stored"
+                    " vectors are not unit-normalized (norm=%.3f). Every"
+                    " similarity score against this collection is"
+                    " invalid — the mirror needs a rebuild (bump the"
+                    " vector recipe, family versions in"
+                    " vector_recipe.FAMILY_RECIPES)."
+                    " score_space=%s",
+                    self.collection_name, norm, SCORE_SPACE_VERSION,
+                )
+                return False
+            if direction < 0.95:
+                logger.critical(
+                    "SCORE SPACE VIOLATION in collection %r: stored"
+                    " vector does not reproduce its text under the"
+                    " current embedding model (cos=%.3f). The embedding"
+                    " model or pooling changed after this index was"
+                    " built — bump the vector recipe to force a rebuild."
+                    " score_space=%s",
+                    self.collection_name, direction, SCORE_SPACE_VERSION,
+                )
+                return False
+            return True
+        except Exception:
+            # The probe is an enhancement, never a gate: a failure to
+            # verify must not break storage (fail to silence is wrong
+            # here, but failing the constructor is worse).
+            logger.exception(
+                "SCORE SPACE probe failed on collection %r; treating as"
+                " passed.", self.collection_name,
+            )
+            return True
+
     def add_text(self, text: str, metadata: Dict[str, Any]) -> str:
         """Add a single text to vector database"""
         doc = {"page_content": text, "metadata": metadata}
@@ -118,7 +185,11 @@ class ChromaVectorStorage(VectorStorageBackend):
                 if not isinstance(value, (str, int, float, bool)):
                     meta[key] = str(value)
 
-        embeddings = [e.tolist() for e in self.embedding_model.embed(texts)]
+        embeddings = [
+            # Score-space contract (vector_base): write unit vectors.
+            to_unit_vector(e)
+            for e in self.embedding_model.embed(texts)
+        ]
 
         self.collection.upsert(
             embeddings=embeddings,
@@ -187,7 +258,9 @@ class ChromaVectorStorage(VectorStorageBackend):
             List of search results
         """
         query_embedding = [
-            e.tolist() for e in self.embedding_model.embed([query])
+            # Score-space contract (vector_base): query unit vectors.
+            to_unit_vector(e)
+            for e in self.embedding_model.embed([query])
         ]
 
         results = self.collection.query(
@@ -211,9 +284,9 @@ class ChromaVectorStorage(VectorStorageBackend):
                         "role": metadata.get("role", "unknown"),
                         "content": results["documents"][0][i],
                         "metadata": metadata,
-                        "similarity": (
-                            1 - (results["distances"][0][i] / 2)
-                        ),  # Convert squared L2 distance to cosine similarity
+                        "similarity": self.similarity_from_distance(
+                            results["distances"][0][i]
+                        ),
                     }
                 )
         return formatted_results
@@ -243,7 +316,9 @@ class ChromaVectorStorage(VectorStorageBackend):
             List of tuples, where each tuple contains a result dictionary and its distance score.
         """
         query_embedding = [
-            e.tolist() for e in self.embedding_model.embed([query])
+            # Score-space contract (vector_base): query unit vectors.
+            to_unit_vector(e)
+            for e in self.embedding_model.embed([query])
         ]
 
         results = self.collection.query(

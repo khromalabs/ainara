@@ -35,12 +35,29 @@ embedding models:
 - "chat": conversation-log collections.
     v2: numeric "timestamp_ts" epoch mirror for date-scoped semantic
     search.
+    v3: unit-normalized embeddings (score-space epoch "l2-unit",
+    see ainara/framework/storage/vector_base.py). Collections built
+    before v3 carry unnormalized vectors: every similarity score
+    against them is invalid (the 2026-11 incident where the semantic
+    floor pruned 100% of candidates for days).
 - "profile": GREEN memory collections.
     v3: numeric "created_ts"/"updated_ts" epoch mirrors for
     date-scoped memory retrieval.
+    v4: unit-normalized embeddings (same score-space epoch as chat v3).
 
 A family whose recipe entry is missing or stale must rebuild its
 collections before its indexes can be considered current.
+
+Migration policy (what forces a rebuild vs what does not):
+
+- Changes to the VECTOR ITSELF — embedding model, normalization,
+  distance metric — always rebuild. Bump the family version AND
+  SCORE_SPACE_VERSION when the contract changes; both are checked.
+- Changes to METADATA SHAPE should prefer additive fields with an
+  in-place backfill (collection.update on ids, no re-embedding,
+  minutes instead of a full embedding pass) — reserve the rebuild for
+  the vector itself. Only bump the family version when backfill is
+  genuinely impossible.
 
 The marker is advisory state for the rebuild decision only — no data
 lives in it, and losing it merely triggers a (harmless) rebuild.
@@ -56,9 +73,14 @@ logger = logging.getLogger(__name__)
 # Per-family metadata schema versions. Bump a family's version whenever
 # its vector metadata shape changes; only that family rebuilds.
 FAMILY_RECIPES = {
-    "chat": 2,
-    "profile": 3,
+    "chat": 3,
+    "profile": 4,
 }
+
+# Score-space epoch (see ainara/framework/storage/vector_base.py):
+# normalization + metric + conversion contract, shared by ALL
+# families. Changing it invalidates every collection everywhere.
+SCORE_SPACE_VERSION = "l2-unit"
 
 MARKER_FILENAME = ".vector_recipe"
 
@@ -103,10 +125,12 @@ def is_current(
     vector_db_path: str, family: str, embedding_model: str
 ) -> bool:
     """Whether the family's collections were built with the current
-    recipe (schema version + embedding model)."""
+    recipe (schema version + embedding model + score-space epoch)."""
     marker = read_marker(vector_db_path)
     recipes = _family_recipes(marker)
     if recipes.get(family) != FAMILY_RECIPES.get(family):
+        return False
+    if marker.get("score_space") != SCORE_SPACE_VERSION:
         return False
     models = marker.get("models")
     return isinstance(models, dict) and models.get(family) == embedding_model
@@ -126,6 +150,7 @@ def mark_current(
     models[family] = embedding_model
     marker["recipes"] = recipes
     marker["models"] = models
+    marker["score_space"] = SCORE_SPACE_VERSION
     try:
         path = _marker_path(vector_db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,6 +172,11 @@ def stale_reason(
         return (
             f"recipe version {recipes.get(family)!r} != {expected}"
             f" for family {family!r}"
+        )
+    if marker.get("score_space") != SCORE_SPACE_VERSION:
+        return (
+            f"score space {marker.get('score_space')!r} !="
+            f" {SCORE_SPACE_VERSION!r} (score-space contract change)"
         )
     models = marker.get("models")
     if not isinstance(models, dict) or models.get(family) != embedding_model:
