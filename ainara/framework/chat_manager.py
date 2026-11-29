@@ -166,6 +166,13 @@ class ChatManager:
 
         self.max_guardrail_retries = config.get("guardrails.max_retries", 2)
         self._orakle_trailing_text_violation = False
+        # Per-turn Orakle syntax reminder (see system_hint block in
+        # chat_completion): counters intent-without-tag drift on
+        # instruction-weak models. Disable to rely on the system prompt
+        # and the history trace records alone.
+        self.orakle_syntax_hint_enabled = config.get(
+            "orakle.context.syntax_hint", True
+        )
         # --- Memory Decay Tracking (persisted between sessions) ---
         self.memory_decay_interval = config.get(
             "memories.decay_interval_turns", 5
@@ -2265,6 +2272,25 @@ class ChatManager:
                     " your Orakle commands."
                 )
 
+            # --- Orakle syntax salience hint ---
+            # The system prompt teaches the tag format, but only the
+            # system prompt does: executed commands live in history as
+            # _orakle_command_trace_ records (never as tags), and long
+            # small-talk stretches erode the prompt's salience on
+            # instruction-weak models, which then narrate the intent in
+            # prose and never emit a tag (or worse, claim having
+            # executed). One line at the highest-salience position
+            # (end of the last user message) counters that drift.
+            if self.orakle_syntax_hint_enabled:
+                system_hint_content += (
+                    "\n\nORAKLE REMINDER: To execute anything real, emit a"
+                    " well-formed <orakle>...</orakle> tag — prose alone"
+                    " executes nothing. Lines beginning with"
+                    " _orakle_command_trace_ in this conversation are"
+                    " framework-written records of past executions, never"
+                    " a format to imitate."
+                )
+
             # --- Pending consent card (#26 P2 conversational close) ---
             # The last unanswered consent marker in history + a live
             # registry entry mean the card is still on screen. The model
@@ -2526,6 +2552,19 @@ class ChatManager:
                     processed_answer += chunk
                     continue
 
+                # Command trace record: mechanical history-bound record
+                # of an executed command (_orakle_command_trace_|skill_id
+                # |query). Persisted wholesale so later turns see the
+                # executed-command format in the model's own history,
+                # never streamed as live text, never spoken — Polaris
+                # renders it as the skill pill from history.
+                if (
+                    isinstance(chunk, str)
+                    and "_orakle_command_trace_" in chunk
+                ):
+                    processed_answer += chunk
+                    continue
+
                 processed_answer += chunk
 
                 # Route chunk to the correct buffer based on current parsing mode
@@ -2669,15 +2708,26 @@ class ChatManager:
         finally:
             # Always add the processed answer to chat history, even if it's empty or an error
             if processed_answer:
+                # Live-only signals out of the persisted record: the
+                # loading signal is a UI/agent-loop channel (skill pill,
+                # loading event) that leaked into history until the
+                # _orakle_command_trace_ record became the single
+                # persisted trace of an execution. Strip it here so the
+                # marker never reaches the model as an imitable token.
+                persisted_answer = re.sub(
+                    r"_orakle_loading_signal_\|[^\n]*\n?",
+                    "",
+                    processed_answer,
+                )
                 # Add the processed answer to chat history
                 self.llm.add_msg(
-                    processed_answer, self.chat_history, "assistant"
+                    persisted_answer, self.chat_history, "assistant"
                 )
 
-                # Log assistant response to chat memory
+                # Log assistant response to chat memory.
                 # Log assistant response to chat memory.
                 if self.memory_enabled and self.chat_memory and save_to_memory:
-                    self.chat_memory.add_entry(processed_answer, "assistant")
+                    self.chat_memory.add_entry(persisted_answer, "assistant")
             else:
                 # If there's no processed answer, add a placeholder
                 yield ndjson(
@@ -2896,14 +2946,15 @@ class ChatManager:
                 if (
                     "_orakle_consent_decision_" in chunk
                     or "_orakle_offload_digest_" in chunk
+                    or "_orakle_command_trace_" in chunk
                     or "_orakle_status_" in chunk
                     or "_orakle_agent_dossier_" in chunk
                 ):
                     # Mechanical records (#26 P2 / #37 / #35): the consent
-                    # decision, the offload digest, the status pills and
-                    # the agent report trail ride the segment's transcript
-                    # but are never spoken — they are records, not
-                    # utterances.
+                    # decision, the offload digest, the command trace,
+                    # the status pills and the agent report trail ride
+                    # the segment's transcript but are never spoken —
+                    # they are records, not utterances.
                     processed_answer += chunk
                     continue
                 if "_orakle_agent_progress_" in chunk or (

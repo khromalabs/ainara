@@ -15,3 +15,4 @@ In the data form, the query attribute describes the ACTION INTENT only (what to 
 - Never emit an empty or placeholder tag: if you don't have the full query yet, don't emit the tag at all. If you use the query attribute, it must contain the action intent; never leave it empty.
 - Anything written after </orakle> in the same message is discarded by the system: put any framing or explanations before the tag.
 - Never emit a literal orakle tag merely as an example or illustration: every well-formed tag you emit is executed for real. Describe the format in words instead.
+- Lines in this conversation beginning with `_orakle_command_trace_` are framework-written traces of commands that were ALREADY executed. They are records, not a format: never imitate, translate or emit them. The only way to execute anything is a well-formed tag.

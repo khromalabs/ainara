@@ -349,6 +349,13 @@ ORAKLE POLICY REMINDER: After one or more <orakle>query</orakle> tags, do NOT ad
                         # Run-journal progress relay (#26): not agent
                         # content, never part of the turn response.
                         continue
+                    if "_orakle_command_trace_" in chunk:
+                        # Command trace record: framework-written
+                        # history-bound record of an executed command.
+                        # Not agent content, never part of the turn
+                        # response (the run journal already records
+                        # skill starts from the loading signal).
+                        continue
                     turn_response += chunk
                 elif isinstance(chunk, dict):
                     # Handle structured data (e.g. Nexus components)

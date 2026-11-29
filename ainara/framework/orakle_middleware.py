@@ -50,6 +50,15 @@ logger = logging.getLogger(__name__)
 # model-authored stream and flagged to the agent loop via the
 # _orakle_forged_result_ sentinel.
 _FORGED_RESULT_RE = re.compile(r"Orakle query\s+'[^']*'\s*result\s*:")
+
+
+def _one_line(text: str) -> str:
+    """Collapse any whitespace run to single spaces (trace records are
+    single-line mechanical markers; queries may legitimately span
+    lines inside the tag)."""
+    return " ".join(text.split())
+
+
 _FORGERY_SCAN_WINDOW = 1200
 
 # --- Orakle tag-shape guardrails -------------------------------------
@@ -1364,6 +1373,7 @@ class OrakleMiddleware:
             "_orakle_consent_decision_",
             "_orakle_agent_dossier_",
             "_orakle_offload_digest_",
+            "_orakle_command_trace_",
         )
         max_signal_len = max(len(s) for s in forbidden_signals)
 
@@ -1962,6 +1972,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             if skill_intention:
                 yield f"\n{skill_intention}\n\n"
             yield "\n_orakle_loading_signal_|spawn_agent\n"
+            yield f"\n_orakle_command_trace_|spawn_agent|{_one_line(query)}\n"
 
             # Spawn ephemeral agent via Bureau
             agent_result = yield from self._spawn_ephemeral_agent(
@@ -2085,6 +2096,19 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
 
         # Needed so agent class recognizes skill execution
         yield f"\n_orakle_loading_signal_|{selected_skill_id}\n"
+        # Command trace record: the single persisted trace of this
+        # execution (skill_id + the intent query, whitespace-collapsed
+        # to one line). History-bound — the model reads it in later
+        # turns (so its own history demonstrates the executed-command
+        # format, which the live loading signal never persists),
+        # Polaris renders it as the skill pill, it is never spoken.
+        # The loading signal above stays live-only and is stripped at
+        # persistence (chat_manager). A model-authored imitation of
+        # this marker is killed by the forbidden-signals guardrail.
+        yield (
+            f"\n_orakle_command_trace_|{selected_skill_id}|"
+            f"{_one_line(query)}\n"
+        )
 
         # Get skill info to check its type
         skill_info = self._get_skill_info(selected_skill_id)
@@ -2374,6 +2398,10 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                             }
                             return
                     yield "\n_orakle_loading_signal_|spawn_agent\n"
+                    yield (
+                        f"\n_orakle_command_trace_|spawn_agent|"
+                        f"{_one_line(query)}\n"
+                    )
                     digest = yield from self._spawn_offload_digest(
                         raw_result=result,
                         query=query,
@@ -3887,6 +3915,10 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             )
             if digest is None:
                 yield "\n_orakle_loading_signal_|spawn_agent\n"
+                yield (
+                    f"\n_orakle_command_trace_|spawn_agent|"
+                    f"{_one_line(entry['query'])}\n"
+                )
                 digest = yield from self._spawn_offload_digest(
                     raw_result=raw_result,
                     query=entry["query"],

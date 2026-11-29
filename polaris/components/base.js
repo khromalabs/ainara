@@ -265,6 +265,18 @@ class BaseComponent extends HTMLElement {
             return `%%CODEBLOCK${blockIndex++}%%`;
         });
 
+        // Command trace records: the persisted trace of an executed
+        // command (_orakle_command_trace_|skill_id|query). Rendered as
+        // the same skill pill as the legacy loading-signal markers,
+        // with the executed query in the tooltip. Framework-written
+        // (model-authored imitations are killed by the guardrail),
+        // so what is rendered here is trustworthy.
+        text = text.replace(/_orakle_command_trace_\|([^|\n]+)\|([^\n]+)/gm, (text, skill, query) => {
+            const tooltip = query.replace(/"/g, "&quot;").replace(/\s+/g, " ").trim();
+            codeBlocks.push(`<span class="orakle-skill" title="Orakle command: ${tooltip}">${skill}</span>`);
+            return `%%CODEBLOCK${blockIndex++}%%`;
+        });
+
         // Consent-card mechanical records (#26 P2): rendered as
         // receipts, never raw — the history view is for final users.
         // The markers are framework-written (model output is killed by
