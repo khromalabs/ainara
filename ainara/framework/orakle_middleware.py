@@ -3229,8 +3229,8 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         while polling — for every readable state, not only RUNNING: the
         terminal states carry the same journal, and a cancellation
         report must reach the com-ring even when it lands together with
-        the kill. ``skill_start`` entries (#35) give live per-step
-        labels while a long skill executes.
+        the kill. ``skill_start`` entries (#35) give live per-
+        execution labels (skill + intent) while a long skill executes.
 
         Returns the agent's response text, the AGENT_CANCELLED sentinel
         when the run was stopped by a user cancel (#35), or None on
@@ -3268,12 +3268,23 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                             f"\n_orakle_agent_progress_|{agent_id}|{label}\n"
                         )
                     elif entry_type == "skill_start":
+                        # One journaled label per execution: skill plus
+                        # the intent query from the command trace, so
+                        # the com-ring shows WHAT the skill is used
+                        # for — repeated use of one skill must not
+                        # read as a stuck label (#35). Plain fallback
+                        # if the intent is missing.
                         skill = entry.get("skill")
                         if skill:
+                            label = f"Using {skill}"
+                            intent = entry.get("intent")
+                            if intent:
+                                label += f": {intent}"
                             yield (
                                 f"\n_orakle_agent_progress_|{agent_id}|"
-                                f"Using {skill}\n"
+                                f"{label}\n"
                             )
+
                     elif entry_type == "cancelled":
                         cancelled = True
                 seen_journal = len(journal)

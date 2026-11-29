@@ -215,6 +215,7 @@ class Agent:
 
         # Track execution metadata
         skills_executed = []
+        last_intent = {}
 
         # Build skills hint text from available capabilities
         skills_names = [
@@ -321,16 +322,10 @@ ORAKLE POLICY REMINDER: After one or more <orakle>query</orakle> tags, do NOT ad
                                 skills_executed.append(skill_id)
                             if skill_id not in turn_skills:
                                 turn_skills.append(skill_id)
-                                # Live step labels (#35): journal the skill
-                                # start the moment it passes through, so the
-                                # com-ring shows what the agent is doing
-                                # WHILE a long skill executes — not only
-                                # after the turn ends. Once per turn per
-                                # skill: repeated relays of the same label
-                                # add nothing.
-                                self._journal(
-                                    "skill_start", skill=skill_id
-                                )
+                        # No live journaling here: the intent rides in
+                        # the command trace right behind this signal,
+                        # and THAT is the one journaled label — skill
+                        # plus intent, nothing flickers on the com-ring.
                         skill_executed = True
                         # Everything the middleware yields from now on is
                         # system-injected (results); model-authored text
@@ -355,6 +350,45 @@ ORAKLE POLICY REMINDER: After one or more <orakle>query</orakle> tags, do NOT ad
                         # Not agent content, never part of the turn
                         # response (the run journal already records
                         # skill starts from the loading signal).
+                        # The intent query rides in the trace
+                        # (skill_id|intent): journal it as a follow-up
+                        # label so the com-ring shows WHAT the agent is
+                        # using the skill for, not just which skill —
+                        # repeated use of one skill otherwise reads as
+                        # a stuck "Using search_web" (#35).
+                        # The intent query rides in the trace
+                        # (skill_id|intent): journal ONE label per
+                        # execution — skill plus intent — so the
+                        # com-ring shows WHAT the agent is using the
+                        # skill for; repeated use of one skill
+                        # otherwise reads as a stuck label (#35).
+                        if chunk.count("|") >= 2:
+                            _, trace_skill, trace_intent = chunk.split(
+                                "|", 2
+                            )
+                            trace_skill = trace_skill.strip()
+                            # 60 chars max: the com-ring status line is
+                            # narrow — the intent must fit beside the
+                            # skill name. Cut on a word boundary and
+                            # mark the cut with an ellipsis so the UI
+                            # reads as "there is more", not as a
+                            # complete sentence that happens to end
+                            # mid-thought.
+                            trace_intent = " ".join(trace_intent.split())
+                            if len(trace_intent) > 60:
+                                trace_intent = (
+                                    trace_intent[:60]
+                                    .rsplit(" ", 1)[0]
+                                    .rstrip(" ,;:-")
+                                    + "…"
+                                )
+                            if trace_skill and trace_intent:
+                                last_intent[trace_skill] = trace_intent
+                                self._journal(
+                                    "skill_start",
+                                    skill=trace_skill,
+                                    intent=trace_intent,
+                                )
                         continue
                     turn_response += chunk
                 elif isinstance(chunk, dict):
@@ -420,11 +454,19 @@ ORAKLE POLICY REMINDER: After one or more <orakle>query</orakle> tags, do NOT ad
             # offload digestion agent) fall back to a trimmed excerpt of
             # the turn's own output so the com-ring can show the stage.
             if turn_skills:
-                turn_label = f"Using {turn_skills[-1]}"
+                # Keep the turn label continuous with the live label:
+                # same skill and same intent — a plain label here would
+                # overwrite the intent the com-ring just showed and
+                # read as if the detail was lost.
+                turn_last_skill = turn_skills[-1]
+                turn_label = f"Using {turn_last_skill}"
+                turn_intent = last_intent.get(turn_last_skill)
+                if turn_intent:
+                    turn_label += f": {turn_intent}"
             elif goal_complete is True:
                 turn_label = "Finalizing report"
             else:
-                turn_label = " ".join(turn_response.split())[:80]
+                turn_label = " ".join(turn_response.split())[:60]
                 turn_label = turn_label or "Reasoning"
             self._journal(
                 "turn", index=turn, label=turn_label, skills=turn_skills
