@@ -1430,6 +1430,18 @@ class OrakleMiddleware:
                     " flagging for the agent loop."
                 )
                 yield "\n_orakle_forged_result_\n"
+                # Kill the stream: everything after the forged block is
+                # fabricated continuation, worthless by construction
+                # (the agent loop purges it and the turn is retried with
+                # an explicit warning). The sentinel alone did not stop
+                # the stream, so one fabrication episode could stream
+                # for MINUTES and burn the agent's whole execution-time
+                # budget before the loop-side purge ever ran — observed
+                # 2026-11-29: an 8-minute fabricated block consumed the
+                # 600s budget and Bureau killed a healthy run at the
+                # timeout. Same kill-with-instruction doctrine as the
+                # forbidden-signals guardrail above.
+                break
 
             # Check for typo tags in the current buffer
             typo = self._check_for_typo_tags(buffer)
