@@ -227,6 +227,9 @@ class GREENMemories:
             "semantic_floor": config.get(
                 "memory.injection.semantic_floor", 0.15
             ),
+            # Per-retrieval injection trace (CONTEXTUAL INJECTION INFO
+            # line): the observability surface for tuning the floor.
+            "trace": config.get("memory.injection.trace", True),
             # Session-topic boost weights (multiplicative blend). The
             # semantic similarity between the query and the memory text is
             # the base ranking signal; topic hits act as multipliers on top
@@ -1720,7 +1723,9 @@ class GREENMemories:
                         "wrong_memory_penalty"
                     ]
 
-                ranked_memories.append((memory, combined_score))
+                ranked_memories.append(
+                    (memory, combined_score, semantic_score)
+                )
 
             transition = self._floor_breaker.record(
                 pruned_count, len(results_with_distances)
@@ -1751,9 +1756,31 @@ class GREENMemories:
 
             ranked_memories.sort(key=lambda x: x[1], reverse=True)
 
+            selected = ranked_memories[:top_k]
             semantic_memories = [
-                memory for memory, score in ranked_memories[:top_k]
+                memory for memory, _combined, _semantic in selected
             ]
+
+            # Injection trace (memory.injection.trace): one compact INFO
+            # line per retrieval listing what made the block with its
+            # semantic (floor-side) and combined (order-side) scores.
+            # The observability surface for tuning the floor: sustained
+            # tail entries with sem just above the floor, or top entries
+            # with sem far below it, are the floor's tuning signals.
+            if self.scoring_config.get("trace"):
+                parts = [
+                    f"{str(m.get('topic'))[:28]}"
+                    f"[{str(m.get('status'))[:7]}]"
+                    f" sem={sem:.2f} cmb={cmb:.2f}"
+                    for m, cmb, sem in selected
+                ]
+                logger.info(
+                    "CONTEXTUAL INJECTION (floor=%.2f, kept %d/%d): %s",
+                    self.scoring_config["semantic_floor"],
+                    len(selected),
+                    len(results_with_distances),
+                    ", ".join(parts) if parts else "(none)",
+                )
 
             # Prefix past memories that make it into the top results for clarity.
             for memory in semantic_memories:

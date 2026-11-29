@@ -214,6 +214,11 @@
                             "maximum": 1,
                             "description": "GREEN 2.0 (issue #33): semantic-only floor for contextual memory injection. Candidates whose cosine-similarity component falls below this value are pruned regardless of importance/recency. Weak gate by design: prune egregious noise only; 0 disables."
                         },
+                        "trace": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Emit one INFO line per retrieval (CONTEXTUAL INJECTION) listing the memories that made the injection block with their semantic and combined scores — the observability surface for tuning semantic_floor."
+                        },
                         "search_history_exchanges": {
                             "type": "integer",
                             "minimum": 1,
