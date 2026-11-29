@@ -2280,7 +2280,10 @@ class ChatManager:
             # instruction-weak models, which then narrate the intent in
             # prose and never emit a tag (or worse, claim having
             # executed). One line at the highest-salience position
-            # (end of the last user message) counters that drift.
+            # (end of the last user message) counters that drift. Also
+            # re-arms the brief-lead-in rule (framework.orakle.syntax.mu):
+            # long conversations erode that too, producing long pre-tag
+            # narrations that echo the system's own skill_intention.
             if self.orakle_syntax_hint_enabled:
                 system_hint_content += (
                     "\n\nORAKLE REMINDER: To execute anything real, emit a"
@@ -2288,7 +2291,8 @@ class ChatManager:
                     " executes nothing. Lines beginning with"
                     " _orakle_command_trace_ in this conversation are"
                     " framework-written records of past executions, never"
-                    " a format to imitate."
+                    " a format to imitate. Keep any lead-in before a tag"
+                    " to a few words."
                 )
 
             # --- Pending consent card (#26 P2 conversational close) ---
