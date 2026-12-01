@@ -106,21 +106,52 @@ EVIDENCE_LEDGER_KEEP = 3
 
 _TOOL_RE = re.compile(r"<tool>\s*(\{.*?\})\s*</tool>", re.DOTALL)
 _FINAL_RE = re.compile(r"<final>(.*)</final>", re.DOTALL)
-# Citations in a digest: [M:<handle>] / [L:<handle> @ <timestamp>].
-# Handles are the short per-attempt integers the tools advertise;
-# the registry expands them to real ids before the digest leaves the
+# Citations in a digest: [M:<handle>] / [L:<handle> @ <timestamp>],
+# with comma-separated lists inside one bracket tolerated ([L:4, L:5]).
+# Production incident 2026-11-30: gemini-3.8-flash writes citation
+# lists; the old per-handle regex ([^\]\s@]+) parsed the trailing
+# comma into the handle ("4,") and every valid digest was rejected as
+# fabricated, burning the provider. The bracket-content regex plus
+# _iter_citation_handles check each listed handle individually.
+# Handles are the short per-attempt integers the tools advertise; the
+# registry expands them to real ids before the digest leaves the
 # engine (the optional @ part is tolerated on input, rewritten on
 # expansion).
-_CITATION_RE = re.compile(r"\[([ML]):([^\]\s@]+)")
-_CITATION_EXPAND_RE = re.compile(
-    r"\[([ML]):([^\]\s@]+)(?:\s+@[^\]]*)?\]"
-)
+_CITATION_RE = re.compile(r"\[([ML]):([^\]]+)\]")
+
+
+def _iter_citation_handles(content: str):
+    """Yield the individual handles inside one citation bracket,
+    tolerating comma-separated lists ([L:4, L:5]) and an optional
+    '@ timestamp' suffix per item."""
+    for item in content.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        # Tolerated '@ timestamp' suffix goes before any kind prefix
+        # split ("7 @ 2026-09-17T09:01:00": the timestamp carries
+        # colons).
+        item = item.split("@", 1)[0].strip()
+        # Subsequent list items repeat the kind prefix ("4, L:5").
+        if ":" in item:
+            item = item.split(":", 1)[1].strip()
+        if item:
+            yield item
+
 
 _NUDGE_NOTE = (
     "[System: your last response did not follow the protocol. Respond"
     " with EITHER <tool>{\"name\": ..., \"args\": {...}}</tool> OR"
     " <final>...digest...</final> — nothing else.]"
 )
+
+# Marker-less digest salvage: a heading line "# Digest ..." (the
+# template pins the digest's first line to this shape) in a response
+# with no tool call means the model intended the final — smaller
+# models (gpt-oss on Groq, live probes 2026-12-01) drop the <final>
+# wrapper. Citation validation stays the real anti-fabrication gate.
+_DIGEST_SHAPE_RE = re.compile(r"^\s*#{1,6}\s*Digest\b", re.MULTILINE)
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 _NUDGE_INVESTIGATE_NOTE = (
     "[System: a digest without investigation is not acceptable. You"
@@ -173,8 +204,13 @@ class _Attempt:
 
     def valid_citations(self, found) -> bool:
         """True when every (kind, handle) pair the digest cites was
-        actually registered from a tool result."""
-        return all(self._resolve(kind, handle) for kind, handle in found)
+        actually registered from a tool result. Comma-separated lists
+        inside one bracket are expanded before checking."""
+        return all(
+            self._resolve(kind, handle)
+            for kind, content in found
+            for handle in _iter_citation_handles(content)
+        )
 
     def handle_list(self) -> str:
         """All registered handles as mechanical text (for repair
@@ -194,17 +230,25 @@ class _Attempt:
 
     def expand(self, digest: str) -> str:
         """Rewrite handle citations back to real ids (the digest that
-        leaves the engine always carries real citations)."""
+        leaves the engine always carries real citations). A list
+        bracket expands into one full citation per item."""
         def _repl(match):
-            kind, handle = match.group(1), match.group(2)
-            entry = self._resolve(kind, handle)
-            if not entry:
-                return match.group(0)
-            _, real_id, ts = entry
-            if kind == "L":
-                return f"[L:{real_id} @ {ts}]" if ts else f"[L:{real_id}]"
-            return f"[M:{real_id}]"
-        return _CITATION_EXPAND_RE.sub(_repl, digest)
+            kind = match.group(1)
+            parts = []
+            for handle in _iter_citation_handles(match.group(2)):
+                entry = self._resolve(kind, handle)
+                if not entry:
+                    parts.append(f"{kind}:{handle}")
+                    continue
+                _, real_id, ts = entry
+                if kind == "L":
+                    parts.append(
+                        f"[L:{real_id} @ {ts}]" if ts else f"[L:{real_id}]"
+                    )
+                else:
+                    parts.append(f"[M:{real_id}]")
+            return " ".join(parts) if parts else match.group(0)
+        return _CITATION_RE.sub(_repl, digest)
 
 
 class DeepRecallEngine:
@@ -388,8 +432,21 @@ class DeepRecallEngine:
             )
             text = (response or "").strip()
             if not text:
-                logger.warning("DEEP_RECALL: empty LLM response, aborting")
-                return None
+                # An empty response is a protocol failure, not a hard
+                # abort: with a single-provider chain an instant abort
+                # kills the whole recall (groq/gpt-oss returns these
+                # sporadically when the analysis channel eats the
+                # turn). Bounded by the shared 3-strike counter.
+                nudges += 1
+                if nudges > 2:
+                    logger.warning(
+                        "DEEP_RECALL: repeated empty responses;"
+                        " aborting."
+                    )
+                    return None
+                logger.warning("DEEP_RECALL: empty LLM response; nudging.")
+                messages.append({"role": "user", "content": _NUDGE_NOTE})
+                continue
             logger.info(
                 "DEEP_RECALL turn %d/%d response: %s",
                 turn + 1, max_turns, _clip(text, 200),
@@ -406,6 +463,15 @@ class DeepRecallEngine:
                 # missing closing tag. Salvage mechanically instead of
                 # spending a nudge on tag punctuation.
                 digest = text[len("<final>"):].strip()
+            elif (
+                not _TOOL_RE.search(text)
+                and _DIGEST_SHAPE_RE.search(text)
+            ):
+                # Marker-less digest: the intent is unambiguous and
+                # the citation validator below stays the real gate.
+                # Salvage mechanically instead of burning nudges on
+                # punctuation.
+                digest = text.strip()
             if digest is not None:
                 # Mechanical evidence contract: the model words the
                 # truth, it never writes without it.
@@ -478,7 +544,11 @@ class DeepRecallEngine:
             match = None
             for match in _TOOL_RE.finditer(text):
                 pass  # keep the LAST tool call if several appear
-            if match is None:
+            if match is not None:
+                call_payload = match.group(1)
+            else:
+                call_payload = _bare_tool_json(text)
+            if call_payload is None:
                 nudges += 1
                 if nudges > 2:
                     logger.warning(
@@ -486,16 +556,11 @@ class DeepRecallEngine:
                         " nudges; aborting."
                     )
                     return None
-                if turn == max_turns - 1 and "# Digest" in text:
-                    # A digest-shaped response without markers, at the
-                    # boundary: keep it repairable via the grace turn
-                    # instead of dying to punctuation.
-                    pending_repair = _NUDGE_NOTE
                 messages.append({"role": "user", "content": _NUDGE_NOTE})
                 continue
 
             try:
-                call = json.loads(match.group(1))
+                call = json.loads(call_payload)
                 name = call.get("name")
                 args = call.get("args") or {}
                 if not isinstance(args, dict):
@@ -576,6 +641,10 @@ class DeepRecallEngine:
                             "digest": attempt.expand(digest),
                             "turns": max_turns + 1,
                         }
+                    logger.warning(
+                        "DEEP_RECALL: repair digest rejected (invalid"
+                        " citations or over bound)."
+                    )
 
         logger.warning(
             "DEEP_RECALL: turn budget (%d) exhausted without a digest.",
@@ -866,6 +935,24 @@ class DeepRecallEngine:
                 f" {_clip(e.get('content'), LOG_HIT_CLIP)}"
             )
         return "Conversation log hits:\n" + "\n".join(lines)
+
+
+def _bare_tool_json(text: str):
+    """Salvage a tool call emitted as bare or fenced JSON without the
+    <tool> markers. Returns the JSON payload string, or None."""
+    candidate = text.strip()
+    fence = _JSON_FENCE_RE.search(candidate)
+    if fence:
+        candidate = fence.group(1).strip()
+    if not candidate.startswith("{"):
+        return None
+    try:
+        call = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(call, dict) and "name" in call:
+        return candidate
+    return None
 
 
 def _clip(text: Any, limit: int) -> str:

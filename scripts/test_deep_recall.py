@@ -366,6 +366,33 @@ def test_protocol_recovery_and_failures():
         "Valid citation handles: M:1" in m["content"]
         for c in llm.calls for m in c))
 
+    # Comma-separated citation lists (gemini-3.8-flash's native shape,
+    # production incident 2026-11-30) validate and expand per item.
+    log2 = dict(LOG1, id="log-78", timestamp="2024-03-12T11:00:00",
+                content="Mounting happened the same afternoon.")
+    listed = FINAL.replace(
+        "[L:2]",
+        "[L:2 @ 2024-03-12T10:00:00, L:3]",
+    )
+    engine, llm, _ = build_engine(
+        [TOOL_MEMS, TOOL_LOGS, f"<final>{listed}</final>"],
+        memories=[MEM1], entries=[LOG1, log2],
+    )
+    result = engine.run("solar")
+    check("comma-separated citation list accepted",
+          bool(result) and result["success"])
+    check("list expanded to one full citation per item",
+          result and "[L:log-78 @ 2024-03-12T11:00:00]" in result["digest"])
+
+    # A list with one fabricated handle still fails closed.
+    mixed_bad = FINAL.replace("[L:2]", "[L:2, L:99]")
+    engine, _, _ = build_engine(
+        [TOOL_MEMS, TOOL_LOGS, f"<final>{mixed_bad}</final>"],
+        memories=[MEM1], entries=[LOG1, log2],
+    )
+    check("mixed list with fabricated handle rejected",
+          engine.run("solar") is None)
+
     # Persistent ungrounded finals -> provider exhausted -> None.
     engine, _, _ = build_engine([f"<final>{FINAL}</final>"])
     check("persistent ungrounded -> None", engine.run("solar") is None)
@@ -390,6 +417,51 @@ def test_protocol_recovery_and_failures():
     # Empty response.
     engine, _, _ = build_engine([""])
     check("empty response -> None", engine.run("solar") is None)
+
+    # Empty responses recover after a nudge (single-provider chain:
+    # an instant abort would kill the whole recall).
+    engine, _, _ = build_engine(
+        ["", TOOL_MEMS, TOOL_LOGS, f"<final>{FINAL}</final>"], memories=[MEM1],
+        entries=[LOG1],
+    )
+    result = engine.run("solar")
+    check(
+        "empty response recovers after nudge",
+        bool(result) and result["success"] is True,
+    )
+
+    # Marker-less digest (gpt-oss drops the <final> wrapper): salvage.
+    engine, _, _ = build_engine(
+        [TOOL_MEMS, TOOL_LOGS, FINAL], memories=[MEM1], entries=[LOG1]
+    )
+    result = engine.run("solar")
+    check(
+        "marker-less digest salvaged",
+        bool(result) and result["success"] is True
+        and result["digest"].startswith("# Digest: solar"),
+    )
+
+    # Bare JSON tool call without <tool> markers: salvage.
+    engine, _, _ = build_engine(
+        [
+            '{\n  "name": "search_memories",\n  "args":'
+            ' {"query": "solar panels"}}\n',
+            TOOL_LOGS,
+            f"<final>{FINAL}</final>",
+        ],
+        memories=[MEM1], entries=[LOG1],
+    )
+    result = engine.run("solar")
+    check(
+        "bare JSON tool call salvaged",
+        bool(result) and result["success"] is True,
+    )
+
+    # Non-JSON prose without any protocol shape still nudges and fails.
+    engine, _, _ = build_engine(
+        ["I will look into the solar panels for you now."]
+    )
+    check("prose without shape -> None", engine.run("solar") is None)
 
     # Digest over the output bound -> fail closed.
     oversized = f"<final>{'x' * 9000}</final>"
