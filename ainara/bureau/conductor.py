@@ -1392,32 +1392,43 @@ class Conductor:
                             "llm_provider_attempts"
                         ),
                     }
-                    # Fabrication watch: an agent step that completed
-                    # without executing any skill produced claims that
-                    # were never grounded in a tool result (Nov-2026
-                    # Sentinel failure class: news steps reporting
-                    # "findings" and entry steps "validating" writes
-                    # with zero executions). Flag it — the forensic
-                    # report marks the row so the run can be audited.
-                    if (
-                        not completed[step_name]["skills_executed"]
-                        and completed[step_name]["turns_used"] > 0
-                    ):
-                        completed[step_name]["skill_less"] = True
-                        logger.warning(
-                            "[conductor] Agent step '%s' completed with "
-                            "ZERO skill executions — its claims are "
-                            "ungrounded (fabrication watch).",
-                            step_name,
-                        )
                 else:
-                    # Skill steps put the full result dict directly
+                    # Task records flattened by _store_agent_result keep
+                    # the response text as a plain string: read the run
+                    # metadata back from the record's scalar fields.
+                    # Hardcoding failure_reason=None here silently
+                    # discarded AllProvidersFailed diagnostics and
+                    # provider forensics, so an exhausted provider chain
+                    # was reported as a successful step with an empty
+                    # answer (2026-12-01 sentinel_trading incident).
                     completed[step_name] = {
                         "response": str(response),
-                        "turns_used": 0,
-                        "skills_executed": [],
-                        "failure_reason": None,
+                        "turns_used": task.get("turns_used", 0),
+                        "skills_executed": task.get("skills_executed", []),
+                        "failure_reason": task.get("failure_reason"),
+                        "llm_provider": task.get("llm_provider"),
+                        "llm_provider_attempts": task.get(
+                            "llm_provider_attempts"
+                        ),
                     }
+                # Fabrication watch: an agent step that completed
+                # without executing any skill produced claims that
+                # were never grounded in a tool result (Nov-2026
+                # Sentinel failure class: news steps reporting
+                # "findings" and entry steps "validating" writes
+                # with zero executions). Flag it — the forensic
+                # report marks the row so the run can be audited.
+                if (
+                    not completed[step_name]["skills_executed"]
+                    and completed[step_name]["turns_used"] > 0
+                ):
+                    completed[step_name]["skill_less"] = True
+                    logger.warning(
+                        "[conductor] Agent step '%s' completed with "
+                        "ZERO skill executions — its claims are "
+                        "ungrounded (fabrication watch).",
+                        step_name,
+                    )
                 # If the step itself reported a failure_reason in its result
                 if completed[step_name]["failure_reason"]:
                     completed[step_name]["error"] = "StepGoalNotAchieved"

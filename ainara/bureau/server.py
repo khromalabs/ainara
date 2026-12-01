@@ -110,6 +110,12 @@ def _store_agent_result(task: Dict[str, Any], result: Any) -> None:
         task["turns_used"] = result.get("turns_used", 0)
         task["skills_executed"] = result.get("skills_executed", [])
         task["failure_reason"] = result.get("failure_reason")
+        # Provider forensics must survive the flattening: the queue
+        # result stamps which llm_providers entry served the step (and
+        # any fallback attempts); _poll_running_steps reads them back
+        # from these scalar fields.
+        task["llm_provider"] = result.get("llm_provider")
+        task["llm_provider_attempts"] = result.get("llm_provider_attempts")
     else:
         task["response"] = result
 
