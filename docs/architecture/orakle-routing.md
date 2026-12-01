@@ -53,6 +53,13 @@ an agent spawn.
   effect at the skill level, not a middleware-level paradigm. One
   unified result surface; no own confirmation UX (framework policy —
   issue #18).
+- **Encapsulation is mechanical internalization, not agentic**: the
+  internalized steps are deterministic code, never a model loop. An
+  LLM investigation loop is agent-tier machinery — the skill becomes
+  a thin mechanical trigger into Bureau instead (see
+  `skills-doctrine.md` for the principle and
+  `docs/proposals/deep-recall-agent-tier-refactor.md` for the Deep
+  Recall migration this supersedes).
 
 ### Skill/REST split (system-skills retirement)
 

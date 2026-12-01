@@ -82,6 +82,25 @@ Nexus market model; the separate curated-skills repo was discarded)
   skill consumes it — skills live only in Orakle; the former in-process
   "system skills" tier was retired.
 
+### Skills are deterministic pills (the app heritage)
+- Pre-AI programs were designed towards humans; skills are the same
+  species of artifact designed towards AI on purpose — pills of logic
+  whose consumer is a model (annotations are the form fields, the
+  semantic docstring is the manual, structured returns are the
+  response surface). Full statement: `docs/architecture/skills-doctrine.md`.
+- The structural consequence: a skill's `run()` is deterministic and
+  mechanical — same inputs, same execution, facts framework-computed —
+  and NEVER embeds an LLM loop. Agentic sequencing is agent-tier
+  machinery (`framework/agent`, Bureau); a capability that needs
+  investigation becomes a thin mechanical skill that triggers an
+  agent routine, and a mechanical validator owns the anti-fabrication
+  contract (digest citations ⊆ ids actually returned by skill
+  results).
+- This is not a style rule: duplicating the agent core per skill
+  re-creates the parser/protocol failure class with every bespoke
+  protocol (Deep Recall 2026-11-30 case study in the doctrine page;
+  refactor tracked in `docs/proposals/deep-recall-agent-tier-refactor.md`).
+
 ### Skill conventions
 - One skill = one `.py` + OPTIONALLY one `SKILL.md` (agentskills.io
   front-matter), structured returns (`{"success": bool, "result"|"error"}`),
