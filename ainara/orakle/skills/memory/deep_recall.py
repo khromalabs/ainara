@@ -45,9 +45,7 @@ logger = logging.getLogger(__name__)
 # facts, not user or model choices. The env override exists for
 # non-default deployments; if ports ever become dynamic, the spawner
 # (the component that knows the port) exports it.
-PYBRIDGE_URL = os.environ.get(
-    "AINARA_PYBRIDGE_URL", "http://127.0.0.1:8101"
-)
+PYBRIDGE_URL = os.environ.get("AINARA_PYBRIDGE_URL", "http://127.0.0.1:8101")
 # An investigation is a bounded multi-turn LLM loop
 # (deep_recall.max_turns, default 8) over local corpora: generous but
 # finite, so a hung PyBridge never wedges the turn forever.
@@ -82,21 +80,20 @@ class MemoryDeepRecall(Skill):
     interpretation_template = "framework.deep_recall.interpretation"
 
     matcher_info = (
-        "The user asks to recall, remember, revisit or reconstruct"
-        " something from their OWN past: what they said or decided"
-        " before, previous conversations, shared history, personal"
-        " events, plans made earlier, 'what did we say/talk about',"
-        " 'remember when', 'do you recall'. Recall requests may"
-        " concern any topic, even web-flavored ones (tokens, migrations, prices, news):"
-        " the deciding signal is the SOURCE — the user's own recorded"
-        " past — not the subject matter. Also for compound recall"
-        " requests bundling several past topics or periods at once"
-        " ('what did we say about X last week and Y in March'): one"
-        " investigation covers all parts. Also for checking the"
-        " recorded history before stating anything about past"
-        " events. NOT for general knowledge, encyclopedic or"
-        " historical facts about the world, web search, or"
-        " current/real-time information."
+        "Recall, remember, revisit, reconstruct, discuss something recorded in"
+        " the chat history: what they said or decided before, previous"
+        " conversations, shared history, personal events, plans made earlier,"
+        " 'what did we say/talk about', 'remember when', 'do you recall'."
+        " Recall requests may concern any topic, the deciding signal is the"
+        " aimed SOURCE — the user's own recorded past — not the subject"
+        " matter. Also for compound recall  requests bundling several past"
+        " topics or periods at once  ('what did we say about X last week and Y"
+        " in March'): one  investigation covers all parts. Also for checking"
+        " the  recorded history before stating anything about past events. NOT"
+        " for general knowledge, encyclopedic or historical facts about the"
+        " world, web search, or current/real-time information.\n\nKeywords:"
+        " recall, discussed, remember, memory, conversation, past dialog,"
+        " conversation"
     )
 
     async def run(
@@ -147,9 +144,7 @@ class MemoryDeepRecall(Skill):
             )
             return {
                 "success": False,
-                "result": (
-                    "The recall investigation could not be completed."
-                ),
+                "result": "The recall investigation could not be completed.",
             }
         data = response.json()
         if not data.get("success"):
