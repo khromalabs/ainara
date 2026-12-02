@@ -106,9 +106,14 @@ all function-calling mechanics, parameter mapping and execution.
 The query must be in English.
 
 ## ORAKLE SYNTAX
-Simple form: <orakle>full query in natural language</orakle>
-Data form (large payload to act upon):
-<orakle query="action intent in natural language">data payload</orakle>
+Every command carries the action intent in its query attribute,
+independently of the data it acts upon:
+<orakle query="action intent in natural language">data payload, if any</orakle>
+The query attribute states the ACTION INTENT only, short and
+self-contained; extensive detail (recaps, recalls, lists of topics to
+investigate) is enumerated in the tag content, never packed into the
+query. When the request involves no data beyond the intent, the tag
+content stays empty.
 
 # NOTE: deliberately condensed benchmark stand-in, NOT the production
 # prompt. The canonical contract lives in

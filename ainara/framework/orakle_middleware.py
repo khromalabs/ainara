@@ -746,7 +746,7 @@ class OrakleMiddleware:
             "orakle.matcher.threshold", 0.0001
         )
         self.matcher_top_k = self.config_manager.get(
-            "orakle.matcher.top_k", 10
+            "orakle.matcher.top_k", 12
         )
         # Reasoning effort for the per-invocation selection LLM. The
         # reasoning_level kwarg it used to pass never reached the wire
@@ -1024,9 +1024,9 @@ class OrakleMiddleware:
         logger.info("GUARDRAIL correction message generated")
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Malformed orakle tag detected."
-            " Use the format: <orakle>your query here</orakle>. The tag must"
-            " be properly closed. Please try again with the correct"
-            " format.\n\n"
+            " Use the format: <orakle query=\"your intent\">your data"
+            "</orakle>. The tag must be properly closed. Please try again"
+            " with the correct format.\n\n"
         )
 
     def _get_typo_correction_message(self, wrong_tag: str) -> str:
@@ -1035,7 +1035,7 @@ class OrakleMiddleware:
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Invalid tag detected. You used"
             f" '{wrong_tag}' but the correct tag is 'orakle'. Please retry"
-            " using <orakle>your query</orakle>.\n\n"
+            " using <orakle query=\"your intent\">your data</orakle>.\n\n"
         )
 
     def _get_unclosed_tag_message(self) -> str:
@@ -1053,8 +1053,7 @@ class OrakleMiddleware:
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Orakle tags only accept the"
             " 'query' attribute. Use the format:"
-            ' <orakle query="your intent">your data</orakle> or'
-            " <orakle>your query</orakle>."
+            ' <orakle query="your intent">your data</orakle>.'
             " Please try again with the correct format.\n\n"
         )
 
