@@ -163,6 +163,13 @@ class Plan:
     for resolving execution waves (groups of agents that can run in parallel).
     """
 
+    # !include directives: relative paths resolve against the plan file's
+    # directory (the plan's personalization scope — see _resolve_includes);
+    # '@vendor.bundle/relative/path' splices in a file from an installed
+    # (or dev-registered) Nexus app bundle.
+    INCLUDE_RE = re.compile(r"^\s*!include\s+(.+?)\s*$", re.MULTILINE)
+    MAX_INCLUDE_DEPTH = 10
+
     def __init__(self, filepath: Path):
         self.filepath = filepath
         self.name = filepath.stem
@@ -178,20 +185,92 @@ class Plan:
         self._load()
         self._validate()
 
-    def _resolve_includes(self, text: str) -> str:
-        """Replace !include directives with referenced file contents, in-memory only."""
-        pattern = re.compile(r"^\s*!include\s+(.+)\s*$", re.MULTILINE)
+    def _resolve_app_include(self, target: str) -> Path:
+        """Resolve ``'@vendor.bundle/relative/path'`` against Nexus app roots.
 
-        def replacer(match):
-            filepath = self.filepath.parent / match.group(1).strip()
+        Scans dev roots (``nexus.dev_apps``) and installed apps
+        (``<data>/nexus/.apps/``) via ``get_nexus_base_paths()`` and matches
+        each root's manifest identity (``provider.name``), never directory
+        names. The returned path is the file inside that app's bundle
+        payload; escaping the bundle root via ``..`` is rejected.
+        """
+        from ainara.framework.config import ConfigManager
+        from ainara.framework.nexus_apps import resolve_app_payload
+
+        app_id, _, rel = target.partition("/")
+        if not app_id or not rel:
+            raise PlanValidationError(
+                f"Invalid app include '@{target}'; expected"
+                " '@vendor.bundle/relative/path'"
+            )
+
+        seen_apps = []
+        for root in ConfigManager().get_nexus_base_paths():
+            resolved = resolve_app_payload(root)
+            if not resolved:
+                continue
+            vendor, bundle, payload_dir = resolved
+            seen_apps.append(f"{vendor}.{bundle}")
+            if f"{vendor}.{bundle}" != app_id:
+                continue
+            candidate = (payload_dir / rel).resolve()
             try:
-                return filepath.read_text(encoding="utf-8")
-            except FileNotFoundError:
+                candidate.relative_to(payload_dir.resolve())
+            except ValueError:
                 raise PlanValidationError(
-                    f"Include file not found: {filepath}"
+                    f"App include '@{target}' escapes app '{app_id}' bundle root"
                 )
+            return candidate
+        raise PlanValidationError(
+            f"App '{app_id}' not found for include '@{target}'."
+            " Install the app (or register it under nexus.dev_apps)."
+            f" Apps visible to this plan: {sorted(set(seen_apps)) or 'none'}"
+        )
 
-        return pattern.sub(replacer, text)
+    def _resolve_includes(self, text: str) -> str:
+        """Replace !include directives with referenced file contents, in-memory
+        only.
+
+        Resolution is multi-pass (depth-capped): an included file may itself
+        contain !include directives — e.g. a user-owned wrapper plan that
+        splices in a bundle-shipped plan body whose own include pulls the
+        user's personalization file.
+
+        Relative paths ALWAYS resolve against the plan file's directory,
+        regardless of which file the directive came from. The plan file is
+        the user's personalization scope: a bundle-shipped body spliced into
+        a wrapper picks up the user's own companion files (e.g. a
+        personalization ``.inc``) from the wrapper's directory, never the
+        bundle's own copies. ``@vendor.bundle/path`` targets resolve against
+        installed app bundles instead (see _resolve_app_include).
+        """
+        current = text
+        for _ in range(self.MAX_INCLUDE_DEPTH):
+            if not self.INCLUDE_RE.search(current):
+                return current
+
+            def replacer(match):
+                target = match.group(1).strip()
+                if target.startswith("@"):
+                    filepath = self._resolve_app_include(target[1:])
+                else:
+                    filepath = self.filepath.parent / target
+                try:
+                    return filepath.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    raise PlanValidationError(
+                        f"Include file not found: {filepath}"
+                    )
+                except IsADirectoryError:
+                    raise PlanValidationError(
+                        f"Include path is a directory: {filepath}"
+                    )
+
+            current = self.INCLUDE_RE.sub(replacer, current)
+        raise PlanValidationError(
+            f"Plan '{self.name}': include nesting exceeds"
+            f" {self.MAX_INCLUDE_DEPTH} levels (include loop?)"
+        )
 
     def _load(self) -> None:
         """Load and parse the YAML file."""
