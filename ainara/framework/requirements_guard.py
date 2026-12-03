@@ -37,18 +37,29 @@ Behavioral contract:
   - Three services may start in parallel (Polaris spawns them): a lock
     file in the venv serializes the install; the losers poll until the
     winner has recorded the new digest.
-  - Fail-open: if pip fails or a poller times out, startup proceeds
-    anyway and the real ImportError surfaces with its actual name.
-    The digest is not written on failure, so the next start retries.
+  - Fail-open: if pip fails, times out, or a poller times out, startup
+    proceeds anyway and the real ImportError surfaces with its actual
+    name. The digest is not written on failure, so the next start
+    retries.
   - Skipped entirely for frozen (PyInstaller) builds, for checkouts
     without a ``requirements.txt`` (pip-installed installs), and when
     ``AINARA_SKIP_REQUIREMENTS_GUARD`` is set.
+
+Process manager contract: while a long phase is active (pip install,
+waiting for a concurrent install) this module emits
+``SERVICE_PROGRESS:{"status": "running", ...}`` heartbeat lines on
+stdout. Polaris' Service.waitForHealth extends the startup deadline on
+each one, so an active install is never killed, while a silent/hung
+boot fails after the short base timeout instead of hanging the splash
+screen for many minutes.
 """
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -57,6 +68,13 @@ LOCK_FILE = ".ainara-requirements.lock"
 LOCK_STALE_SECONDS = 15 * 60
 WAIT_TIMEOUT_SECONDS = 10 * 60
 POLL_INTERVAL_SECONDS = 2
+PROGRESS_HEARTBEAT_SECONDS = 15
+# Hard cap for a single pip install run. torch-class dependencies can
+# legitimately take several minutes to download, but an install wedged
+# on a dead connection must not hold the startup (and the venv lock)
+# forever. Overridable for very slow networks via
+# AINARA_REQUIREMENTS_INSTALL_TIMEOUT (seconds).
+PIP_INSTALL_TIMEOUT_SECONDS = 15 * 60
 
 _guard_ran = False
 
@@ -68,6 +86,43 @@ def _log(message: str) -> None:
     capture stderr, so print is the channel that always lands somewhere.
     """
     print(f"[requirements-guard] {message}", file=sys.stderr, flush=True)
+
+
+def _progress(message: str, status: str = "running") -> None:
+    """Announce a lifecycle phase on stdout for the process manager.
+
+    See the module docstring for the contract with Polaris' Service.
+    """
+    print(
+        "SERVICE_PROGRESS:"
+        + json.dumps({"status": status, "message": message}),
+        flush=True,
+    )
+
+
+class _ProgressHeartbeat:
+    """Background emitter of SERVICE_PROGRESS running lines."""
+
+    def __init__(self, message: str):
+        self._message = message
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.wait(PROGRESS_HEARTBEAT_SECONDS):
+            _progress(self._message)
+
+    def __enter__(self):
+        _progress(self._message)
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        status = "error" if exc_type else "complete"
+        _progress(self._message, status=status)
+        return False
 
 
 def _digest(path: Path) -> str:
@@ -108,17 +163,23 @@ def _acquire_lock(lock_path: Path) -> bool:
 def _wait_for_new_digest(
     lock_path: Path, digest_path: Path, current: str
 ) -> None:
-    """Poll while another process installs; fail-open on timeout."""
-    deadline = time.time() + WAIT_TIMEOUT_SECONDS
-    while time.time() < deadline:
-        time.sleep(POLL_INTERVAL_SECONDS)
-        if not lock_path.exists():
-            if digest_path.is_file() and \
-                    digest_path.read_text().strip() == current:
+    """Poll while another process installs; fail-open on timeout.
+
+    Emits SERVICE_PROGRESS heartbeats while waiting so the process
+    manager keeps the startup deadline alive during a concurrent install.
+    """
+    message = "waiting for a concurrent dependency install"
+    with _ProgressHeartbeat(message):
+        deadline = time.time() + WAIT_TIMEOUT_SECONDS
+        while time.time() < deadline:
+            time.sleep(POLL_INTERVAL_SECONDS)
+            if not lock_path.exists():
+                if digest_path.is_file() and \
+                        digest_path.read_text().strip() == current:
+                    return
+                # Lock released without a matching digest: the install
+                # failed; let startup continue and surface the real error.
                 return
-            # Lock released without a matching digest: the install
-            # failed; let startup continue and surface the real error.
-            return
     _log("timed out waiting for a concurrent dependency install")
 
 
@@ -128,14 +189,40 @@ def _install(requirements: Path) -> None:
         " pip install (this may take a while on the first start after a"
         " pull)"
     )
-    result = subprocess.run(
-        [
-            sys.executable, "-m", "pip", "install",
-            "--disable-pip-version-check",
-            "-r", str(requirements),
-        ],
-        check=False,
-    )
+    result = None
+    timed_out = False
+    install_timeout = PIP_INSTALL_TIMEOUT_SECONDS
+    try:
+        install_timeout = int(
+            os.environ.get(
+                "AINARA_REQUIREMENTS_INSTALL_TIMEOUT",
+                PIP_INSTALL_TIMEOUT_SECONDS,
+            )
+        )
+    except ValueError:
+        pass
+    try:
+        with _ProgressHeartbeat(
+            "installing updated Python dependencies"
+        ):
+            result = subprocess.run(
+                [
+                    sys.executable, "-m", "pip", "install",
+                    "--disable-pip-version-check",
+                    "-r", str(requirements),
+                ],
+                check=False,
+                timeout=install_timeout,
+            )
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _log(
+            f"pip install timed out after {install_timeout}s;"
+            " killing it and starting anyway (fail-open), the next"
+            " start will retry"
+        )
+    if timed_out:
+        return
     if result.returncode != 0:
         _log(
             "pip install FAILED; starting anyway (a missing-module error"
