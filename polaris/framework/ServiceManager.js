@@ -29,6 +29,16 @@ const Service = require('./Service');
 
 const config = new ConfigManager();
 
+// Base health-wait deadline for service startup (and restarts). It only
+// bounds SILENT boots — normally seconds (Orakle ~11s, Pybridge ~50s).
+// Long but ACTIVE boots are not bounded by it: services emit progress
+// lines that keep extending the deadline in Service.waitForHealth —
+// PYBRIDGE_PROGRESS (model setup, index rebuilds, memory sync) and
+// SERVICE_PROGRESS (requirements guard heartbeats while pip installs).
+// If nothing reports progress within this window, the boot is hung and
+// the user should see the failure, not a stuck splash screen.
+const SERVICE_START_TIMEOUT_MS = 2 * 60 * 1000;
+
 class ServiceManager {
     constructor() {
 
@@ -277,7 +287,7 @@ class ServiceManager {
                 return;
             }
             service.attached = false;
-            return service.start(600000);
+            return service.start(SERVICE_START_TIMEOUT_MS);
         });
 
         this.startProgress = 10;
@@ -336,7 +346,7 @@ class ServiceManager {
         try {
             await service.stop({ force: true });
             await new Promise(resolve => setTimeout(resolve, 1000));
-            await service.start(600000);
+            await service.start(SERVICE_START_TIMEOUT_MS);
             Logger.info(`Service ${service.name} restarted successfully.`);
         } catch (error) {
             Logger.error(`Failed to restart service ${service.name}: ${error.message}`);

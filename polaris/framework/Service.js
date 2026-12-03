@@ -107,31 +107,57 @@ class Service extends EventEmitter {
 
     async waitForHealth(timeout) {
         const startTime = Date.now();
-        // The PYBRIDGE_PROGRESS stream is a liveness signal: while the
-        // service reports running progress (e.g. a vector-index rebuild
-        // that can legitimately take many minutes), the health deadline
-        // keeps extending so a long but active boot is never killed.
+        // Progress lines are liveness signals: while a service reports
+        // running progress, the health deadline keeps extending so a long
+        // but active boot is never killed. Two channels:
+        //   - SERVICE_PROGRESS: generic, any service (e.g. the requirements
+        //     guard heartbeating during a dependency install).
+        //   - PYBRIDGE_PROGRESS: PyBridge's richer structured stream
+        //     (model setup, index rebuilds, memory sync).
         let deadline = startTime + timeout;
         const progressHandler = (data) => {
-            const line = data.toString();
-            if (!line.startsWith('PYBRIDGE_PROGRESS:')) {
-                return;
-            }
-            try {
-                const update = JSON.parse(
-                    line.substring('PYBRIDGE_PROGRESS:'.length)
-                );
-                if (update.status === 'running') {
-                    deadline = Date.now() + timeout;
+            for (let line of data.toString().split('\n')) {
+                line = line.trim();
+                const isService = line.startsWith('SERVICE_PROGRESS:');
+                const isPybridge = line.startsWith('PYBRIDGE_PROGRESS:');
+                if (!isService && !isPybridge) {
+                    continue;
                 }
-            } catch {
-                // Malformed progress lines are logged upstream
+                try {
+                    const prefix = isService
+                        ? 'SERVICE_PROGRESS:'
+                        : 'PYBRIDGE_PROGRESS:';
+                    const update = JSON.parse(line.substring(prefix.length));
+                    if (update.status === 'running') {
+                        deadline = Date.now() + timeout;
+                    }
+                } catch {
+                    // Malformed progress lines are logged upstream
+                }
             }
         };
         this.on('stdout', progressHandler);
 
+        // Detect death of ANY kind, including signal kills (OOM SIGKILL,
+        // external kill): a signalled child keeps exitCode === null and
+        // sets signalCode instead, so the exitCode-only check below never
+        // fires and the health deadline would be burned to the end against
+        // a dead process.
+        let exitError = null;
+        const exitHandler = (code, signal) => {
+            exitError = new Error(
+                `${this.name} process exited unexpectedly `
+                + `(code ${code}, signal ${signal}) before becoming healthy.`
+                + ` Error: ${this.errorMsg}`
+            );
+        };
+        this.process.once('exit', exitHandler);
+
         try {
             while (Date.now() < deadline) {
+                if (exitError) {
+                    throw exitError;
+                }
                 if (this.process && this.process.exitCode !== null) {
                     throw new Error(
                         `${this.name} process exited unexpectedly with code ${this.process.exitCode} before becoming healthy. Error: ${this.errorMsg}`
@@ -154,6 +180,9 @@ class Service extends EventEmitter {
             }
         } finally {
             this.removeListener('stdout', progressHandler);
+            if (this.process) {
+                this.process.removeListener('exit', exitHandler);
+            }
         }
 
         throw new Error(`Timeout waiting for ${this.name} to become healthy`);
