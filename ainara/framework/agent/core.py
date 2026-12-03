@@ -261,7 +261,7 @@ ADDITIONAL INSTRUCTIONS FOR THE <final_answer> block:
                 skills_hint = f"""
 INSTRUCTIONS:
 - Review ALL the information gathered in this conversation.
-- If goal has not been achieved yet continue using skills to finish the task, via using <orakle query="action intent">data to act upon, if any</orakle>. The query attribute states the ACTION INTENT only — short and self-contained; the tag content carries the data the intent acts upon (keep long enumerations, queries and detail OUT of the query attribute).
+- If goal has not been achieved yet continue using skills to finish the task, via using <orakle query="action intent">data the intent acts upon</orakle>. The query attribute states the ACTION INTENT only — short and self-contained; the tag content ALWAYS carries the data the intent acts upon, even minimally (every action has a subject: restate it in the content, e.g. query "get current time" → content "current time"). Empty content, content duplicating the attribute, or detail packed into the attribute are all rejected by the system.
 - If an attempt to achieve the goal failed, avoid repeating the same intent. Try different strategies while also keeping the work within the specified max turn limits ({max_turns}).
 - As soon goal is achieved, respond with this specific format:
 
@@ -270,7 +270,7 @@ INSTRUCTIONS:
 
 {skills_hint_final_answer}
 
-IMPORTANT: The limit to achieve the goal is {max_turns} turns of conversation. Use the <orakle query="action intent">data, if any</orakle> tag for queries about real time data or external actions.
+IMPORTANT: The limit to achieve the goal is {max_turns} turns of conversation. Use the <orakle query="action intent">data the intent acts on</orakle> tag for queries about real time data or external actions.
 Attempt a single action per ORAKLE query. Use multiple queries if necessary.
 """
                 if trailing_text_violation:
@@ -499,10 +499,10 @@ Is the goal achieved now? Please follow the instructions provided and continue u
                     "self-written 'Orakle query ... result:' block. Skill "
                     "results appear in this conversation ONLY when the "
                     "system actually executes a skill via <orakle query=\"your "
-                    "intent\">...</orakle> — they are injected by the "
+                    "intent\">your data</orakle> — they are injected by the "
                     "system, never authored by you. The fabricated block "
                     "was removed. Do not simulate executions: emit "
-                    "<orakle query=\"your intent\">...</orakle> and wait for the real "
+                    "<orakle query=\"your intent\">your data</orakle> and wait for the real "
                     "result, or finish with an honest report."
                 )
             self.llm.add_msg(evaluation_prompt, self.context, "user")

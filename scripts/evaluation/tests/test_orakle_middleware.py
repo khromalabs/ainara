@@ -53,6 +53,10 @@ class TestOrakleMiddleware(unittest.TestCase):
             yield "[PROCESSED_COMMAND_SUCCESSFULLY]"
 
         self.middleware._process_orakle_request = mock_process_request
+        # The mocked config manager returns MagicMocks; pin the intent
+        # word cap to a real value so the overloaded_intent guardrail
+        # behaves deterministically (dedicated tests lower it).
+        self.middleware.max_intent_words = 12
 
     def _run_test_stream(self, input_text: str) -> str:
         """Helper to run a stream through the middleware and collect the output."""
@@ -110,19 +114,25 @@ class TestOrakleMiddleware(unittest.TestCase):
         self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
         print("PASSED")
 
-    def test_query_attribute_without_a_data_payload_is_accepted(self):
-        """An empty data form still carries a usable intent in the attribute.
+    def test_query_attribute_without_a_data_payload_is_rejected(self):
+        """The intent/data split is mandatory: empty content is guardrailed.
 
-        The prompt asks for the simple form when there is no payload, but the
-        intent here is present and unambiguous, so this is processed rather than
-        refused. Contrast test_empty_command: <orakle></orakle> has no intent
-        anywhere and is NOT processed.
+        Doctrine revision (2026-12-03): attribute-form tags used to
+        accept an empty tag content ("intent-only" emission). The
+        HyperLiquid agent incident showed why that fails: a model that
+        packs the whole request into the query attribute ("Search the
+        web for how HyperLiquid vaults work...") dilutes the intent's
+        embedding and the matcher drops the relevant skill from the
+        candidate window (search_web scored 0.23 vs the top-12 cutoff
+        at 0.28). Every action has at least a subject, so both fields
+        are always required — the system now guardrails empty content
+        with a corrective retry instead of processing a diluted intent.
         """
-        print("\n--- Testing: query attribute, no data payload ---")
+        print("\n--- Testing: query attribute without data payload rejected ---")
         input_text = '<orakle query="get weather in Paris"></orakle>'
         result = self._run_test_stream(input_text)
-        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
-        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         print("PASSED")
 
     def test_query_attribute_splits_intent_from_data(self):
@@ -136,12 +146,93 @@ class TestOrakleMiddleware(unittest.TestCase):
         self.assertEqual(intent, "save this")
         self.assertEqual(data, "a large data payload")
 
-        # No payload -> data is None, and the intent still stands on its own.
-        tags, _, _, _ = self.middleware._extract_orakle_tags(
+        # No payload -> the missing_data guardrail fires: the intent
+        # alone is no longer processed (2026-12-03 doctrine revision).
+        tags, _, _, guardrail = self.middleware._extract_orakle_tags(
             '<orakle query="get weather in Paris"></orakle>')
-        _, _, intent, data = tags[0]
-        self.assertEqual(intent, "get weather in Paris")
-        self.assertIsNone(data)
+        self.assertEqual(guardrail, "missing_data")
+        self.assertEqual(tags, [])
+        print("PASSED")
+
+    def test_duplicated_intent_is_rejected(self):
+        """Content that verbatim-duplicates the intent is guardrailed.
+
+        The attribute and the content are different fields: a verbatim
+        copy in both means the model did not make the intent/data
+        distinction (observed 2026-12-03 as the stuffed-attribute
+        variant). Restatements ("current time" vs "get current time")
+        are NOT duplicates and must pass.
+        """
+        print("\n--- Testing: duplicated intent rejected ---")
+        input_text = (
+            '<orakle query="search the web">search the web</orakle>'
+        )
+        result = self._run_test_stream(input_text)
+        self.assertIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+
+        # Whitespace-normalized equality is enough to fire.
+        tags, _, _, guardrail = self.middleware._extract_orakle_tags(
+            '<orakle query="search  the  web">\nsearch the web\n</orakle>')
+        self.assertEqual(guardrail, "duplicated_intent")
+        self.assertEqual(tags, [])
+
+        # A restatement is NOT a duplicate and is processed.
+        input_text = (
+            '<orakle query="get current time">current time</orakle>'
+        )
+        result = self._run_test_stream(input_text)
+        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
+        print("PASSED")
+
+    def test_overloaded_intent_is_rejected(self):
+        """A query attribute beyond the word cap is guardrailed.
+
+        The stuffed-attribute failure (2026-12-03): the whole request in
+        the attribute diluted the intent and broke matcher routing. The
+        cap (orakle.guardrails.max_intent_words, default 12) is a
+        backstop that forces the intent/data split; 0 disables it.
+        """
+        print("\n--- Testing: overloaded intent rejected ---")
+        self.middleware.max_intent_words = 4
+        input_text = (
+            '<orakle query="search the web for how hyperliquid vaults work">'
+            "hyperliquid vaults and copy trading</orakle>"
+        )
+        result = self._run_test_stream(input_text)
+        self.assertIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+
+        # Exactly at the cap is accepted.
+        input_text = (
+            '<orakle query="search the web vaults">'
+            "hyperliquid vaults and copy trading</orakle>"
+        )
+        result = self._run_test_stream(input_text)
+        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
+
+        # 0 disables the cap.
+        self.middleware.max_intent_words = 0
+        input_text = (
+            '<orakle query="search the web for how hyperliquid vaults work">'
+            "hyperliquid vaults and copy trading</orakle>"
+        )
+        result = self._run_test_stream(input_text)
+        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
+        print("PASSED")
+
+    def test_simple_form_remains_accepted(self):
+        """The attribute-less form keeps working: the new guardrails
+        (missing_data, duplicated_intent, overloaded_intent) apply to
+        attribute-form tags only."""
+        print("\n--- Testing: simple form still accepted ---")
+        input_text = "<orakle>get_time()</orakle>"
+        result = self._run_test_stream(input_text)
+        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
         print("PASSED")
 
     def test_invalid_attribute_alongside_query_is_still_rejected(self):

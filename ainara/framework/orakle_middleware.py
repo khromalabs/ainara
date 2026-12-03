@@ -745,6 +745,21 @@ class OrakleMiddleware:
         self.matcher_top_k = self.config_manager.get(
             "orakle.matcher.top_k", 12
         )
+        # Intent/data split guardrails for attribute-form tags
+        # (<orakle query="intent">data</orakle>). The contract requires
+        # BOTH fields: the query attribute carries the ACTION INTENT
+        # (short, self-contained) and the tag content carries the data
+        # that intent acts on. The matcher embeds the attribute alone, so
+        # detail packed into it dilutes the intent's embedding and breaks
+        # routing — observed 2026-12-03: a full sentence stuffed into the
+        # attribute pushed search_web out of the top-12 candidate window
+        # and the selection LLM correctly reported no search capability.
+        # Empty content, attribute≡content duplication and over-long
+        # attributes are guardrailed with a corrective retry. 0 disables
+        # the word cap; the both-fields checks are unconditional.
+        self.max_intent_words = self.config_manager.get(
+            "orakle.guardrails.max_intent_words", 12
+        )
         # Reasoning effort for the per-invocation selection LLM. The
         # reasoning_level kwarg it used to pass never reached the wire
         # (see litellm chat: the float→effort mapping is inert), so
@@ -1078,6 +1093,45 @@ class OrakleMiddleware:
             " here</orakle>. Please try again with a non-empty query.\n\n"
         )
 
+    def _get_missing_data_message(self) -> str:
+        """Returns a guardrail message for attribute-form tags without data."""
+        logger.info("GUARDRAIL missing data message generated")
+        return (
+            "\n\n[__AINARA_GUARDRAIL__] Error: Orakle tag emitted without a"
+            " data payload. The query attribute carries the ACTION INTENT"
+            " only — short and self-contained — and the tag content must"
+            " carry the data that intent acts on: every action has at"
+            " least a subject, so state it in the tag content (e.g."
+            " <orakle query=\"get current time\">current time</orakle>)."
+            " The attribute feeds skill matching: data packed into it"
+            " dilutes the intent and breaks routing. Please retry with"
+            " both fields filled.\n\n"
+        )
+
+    def _get_duplicated_intent_message(self) -> str:
+        """Returns a guardrail message for tags whose content duplicates the intent."""
+        logger.info("GUARDRAIL duplicated intent message generated")
+        return (
+            "\n\n[__AINARA_GUARDRAIL__] Error: The query attribute and the"
+            " tag content are identical. They are different fields: the"
+            " attribute carries the ACTION INTENT, the tag content carries"
+            " the data that intent acts on — they must differ. Please"
+            " retry with the intent in the query attribute and the data"
+            " in the tag content.\n\n"
+        )
+
+    def _get_overloaded_intent_message(self) -> str:
+        """Returns a guardrail message for over-long query attributes."""
+        logger.info("GUARDRAIL overloaded intent message generated")
+        return (
+            "\n\n[__AINARA_GUARDRAIL__] Error: The query attribute is too"
+            f" long (more than {self.max_intent_words} words). It must"
+            " state the ACTION INTENT only — short and self-contained —"
+            " never the details it acts on. Please retry with the split:"
+            " intent in the query attribute, details and enumerations in"
+            " the tag content.\n\n"
+        )
+
     def _normalize_query_content(self, content: str) -> str:
         """Normalize query content by collapsing whitespace and newlines."""
         normalized = re.sub(r"\s+", " ", content)
@@ -1247,7 +1301,8 @@ class OrakleMiddleware:
             - Boolean indicating if there's an unclosed tag
             - Typo tag name if found, None otherwise
             - Guardrail type if violation detected ('attribute',
-              'self_closing', 'nested', 'empty_query'), None otherwise
+              'self_closing', 'nested', 'empty_query', 'missing_data',
+              'duplicated_intent', 'overloaded_intent'), None otherwise
         """
         # First check for typos
         typo = self._check_for_typo_tags(text)
@@ -1272,12 +1327,14 @@ class OrakleMiddleware:
         attr_pattern = (
             r"""<orakle\s+query\s*=\s*(['"])(.*?)\1\s*>(.*?)</orakle>"""
         )
+        attr_form_tags = []
         for match in re.finditer(
             attr_pattern, text, re.IGNORECASE | re.DOTALL
         ):
             intent = self._normalize_query_content(match.group(2))
             data = match.group(3).strip() if match.group(3).strip() else None
             tags.append((match.start(), match.end(), intent, data))
+            attr_form_tags.append((intent, data))
 
         # Pattern for simple <orakle>...</orakle> (no attributes)
         simple_pattern = r"<orakle>(.*?)</orakle>"
@@ -1300,6 +1357,25 @@ class OrakleMiddleware:
         # silently (the tag would otherwise be 'processed' as a no-op).
         if any(not t[2] for t in tags):
             return [], False, None, "empty_query"
+
+        # Attribute-form tags must carry BOTH fields (2026-12-03
+        # incident): the query attribute is the intent, the tag content
+        # is the data it acts on. The matcher embeds the attribute alone,
+        # so an intent-only emission (empty content), a payload packed
+        # into the attribute, or a verbatim duplication all break the
+        # intent/data distinction the routing depends on — guardrail
+        # with a corrective retry instead of processing a diluted or
+        # degenerate command.
+        for intent, data in attr_form_tags:
+            if data is None:
+                return [], False, None, "missing_data"
+            if self._normalize_query_content(data) == intent:
+                return [], False, None, "duplicated_intent"
+            if (
+                self.max_intent_words
+                and len(intent.split()) > self.max_intent_words
+            ):
+                return [], False, None, "overloaded_intent"
 
         # Check for unclosed tag
         open_pattern = r"<orakle(?:\s[^>]*)?>|<orakle>"
@@ -1460,6 +1536,12 @@ class OrakleMiddleware:
                     yield self._get_nested_tags_rejection_message()
                 elif guardrail_type == "empty_query":
                     yield self._get_empty_query_message()
+                elif guardrail_type == "missing_data":
+                    yield self._get_missing_data_message()
+                elif guardrail_type == "duplicated_intent":
+                    yield self._get_duplicated_intent_message()
+                elif guardrail_type == "overloaded_intent":
+                    yield self._get_overloaded_intent_message()
                 return
 
             if tags:
@@ -1486,8 +1568,24 @@ class OrakleMiddleware:
 
                     found_orakle = True
 
-                    # Execute the orakle command
-                    logger.info(f"ORAKLE command to process: '{query}'")
+                    # Execute the orakle command. The data payload is
+                    # logged alongside the intent (truncated): the query
+                    # attribute alone cannot distinguish a stuffed
+                    # attribute from a correct split (2026-12-03
+                    # forensics gap).
+                    if data:
+                        data_preview = (
+                            data[:200] + "…" if len(data) > 200 else data
+                        )
+                        logger.info(
+                            f"ORAKLE command to process: '{query}'"
+                            f" | data ({len(data)} chars):"
+                            f" '{data_preview}'"
+                        )
+                    else:
+                        logger.info(
+                            f"ORAKLE command to process: '{query}'"
+                        )
                     if query:
                         yield from self._process_orakle_request(
                             query,
@@ -1540,6 +1638,12 @@ class OrakleMiddleware:
                     yield self._get_nested_tags_rejection_message()
                 elif guardrail_type == "empty_query":
                     yield self._get_empty_query_message()
+                elif guardrail_type == "missing_data":
+                    yield self._get_missing_data_message()
+                elif guardrail_type == "duplicated_intent":
+                    yield self._get_duplicated_intent_message()
+                elif guardrail_type == "overloaded_intent":
+                    yield self._get_overloaded_intent_message()
             elif typo:
                 yield buffer
                 yield self._get_typo_correction_message(typo)
@@ -1569,7 +1673,19 @@ class OrakleMiddleware:
                             yield "\n_orakle_trailing_text_discarded_\n"
 
                     found_orakle = True
-                    logger.info(f"ORAKLE command to process: '{query}'")
+                    if data:
+                        data_preview = (
+                            data[:200] + "…" if len(data) > 200 else data
+                        )
+                        logger.info(
+                            f"ORAKLE command to process: '{query}'"
+                            f" | data ({len(data)} chars):"
+                            f" '{data_preview}'"
+                        )
+                    else:
+                        logger.info(
+                            f"ORAKLE command to process: '{query}'"
+                        )
                     if query:
                         yield from self._process_orakle_request(
                             query,

@@ -3,7 +3,7 @@ The query must be in English.
 ## ORAKLE SYNTAX:
 Every ORAKLE command expresses its action intent independently in the
 query attribute:
-<orakle query="action intent in natural language">data to act upon, if any</orakle>
+<orakle query="action intent in natural language">data the intent acts on</orakle>
 
 The query attribute states the ACTION INTENT only: what to do, and from
 where the request draws. Keep it short and self-contained — it must
@@ -14,7 +14,9 @@ or parameters. Whenever the request couples a clear intent with
 extensive detail (recaps, recalls, summaries, batch operations,
 investigations spanning several topics), put the intent in the query
 attribute and enumerate the detail in the tag content — never pack that
-detail into the query.
+detail into the query. This split is mechanical, not stylistic: the
+query attribute feeds skill matching, and detail packed into it dilutes
+the intent's embedding and breaks routing.
 
 ## TAG EMISSION RULES:
 - The tag name orakle is a fixed system identifier: always lowercase,
@@ -22,9 +24,13 @@ detail into the query.
   inside the delimiters. Never translate, localize or spell it
   differently, whatever the response language.
 - The query attribute is mandatory and always carries the action
-  intent: never leave it empty or as a placeholder. When the request
-  involves no data beyond the intent itself, the tag content stays
-  empty.
+  intent: never leave it empty or as a placeholder. The tag content is
+  mandatory too: every action has at least a subject, so always fill
+  it. When the request involves no data beyond the intent itself,
+  restate that minimal subject in the content (for example: query
+  "get current time", content "current time"). Never leave the content
+  empty and never duplicate the query attribute verbatim in the
+  content — the system rejects both.
 - Tags always come in open/close pairs: there is no self-closing form,
   and tags never nest.
 - Never emit a tag as a placeholder: if you don't have the full query
