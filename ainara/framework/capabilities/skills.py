@@ -574,13 +574,6 @@ class BasePythonSkillProvider(CapabilityProvider):
                                 instance.router = self.connector_router
 
                             snake_name = self.camel_to_snake(class_name)
-                            embeddings_boost_factor = 1.0
-                            if hasattr(instance, "embeddings_boost_factor"):
-                                embeddings_boost_factor = float(
-                                    getattr(
-                                        instance, "embeddings_boost_factor"
-                                    )
-                                )
 
                             # Use pre-computed metadata if available, otherwise fallback to runtime inspection
                             meta = metadata.get(snake_name, {})
@@ -603,9 +596,6 @@ class BasePythonSkillProvider(CapabilityProvider):
                                     getattr(
                                         instance, "hiddenCapability", False
                                     ),
-                                ),
-                                "embeddings_boost_factor": (
-                                    embeddings_boost_factor
                                 ),
                                 "run_info": meta.get(
                                     "run_info",
@@ -657,8 +647,7 @@ class BasePythonSkillProvider(CapabilityProvider):
                             self.capabilities[snake_name] = capability_info
                             logger.info(
                                 f"Loaded skill: {class_name} as"
-                                f" {snake_name} with embeddings_boost_factor:"
-                                f" {embeddings_boost_factor}"
+                                f" {snake_name}"
                                 f" (import {module_import_s:.2f}s)"
                             )
                         except Exception as inst_e:

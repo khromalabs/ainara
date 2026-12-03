@@ -269,29 +269,15 @@ class OrakleMatcherTransformers(OrakleMatcherBase):
             logger.debug("MATCH top_k: " + str(top_k))
 
         for skill_id, skill_data in self.skills_registry.items():
-            embeddings_boost_factor = skill_data.get("metadata", {}).get(
-                "embeddings_boost_factor", 1.0
-            )
-            logger.debug(
-                f"MATCH embeddings_boost_factor: {embeddings_boost_factor}"
-            )
             similarity = (
-                (
-                    self._calculate_similarity(
-                        query_embedding, skill_data["embedding"]
-                    )
-                    * embeddings_boost_factor
+                self._calculate_similarity(
+                    query_embedding, skill_data["embedding"]
                 )
                 if do_score_filtering
                 else 1
             )
 
-            # skills with a boost factor of 3 or more get always included
-            if (
-                not do_score_filtering
-                or similarity >= threshold
-                or embeddings_boost_factor >= 3
-            ):
+            if not do_score_filtering or similarity >= threshold:
                 matches.append(
                     {
                         "skill_id": skill_id,
@@ -303,18 +289,9 @@ class OrakleMatcherTransformers(OrakleMatcherBase):
                     }
                 )
 
-        # Sort by score and usage count
+        # Sort by score
         if do_score_filtering:
-            matches.sort(
-                key=lambda x: (
-                    0  # Skills with boost_factor >= 3 are always present
-                    if self.skills_registry[x["skill_id"]]
-                    .get("metadata", {})
-                    .get("embeddings_boost_factor", 1.0)
-                    >= 3
-                    else 1 - x["score"]
-                )
-            )
+            matches.sort(key=lambda x: x["score"], reverse=True)
             return matches[:top_k]
 
         return matches

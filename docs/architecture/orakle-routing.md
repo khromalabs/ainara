@@ -131,10 +131,16 @@ A skill may absorb a compound request only if BOTH hold:
   (`orakle_middleware.py`), so a card rule alone can never win against
   a compound-ALWAYS instruction.
 - **Matcher**: the skill's `matcher_info` must rank it into top_k
-  (default 10) for its request shapes, including compound phrasings.
-  Verified by evals; if dilution is observed, the lever is
-  `embeddings_boost_factor` (modest values — history-adjacent false
-  positives are annoying).
+  (default 12) for its request shapes, including compound phrasings.
+  Verified by evals; if dilution is observed, the lever is better
+  `matcher_info` text — the surface that actually gets embedded — never
+  a per-skill priority attribute. `embeddings_boost_factor` was removed:
+  the intent-first tag contract (short, self-contained `query`
+  attributes) is what keeps retrieval honest, and live-roster
+  measurement showed the factor's "always candidate + sort first" tier
+  degraded ordering (it forced `search_web` to rank 1 for every query,
+  recall@1 2/14 → 12/14 without it). Routing priority is a framework
+  concern, never a skill attribute.
 
 No capability-specific code in the middleware. The middleware stays:
 single skill execution, or delegate to agent.

@@ -51,11 +51,6 @@ class SearchWeb(Skill):
 
     if not config.get("apis.search"):
         hiddenCapability = True
-        # embeddings factor 3 makes the skill always selected, avoid if it
-        # if we don't have valid keys
-        embeddings_boost_factor = 1
-    else:
-        embeddings_boost_factor = 3
 
     matcher_info = (
         "Primarily use when the user explicitly requests a web search,"

@@ -56,8 +56,6 @@ class SystemFileread(Skill):
         " path, local, system."
     )
 
-    embeddings_boost_factor = 2
-
     # Read result caps, mirroring the convention used by coding agents:
     # at most 2000 lines or 16KB per call, whichever is hit first. The
     # byte cap is deliberately tighter than typical coding-agent tools:

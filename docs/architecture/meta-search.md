@@ -146,8 +146,8 @@ class MyVertical(SearchEngineBase):
 
 The capability metadata serves two consumers:
 
-- **Router/matcher**: `matcher_info`, `description`,
-  `embeddings_boost_factor` decide *whether* the skill handles a request.
+- **Router/matcher**: `matcher_info` and `description` decide
+  *whether* the skill handles a request.
 - **Argument-filling LLM**: `run_info.parameters` decides *what
   arguments to pass*. Keep this surface small; internal plumbing
   (`**kwargs`) should be marked `"hidden"` in the `Annotated` metadata

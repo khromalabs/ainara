@@ -327,11 +327,6 @@ class CapabilitiesManager:
             # Add type-specific fields
             if cap_data["type"] in ("skill", "user_skill"):
                 info["matcher_info"] = cap_data.get("matcher_info", "")
-                embeddings_boost_factor = cap_data.get(
-                    "embeddings_boost_factor", 1.0
-                )
-                if embeddings_boost_factor != 1.0:
-                    info["embeddings_boost_factor"] = embeddings_boost_factor
                 if "ui" in cap_data:
                     info["ui"] = cap_data["ui"]
             elif cap_data["type"] == "mcp":

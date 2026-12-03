@@ -550,9 +550,6 @@ class OrakleCapabilityFetcher:
                         "docstring", skill_info.get("description", "")
                     )
                 ),
-                "embeddings_boost_factor": skill_info.get(
-                    "embeddings_boost_factor", 1.0
-                ),
                 "type": skill_info.get("type"),
                 "ui": skill_info.get("ui"),
                 "vendor": skill_info.get("vendor"),
@@ -976,9 +973,6 @@ class OrakleMiddleware:
                 metadata={
                     "run_info": skill["run_info"],
                     "matcher_info": skill["matcher_info"],
-                    "embeddings_boost_factor": skill.get(
-                        "embeddings_boost_factor", 1.0
-                    ),
                 },
             )
 

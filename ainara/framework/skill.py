@@ -71,7 +71,6 @@ class Skill(ConfigurablePropertiesMixin, ABC):
     # Optional metadata defaults
     # ------------------------------------------------------------------
     hiddenCapability = False
-    embeddings_boost_factor = 1.0
     default_schedule = None
 
     def __init__(self):
