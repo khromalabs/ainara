@@ -190,6 +190,69 @@ main model a first-person affordance to map recall requests onto; the
 systematic guard for the announced-but-not-dispatched failure mode
 remains an open follow-up.
 
+## Execution: command trace facts & budget-aware paging
+
+Two framework-side mechanisms govern what a skill execution leaves
+behind in the conversation (both in `orakle_middleware.py`; no skill
+code, no new config keys):
+
+### Command trace with mechanical result facts
+
+Every regular-skill execution persists ONE trace line after execution
+completes:
+
+```
+_orakle_command_trace_|system_fileread|read file content slice from specific offset|success=true|total_lines=949|next_offset=240|truncated=true
+```
+
+skill id + intent query + the result's mechanical scalar facts
+(`_command_trace_chunk` / `_trace_result_facts`). Facts are shaped
+mechanically: booleans, numbers and short strings only; bulk payloads
+(dicts/lists, long strings, reserved bulk keys) never ride the trace.
+Non-JSON results degrade to the intent-only line. The line is
+history-bound: later turns read the facts and can fill follow-up
+parameters from DATA — e.g. "continue reading" resolves to a concrete
+`offset=next_offset` instead of re-reading from the start. It is never
+spoken (silence beats a recording) and the forbidden-signals guardrail
+kills model-authored imitations of the marker.
+
+### The paging contract & the strategy ladder
+
+A skill result may declare the PAGING CONTRACT — the mechanical fields
+`offset`, `next_offset`, `total_lines`, `lines_returned`,
+`truncated=true` and the bulk `content` (`system_fileread` is the
+reference implementation) — declaring the slice is one page of a
+larger payload and that re-invoking with `offset=next_offset` is
+deterministic and side-effect-free. Contract presence is the opt-in:
+results without the exact field set are never re-invoked.
+
+On seeing the contract, the middleware runs the strategy ladder
+(`_maybe_assemble_paged_result`), decided on a mechanical full-payload
+estimate derived from the first slice:
+
+1. fits the interpretation budget → assemble completely (loop
+   `next_offset` through the public contract — no bypass parameter,
+   no skill knowledge of budgets), inline into one synthesis;
+2. else fits the digestion model's input capacity (C2 bound) →
+   assemble completely; the size-ceiling router offloads digestion of
+   the WHOLE payload — never a silent partial;
+3. fits neither, or `orakle.enable_agent_spawn` is off → no assembly:
+   the single slice flows as before and the trace's `next_offset` fact
+   lets the conversation page deliberately.
+
+Assembly is all-or-nothing: a failed page, a shape deviation or a
+budget overrun mid-loop aborts back to the single slice rather than
+amputating silently. Agentic-mode consumers always keep the raw single
+slice — the bounded observation IS the right unit for an agent loop.
+
+Design drivers (Dec 2026, APPEN MSA session): the skill's 16KB slice
+cap hid the true payload size from the router (a 63KB file could never
+trip any ceiling), and `next_offset` died at the turn boundary — so
+"continue reading from last offset" re-read from line 1. The skill
+stays a deterministic pill serving bounded slices; every budget
+decision lives framework-side where the windows and ledgers actually
+are.
+
 ## Regression tests
 
 `scripts/evaluation/tests/agentic_routing.py` holds the adversarial

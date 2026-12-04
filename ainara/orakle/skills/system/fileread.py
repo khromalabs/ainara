@@ -29,7 +29,10 @@ class SystemFileread(Skill):
 
     Returns a slice of the file: large files are capped per call and the
     response carries total_lines and next_offset so remaining parts can
-    be requested with offset/limit. This is a single-file, single-call
+    be requested with offset/limit. The framework may assemble the
+    whole payload from these slices when the budget allows it; the
+    slice stays the honest unit this skill serves — it never decides
+    budgets itself. This is a single-file, single-call
     skill: it neither searches directory trees (use the file scanner
     skill) nor locates files by name or attributes (use the file finder
     skill). It is read-only: it never modifies files.

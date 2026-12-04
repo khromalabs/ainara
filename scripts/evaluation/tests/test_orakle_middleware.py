@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import unittest
@@ -478,10 +479,274 @@ class TestOrakleMiddleware(unittest.TestCase):
         print("PASSED")
 
 
+class TestCommandTraceFactsAndPaging(unittest.TestCase):
+    """Mechanical trace facts and budget-aware paging assembly.
+
+    Covers the framework-side strategy ladder for skills that declare
+    the paging contract (see docs/architecture/orakle-routing.md):
+    scalar-fact shaping on the command trace, full assembly when the
+    payload fits a budget, and the honest all-or-nothing aborts.
+    """
+
+    def setUp(self):
+        mock_llm = MagicMock()
+        mock_config_manager = MagicMock()
+        with patch('ainara.framework.orakle_middleware.OrakleMatcherTransformers'):
+            self.middleware = OrakleMiddleware(
+                llm=mock_llm,
+                orakle_servers=[],
+                system_message="",
+                config_manager=mock_config_manager,
+                capabilities=[]
+            )
+
+    # --- trace facts -------------------------------------------------
+
+    def test_trace_facts_scalars_kept_bulk_skipped(self):
+        result = json.dumps({
+            "success": True,
+            "content": "x" * 5000,
+            "total_lines": 949,
+            "next_offset": 240,
+            "truncated": True,
+            "nested": {"a": 1},
+            "listed": [1, 2],
+            "nothing": None,
+        })
+        facts = self.middleware._trace_result_facts(result)
+        self.assertEqual(
+            facts,
+            "success=true|total_lines=949|next_offset=240|"
+            "truncated=true"
+        )
+
+    def test_trace_facts_short_strings_kept_long_dropped(self):
+        result = json.dumps({
+            "result": "4",
+            "error": "File does not exist",
+            "huge": "y" * 200,
+        })
+        facts = self.middleware._trace_result_facts(result)
+        self.assertEqual(facts, "result=4|error=File does not exist")
+
+    def test_trace_facts_non_json_is_empty(self):
+        self.assertEqual(
+            self.middleware._trace_result_facts(
+                "Error: Skill 'x' not found or unavailable."
+            ),
+            "",
+        )
+        self.assertEqual(
+            self.middleware._trace_result_facts("[1, 2, 3]"), ""
+        )
+
+    def test_trace_facts_cap_on_total_size(self):
+        result = json.dumps({
+            f"k{i}": "v" * 40 for i in range(40)
+        })
+        facts = self.middleware._trace_result_facts(result)
+        self.assertLessEqual(len(facts), 400)
+
+    def test_command_trace_chunk_shape(self):
+        chunk = self.middleware._command_trace_chunk(
+            "system_fileread",
+            "read file content slice from specific offset\nwith newline",
+            json.dumps({"success": True, "next_offset": 240}),
+        )
+        self.assertEqual(
+            chunk,
+            "\n_orakle_command_trace_|system_fileread|"
+            "read file content slice from specific offset with newline"
+            "|success=true|next_offset=240\n"
+        )
+
+    def test_command_trace_chunk_without_facts(self):
+        chunk = self.middleware._command_trace_chunk(
+            "system_fileread", "read it", "plain error text"
+        )
+        self.assertEqual(
+            chunk,
+            "\n_orakle_command_trace_|system_fileread|read it\n"
+        )
+
+    # --- paging assembly ---------------------------------------------
+
+    @staticmethod
+    def _page(offset, next_offset, truncated, lines=10):
+        return json.dumps({
+            "success": True,
+            "content": "\n".join(
+                f"line-{offset}-{i}" for i in range(lines)
+            ),
+            "total_lines": 40,
+            "offset": offset,
+            "lines_returned": lines,
+            "truncated": truncated,
+            **({"next_offset": next_offset} if next_offset else {}),
+        })
+
+    def _install_page_server(self, pages):
+        """Replace execute_orakle_command with a deterministic pager."""
+        calls = []
+
+        def fake_execute(skill_id, params, chat_history=None):
+            calls.append(dict(params))
+            return pages[params["offset"]]
+
+        self.middleware.execute_orakle_command = fake_execute
+        return calls
+
+    def _pin_budget(self, inline=None, digestion=None, spawn=False):
+        self.middleware.enable_agent_spawn = spawn
+        if inline is None:
+            self.middleware._interpretation_budget_bytes = lambda: 0
+        else:
+            self.middleware._interpretation_budget_bytes = (
+                lambda: inline
+            )
+        if digestion is None:
+            self.middleware._digestion_capacity_bytes = lambda: None
+        else:
+            self.middleware._digestion_capacity_bytes = lambda: digestion
+
+    def test_assembly_no_contract_untouched(self):
+        self._pin_budget(inline=10_000_000)
+        result = json.dumps({"success": True, "result": "plain"})
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "some_skill", {}, result
+            ),
+            result,
+        )
+
+    def test_assembly_exhausted_slice_untouched(self):
+        self._pin_budget(inline=10_000_000)
+        result = self._page(1, None, False)
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, result
+            ),
+            result,
+        )
+
+    def test_assembly_full_when_inline_budget_fits(self):
+        self._pin_budget(inline=10_000_000)
+        pages = {1: self._page(1, 11, True),
+                 11: self._page(11, 21, True),
+                 21: self._page(21, 31, True),
+                 31: self._page(31, None, False)}
+        calls = self._install_page_server(pages)
+        first = pages[1]
+        assembled = json.loads(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {"path": "/tmp/x"}, first
+            )
+        )
+        self.assertTrue(assembled["assembled"])
+        self.assertEqual(assembled["assembled_pages"], 4)
+        self.assertFalse(assembled["truncated"])
+        self.assertNotIn("next_offset", assembled)
+        self.assertIn("line-1", assembled["content"])
+        self.assertIn("line-31", assembled["content"])
+        self.assertEqual(assembled["lines_returned"], 40)
+        self.assertEqual(
+            [c["offset"] for c in calls], [11, 21, 31]
+        )
+
+    def test_assembly_no_budget_no_spawn_keeps_single_slice(self):
+        self._pin_budget(inline=None, spawn=False)
+        pages = {1: self._page(1, 11, True), 11: self._page(11, None, False)}
+        self._install_page_server(pages)
+        first = pages[1]
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, first
+            ),
+            first,
+        )
+
+    def test_assembly_for_digestion_when_inline_too_small(self):
+        # Full payload (~1KB) above the inline budget, below the
+        # digestion capacity: full assembly for offload.
+        self._pin_budget(inline=300, digestion=1_000_000, spawn=True)
+        pages = {1: self._page(1, 11, True),
+                 11: self._page(11, 21, True),
+                 21: self._page(21, 31, True),
+                 31: self._page(31, None, False)}
+        self._install_page_server(pages)
+        assembled = json.loads(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, pages[1]
+            )
+        )
+        self.assertTrue(assembled["assembled"])
+        self.assertFalse(assembled["truncated"])
+
+    def test_assembly_beyond_both_caps_aborts(self):
+        self._pin_budget(inline=150, digestion=200, spawn=True)
+        pages = {1: self._page(1, 11, True), 11: self._page(11, None, False)}
+        self._install_page_server(pages)
+        first = pages[1]
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, first
+            ),
+            first,
+        )
+
+    def test_assembly_failed_page_aborts_to_single_slice(self):
+        self._pin_budget(inline=10_000_000)
+        pages = {1: self._page(1, 11, True), 11: "Error: transient"}
+        calls = self._install_page_server(pages)
+        first = pages[1]
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, first
+            ),
+            first,
+        )
+        self.assertEqual(len(calls), 1)
+
+    def test_assembly_estimate_overrun_aborts(self):
+        # First slice of 20 short lines (~440 bytes serialized →
+        # estimate 880 ≤ budget); the next page's lines are ten times
+        # longer, so the real consumed bytes blow past the margin and
+        # the assembly aborts honestly instead of amputating.
+        self._pin_budget(inline=1_000)
+        first = json.dumps({
+            "success": True,
+            "content": "\n".join("z" * 15 for _ in range(20)),
+            "total_lines": 40,
+            "offset": 1,
+            "lines_returned": 20,
+            "truncated": True,
+            "next_offset": 21,
+        })
+        big_page = json.dumps({
+            "success": True,
+            "content": "\n".join("w" * 150 for _ in range(20)),
+            "total_lines": 40,
+            "offset": 21,
+            "lines_returned": 20,
+            "truncated": False,
+        })
+        self._install_page_server({21: big_page})
+        self.assertEqual(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {}, first
+            ),
+            first,
+        )
+
+
 if __name__ == '__main__':
     # Create a TestSuite using the modern TestLoader
     loader = unittest.TestLoader()
-    suite = loader.loadTestsFromTestCase(TestOrakleMiddleware)
+    suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromTestCase(TestOrakleMiddleware))
+    suite.addTests(
+        loader.loadTestsFromTestCase(TestCommandTraceFactsAndPaging)
+    )
     # Create a TestRunner
     runner = unittest.TextTestRunner(verbosity=0)
 

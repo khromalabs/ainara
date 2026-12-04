@@ -2217,19 +2217,6 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
 
         # Needed so agent class recognizes skill execution
         yield f"\n_orakle_loading_signal_|{selected_skill_id}\n"
-        # Command trace record: the single persisted trace of this
-        # execution (skill_id + the intent query, whitespace-collapsed
-        # to one line). History-bound — the model reads it in later
-        # turns (so its own history demonstrates the executed-command
-        # format, which the live loading signal never persists),
-        # Polaris renders it as the skill pill, it is never spoken.
-        # The loading signal above stays live-only and is stripped at
-        # persistence (chat_manager). A model-authored imitation of
-        # this marker is killed by the forbidden-signals guardrail.
-        yield (
-            f"\n_orakle_command_trace_|{selected_skill_id}|"
-            f"{_one_line(query)}\n"
-        )
 
         # Get skill info to check its type
         skill_info = self._get_skill_info(selected_skill_id)
@@ -2240,6 +2227,12 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         )
 
         if agentic_mode:
+            # Agent-loop consumers keep the raw single slice: the
+            # bounded observation IS the right unit for a loop (the
+            # paging contract exists to give loops exactly this).
+            yield self._command_trace_chunk(
+                selected_skill_id, query, result
+            )
             # In agentic_mode don't interpret data, don't generate nexus NDJSON object
             # just yield result_data and return
             try:
@@ -2257,6 +2250,28 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return
 
         else:
+            # Budget-aware paging assembly runs BEFORE the trace so the
+            # persisted facts describe the payload the framework
+            # actually decided on (single slice vs assembled whole).
+            result = self._maybe_assemble_paged_result(
+                selected_skill_id, parameters, result
+            )
+            # Command trace record: the single persisted trace of this
+            # execution (skill_id + the intent query, whitespace-
+            # collapsed to one line, plus the mechanical scalar facts
+            # of the result — e.g. success, total_lines, next_offset).
+            # Emitted after execution/assembly so the facts describe
+            # the real payload. History-bound — the model reads it in
+            # later turns (so its own history demonstrates the
+            # executed-command format AND carries the mechanical facts
+            # needed to fill follow-up parameters, like continuing a
+            # paged read from next_offset), Polaris renders it as the
+            # skill pill, it is never spoken. The loading signal above
+            # stays live-only and is stripped at persistence
+            # (chat_manager). A model-authored imitation of this
+            # marker is killed by the forbidden-signals guardrail.
+            yield self._command_trace_chunk(selected_skill_id, query, result)
+
             # Skill-side digest (issue #26, ladder tier 1): a skill may
             # attach a reserved 'analysis' field — its own distilled
             # findings. It travels only on the model channel: stripped
@@ -2661,6 +2676,246 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             logger.debug(f"Added chat history to params for skill {skill_id}")
 
         return call_skill(self.orakle_servers, skill_id, params)
+
+    # --- Mechanical trace facts & budget-aware paging assembly -------
+
+    # Trace facts shaping: mechanical scalars only — bulk payload keys
+    # and oversized strings never ride the trace, keeping history lean.
+    _TRACE_FACT_VALUE_MAX_CHARS = 60
+    _TRACE_FACTS_MAX_CHARS = 400
+    _TRACE_FACT_SKIP_KEYS = frozenset({"content", "data"})
+
+    # Paging assembly safety: hard page-count ceiling and the margin
+    # over the first-slice byte estimate before an assembly aborts
+    # (honestly, back to the single slice) instead of analyzing a
+    # silently amputated payload.
+    _PAGE_MAX_PAGES = 128
+    _PAGE_ESTIMATE_MARGIN = 1.5
+
+    def _trace_result_facts(self, result: str) -> str:
+        """Mechanical scalar facts of a skill result, trace-shaped.
+
+        Booleans, numbers and short strings (≤ _TRACE_FACT_VALUE_MAX_CHARS,
+        whitespace-collapsed) are rendered as ``k=v`` segments joined by
+        ``|``; bulk payloads (dicts/lists, long strings, the reserved
+        bulk keys) are skipped. Non-JSON or non-dict results yield an
+        empty string — the trace then carries the intent only, exactly
+        as before this existed.
+        """
+        try:
+            data = json.loads(result)
+        except (json.JSONDecodeError, TypeError):
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        facts = []
+        used = 0
+        for key, value in data.items():
+            if key in self._TRACE_FACT_SKIP_KEYS or value is None:
+                continue
+            if isinstance(value, bool):
+                rendered = "true" if value else "false"
+            elif isinstance(value, (int, float)):
+                rendered = str(value)
+            elif isinstance(value, str):
+                rendered = _one_line(value)
+                if (
+                    not rendered
+                    or len(rendered) > self._TRACE_FACT_VALUE_MAX_CHARS
+                ):
+                    continue
+            else:
+                # dict/list payloads never ride the trace.
+                continue
+            entry = f"{key}={rendered}"
+            if used + len(entry) > self._TRACE_FACTS_MAX_CHARS:
+                break
+            facts.append(entry)
+            used += len(entry) + 1
+        return "|".join(facts)
+
+    def _command_trace_chunk(
+        self, skill_id: str, query: str, result: str
+    ) -> str:
+        """The one persisted trace line of an execution: skill id,
+        intent query and (when the result is JSON with scalar fields)
+        its mechanical facts, e.g. ``success=true|total_lines=949|
+        next_offset=240|truncated=true``."""
+        chunk = f"\n_orakle_command_trace_|{skill_id}|{_one_line(query)}"
+        facts = self._trace_result_facts(result)
+        if facts:
+            chunk += f"|{facts}"
+        return chunk + "\n"
+
+    def _digestion_capacity_bytes(self) -> Optional[int]:
+        """Digestion input capacity in bytes: the C2 bound (share ×
+        usable digestion window) converted at the configured rate.
+        None when the digestion model's window is unresolvable."""
+        window_tokens = self._resolve_digestion_window_tokens()
+        if not window_tokens:
+            return None
+        cap = self.effective_window_cap
+        if cap and cap > 0:
+            window_tokens = min(window_tokens, cap)
+        reserve_pct = min(max(self.context_reserve_pct, 0), 90)
+        usable = int(window_tokens * (100 - reserve_pct) / 100)
+        share = min(max(self.offload_trigger_share, 0.0), 1.0)
+        return int(usable * share * self.context_chars_per_token)
+
+    def _maybe_assemble_paged_result(
+        self, skill_id: str, params: dict, result: str
+    ) -> str:
+        """Budget-aware assembly of paged skill results (framework-side).
+
+        A skill result may carry the PAGING CONTRACT — the mechanical
+        fields ``offset``, ``next_offset``, ``total_lines``,
+        ``lines_returned``, ``truncated=true`` and the bulk ``content``
+        — declaring that the returned slice is one page of a larger
+        payload and that re-invoking with ``offset=next_offset`` is
+        side-effect-free and deterministic. Contract presence is the
+        opt-in: results without the exact field set are never
+        re-invoked here.
+
+        The strategy ladder, decided on a mechanical full-payload
+        estimate derived from the first slice:
+
+        - fits the interpretation budget → assemble completely and
+          inline (one synthesis covers the whole file);
+        - else, fits the digestion model's input capacity → assemble
+          completely; the size-ceiling router then offloads digestion
+          of the WHOLE payload;
+        - fits neither (or agent spawn is off) → no assembly: the
+          single slice flows as before, and the trace's next_offset
+          fact lets the conversation page deliberately.
+
+        Assembly is all-or-nothing: a failed page, a shape deviation or
+        a budget overrun mid-loop aborts back to the single slice
+        rather than handing downstream a silently amputated payload.
+        """
+        try:
+            data = json.loads(result)
+        except (json.JSONDecodeError, TypeError):
+            return result
+        if not isinstance(data, dict):
+            return result
+        content = data.get("content")
+        offset = data.get("offset")
+        next_offset = data.get("next_offset")
+        total_lines = data.get("total_lines")
+        lines_returned = data.get("lines_returned")
+        if (
+            data.get("truncated") is not True
+            or not isinstance(content, str)
+            or not isinstance(offset, int)
+            or not isinstance(next_offset, int)
+            or not isinstance(total_lines, int)
+            or not isinstance(lines_returned, int)
+            or next_offset <= offset
+        ):
+            return result  # no paging contract (or already exhausted)
+
+        # Full-payload byte estimate from the first slice (mechanical:
+        # constant bytes/line assumed across the file).
+        if lines_returned <= 0 or total_lines <= lines_returned:
+            return result
+        est_full = int(len(result) * total_lines / lines_returned) + 1
+
+        inline_budget = self._interpretation_budget_bytes()  # 0 = unknown
+        digestion_cap = (
+            self._digestion_capacity_bytes()
+            if self.enable_agent_spawn
+            else None
+        )
+        if inline_budget > 0 and est_full <= inline_budget:
+            target_cap = inline_budget
+        elif (
+            digestion_cap is not None and est_full <= digestion_cap
+        ):
+            # Oversized for inline, feasible for digestion: assemble the
+            # whole payload; the size-ceiling router below offloads it.
+            target_cap = digestion_cap
+        else:
+            # No at-once strategy: keep the single slice (the digest
+            # 'never block on unknown' rule is deliberately NOT applied
+            # here — assembling blind for an unresolvable digestion
+            # window would risk feeding a doomed run a partial file).
+            return result
+
+        allowance = int(target_cap * self._PAGE_ESTIMATE_MARGIN)
+        pages = [content]
+        consumed = len(content)
+        cursor = next_offset
+        exhausted = False
+        fetched = 0
+        while fetched < self._PAGE_MAX_PAGES:
+            if consumed > allowance:
+                # Estimate was wrong by more than the margin: abort
+                # honestly rather than amputate mid-payload.
+                logger.warning(
+                    "ORAKLE: paging assembly for '%s' exceeded the"
+                    " budget allowance (%d > %d bytes); aborting to the"
+                    " single slice.",
+                    skill_id,
+                    consumed,
+                    allowance,
+                )
+                return result
+            page_result = self.execute_orakle_command(
+                skill_id, {**params, "offset": cursor}
+            )
+            try:
+                page = json.loads(page_result)
+            except (json.JSONDecodeError, TypeError):
+                page = None
+            page_content = page.get("content") if isinstance(page, dict) else None
+            if (
+                not isinstance(page_content, str)
+                or page.get("success") is not True
+                or not isinstance(page.get("total_lines"), int)
+            ):
+                logger.warning(
+                    "ORAKLE: paging assembly for '%s' got an invalid"
+                    " page at offset %d; aborting to the single slice.",
+                    skill_id,
+                    cursor,
+                )
+                return result
+            pages.append(page_content)
+            consumed += len(page_content) + 1
+            fetched += 1
+            page_next = page.get("next_offset")
+            if page.get("truncated") is True and isinstance(page_next, int):
+                cursor = page_next
+            else:
+                exhausted = True
+                break
+        if not exhausted or consumed > allowance:
+            # Page ceiling hit without exhausting the file: partial.
+            logger.warning(
+                "ORAKLE: paging assembly for '%s' hit the page ceiling"
+                " without exhausting the payload; aborting to the single"
+                " slice.",
+                skill_id,
+            )
+            return result
+
+        assembled_content = "\n".join(pages)
+        data["content"] = assembled_content
+        data["offset"] = offset
+        data["lines_returned"] = assembled_content.count("\n") + 1
+        data["truncated"] = False
+        data.pop("next_offset", None)
+        # Framework-computed assembly facts (mechanical, never spoken).
+        data["assembled"] = True
+        data["assembled_pages"] = fetched + 1
+        logger.info(
+            "ORAKLE: assembled paged result for '%s': %d pages,"
+            " %d bytes.",
+            skill_id,
+            fetched + 1,
+            len(assembled_content),
+        )
+        return json.dumps(data, ensure_ascii=False)
 
     def _is_digestion_model_metered(self) -> bool:
         """
