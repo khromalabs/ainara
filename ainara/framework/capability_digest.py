@@ -301,6 +301,11 @@ def build_capability_digest(
 
     cached = _read_cache(cache_path)
     if cached and cached.get("hash") == digest_hash:
+        logger.info(
+            "Capability digest loaded from cache (hash %s):\n%s",
+            digest_hash[:12],
+            cached["digest"],
+        )
         return cached["digest"]
 
     lines: Optional[List[str]] = None
@@ -355,4 +360,11 @@ def build_capability_digest(
 
     digest = _HEADER + "\n" + "\n".join(lines)
     _write_cache(cache_path, digest_hash, digest)
+    logger.info(
+        "Capability digest compiled for the system prompt"
+        " (%d capabilities, hash %s):\n%s",
+        len(capabilities),
+        digest_hash[:12],
+        digest,
+    )
     return digest
