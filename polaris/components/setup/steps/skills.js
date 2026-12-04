@@ -184,26 +184,45 @@ async function saveSkillsConfig(ctx) {
                         delete backendConfig.scheduler.overrides[skillName];
                     }
                 } else {
+                    if (isNaN(minutes)) {
+                        // Empty/invalid interval: keep the existing override
+                        // untouched instead of writing NaN (which stringifies
+                        // to null and poisons the config with a schema-invalid
+                        // value — the trigger of the 2026-12-04 wipeout).
+                        return;
+                    }
+
                     const uiKwargs = {};
+                    // Integer/number fields left empty mean UNSET: the key
+                    // must be removed from the saved kwargs, never written
+                    // as null (schema types reject null and the config
+                    // self-heal cascade of 2026-12-04 started from exactly
+                    // such a null).
+                    const unsetKeys = new Set();
                     document.querySelectorAll(`.param-input[data-skill="${skillName}"]`).forEach(input => {
                         const key = input.dataset.key;
                         const type = input.dataset.type;
                         let val = input.value;
+                        let empty = false;
 
                         if (type === 'boolean') val = (val === 'true');
-                        else if (type === 'integer') { val = parseInt(val); if (isNaN(val)) val = null; }
-                        else if (type === 'number') { val = parseFloat(val); if (isNaN(val)) val = null; }
+                        else if (type === 'integer') { val = parseInt(val); empty = isNaN(val); }
+                        else if (type === 'number') { val = parseFloat(val); empty = isNaN(val); }
                         else if (type === 'array') {
                             val = val ? val.split(',').map(s => s.trim()).filter(s => s !== '') : [];
                         }
 
-                        if (!input.disabled) uiKwargs[key] = val;
+                        if (!input.disabled) {
+                            if (empty) unsetKeys.add(key);
+                            else uiKwargs[key] = val;
+                        }
                     });
 
                     const existingOverride = backendConfig.scheduler.overrides[skillName];
                     const existingKwargs = (existingOverride && existingOverride !== false && existingOverride.kwargs)
                                            ? existingOverride.kwargs : {};
                     const finalKwargs = { ...existingKwargs, ...uiKwargs };
+                    unsetKeys.forEach(key => delete finalKwargs[key]);
 
                     backendConfig.scheduler.overrides[skillName] = {
                         trigger: 'interval',
