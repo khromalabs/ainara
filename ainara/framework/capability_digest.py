@@ -45,7 +45,10 @@ from ainara.framework.config import get_data_dir
 logger = logging.getLogger(__name__)
 
 CACHE_FILENAME = "capability_digest.json"
-CACHE_VERSION = 1
+# v2: compiler prompt gained the paging-contract anti-merge rule; the
+# cache is keyed on payload hash alone, so bumping the version is what
+# actually forces the next session to recompile under the new prompt.
+CACHE_VERSION = 2
 
 # Fixed option lists must be closed: any ellipsis or "etc." in a rendered
 # entry implies unlisted options and fails validation.
@@ -127,6 +130,9 @@ _GENERATION_SYSTEM_PROMPT = (
     "Rules:\n"
     "- Group several capabilities into ONE entry only when they clearly"
     " share a domain and fit ~25 words; otherwise one entry per capability.\n"
+    "- NEVER merge a capability whose description declares a paging or"
+    " continuation contract (offset-based slices, resume from a line or"
+    " position): those affordances must stay visible in their own entry.\n"
     "- Phrase entries as what the assistant CAN DO (verb-first, natural).\n"
     "- Where a card lists FIXED options, copy the list COMPLETELY and CLOSED"
     " with | separators (e.g. search_type comprehensive|academic|recent|"
