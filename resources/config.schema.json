@@ -121,6 +121,22 @@
                 "versions_to_keep": {"type": "integer", "minimum": 0}
             }
         },
+        "bureau": {
+            "type": "object",
+            "description": "Bureau: agents and agents-orchestration server.",
+            "properties": {
+                "agent": {
+                    "type": "object",
+                    "properties": {
+                        "max_turns": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Expert-level: forced hard turn budget for Bureau agent runs, honored verbatim regardless of context size. When unset (default), each run derives its budget from the shared usable-context derivation (resolved window, capped by orakle.context.effective_window_cap, minus the reserve percentage): ~1 turn per 6000 tokens of usable context, bounded to 8-48 turns. Never surfaced in the setup wizard."
+                        }
+                    }
+                }
+            }
+        },
         "cache": {
             "type": "object",
             "properties": {

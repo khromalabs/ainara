@@ -3279,7 +3279,9 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 goal=query,
                 blueprint=blueprint,
                 user_context=user_context,
-                max_turns=15,
+                # No turn budget here: the agent derives one from the
+                # shared usable-context derivation (or the user's
+                # bureau.agent.max_turns override) inside Agent.run.
                 execution_timeout=execution_timeout,
             )
 
@@ -4194,11 +4196,15 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         goal: str,
         blueprint: dict,
         user_context: dict,
-        max_turns: int,
         execution_timeout: int,
+        max_turns: Optional[int] = None,
     ) -> Optional[requests.Response]:
         """
         POST the agent creation request to Bureau.
+
+        max_turns: explicit turn budget for runs with a designed
+        envelope (e.g. the offload digestion agent). None (default)
+        lets the agent derive its budget inside Agent.run.
 
         On 429 (rate limit — the P1.5 reliability failure mode), back
         off once and retry; a repeated 429 gives up. No auto-retry of a

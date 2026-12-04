@@ -664,7 +664,9 @@ def create_agent():
         goal (str): The objective.
         blueprint (dict, optional): Agent persona and skills.
         user_context (dict, optional): User profile info.
-        max_turns (int, optional): Safety limit.
+        max_turns (int, optional): Safety limit. None (default) lets
+            the agent derive the budget (bureau.agent.max_turns config
+            override, else scaled from the model's usable context).
         execution_timeout (int, optional): Timeout in seconds (-1 for infinite).
     """
     data = request.json
@@ -674,7 +676,7 @@ def create_agent():
     goal = data["goal"]
     blueprint = data.get("blueprint", {})
     user_context = data.get("user_context", {})
-    max_turns = data.get("max_turns", 20)
+    max_turns = data.get("max_turns")
 
     # Get timeout from request or config (default 600 seconds)
     execution_timeout = data.get(
