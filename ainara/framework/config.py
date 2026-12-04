@@ -23,7 +23,9 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 # import traceback
@@ -435,6 +437,10 @@ class ConfigManager:
             # backup previous config if exists
             if os.path.isfile(target_path):
                 shutil.copy(target_path, f"{target_path}.bak")
+                # Versioned snapshot as well: this path OVERWRITES the user's
+                # configuration with the default template, so it needs the
+                # same off-sync recovery copy as save().
+                self._backup_config_file(src=target_path)
             # Copy the default config
             shutil.copy(default_path, target_path)
             logger.info(f"Created new configuration file at: {target_path}")
@@ -496,6 +502,10 @@ class ConfigManager:
                                 default_config = yaml.safe_load(f) or {}
 
                             corrected_config = copy.deepcopy(user_config)
+                            if not isinstance(corrected_config, dict):
+                                # The document root itself is not an object;
+                                # nothing can be preserved, start from defaults.
+                                corrected_config = copy.deepcopy(default_config)
 
                             def get_nested(d, path):
                                 for key in path:
@@ -507,21 +517,81 @@ class ConfigManager:
                                     d = d.setdefault(key, {})
                                 d[path[-1]] = value
 
-                            for e in {tuple(e.path) for e in errors}:
-                                path = list(e)
+                            def delete_nested(d, path):
+                                for key in path[:-1]:
+                                    if not isinstance(d, dict) or key not in d:
+                                        return
+                                    d = d[key]
+                                if isinstance(d, dict):
+                                    d.pop(path[-1], None)
+
+                            # NEVER wipe the user's configuration on
+                            # validation errors: a single wrong field (or a
+                            # transient read of a partially-written file) once
+                            # cascaded here into a full reset to defaults
+                            # (2026-12-04 wipeout). Repairs are surgical:
+                            # missing required sections are MERGED in from
+                            # defaults, invalid fields are replaced by their
+                            # default or dropped — everything else survives
+                            # untouched.
+                            seen = set()
+                            for e in errors:
+                                sig = (tuple(e.path), e.message)
+                                if sig in seen:
+                                    continue
+                                seen.add(sig)
+                                path = list(e.path)
                                 if not path:
-                                    corrected_config = default_config
-                                    break
+                                    if e.validator == 'required':
+                                        # Missing required top-level
+                                        # sections: merge them from the
+                                        # template, keep everything else.
+                                        for key in e.validator_value:
+                                            if (
+                                                key not in corrected_config
+                                                and key in default_config
+                                            ):
+                                                corrected_config[key] = copy.deepcopy(
+                                                    default_config[key]
+                                                )
+                                            elif key not in default_config:
+                                                logger.warning(
+                                                    "Required section '%s' is missing "
+                                                    "and absent from the default "
+                                                    "template; cannot self-heal.", key
+                                                )
+                                    else:
+                                        corrected_config = copy.deepcopy(default_config)
+                                    continue
                                 try:
                                     default_value = get_nested(default_config, path)
-                                    set_nested(corrected_config, path, default_value)
-                                except (KeyError, IndexError):
+                                except (KeyError, IndexError, TypeError):
+                                    # No default exists for this key: drop the
+                                    # invalid key entirely so the same failure
+                                    # does not repeat on every subsequent load.
+                                    logger.warning(
+                                        "Invalid config key '%s' has no default; "
+                                        "dropping it.", '.'.join(path)
+                                    )
+                                    delete_nested(corrected_config, path)
                                     continue
+                                try:
+                                    set_nested(corrected_config, path, default_value)
+                                except (AttributeError, TypeError):
+                                    # An intermediate node is not a dict; drop
+                                    # the offending branch instead.
+                                    delete_nested(corrected_config, path)
 
+                            # Snapshot the OUTGOING file before the repair
+                            # write, exactly like save() does: a bad repair
+                            # must never be the last copy of the user's
+                            # configuration.
+                            self._backup_config_file(src=config_path)
+                            self._atomic_write_yaml(config_path, corrected_config)
                             self.config = corrected_config
-                            with open(config_path, "w") as f:
-                                yaml.dump(self.config, f, default_flow_style=False)
-                            logger.info(f"Configuration automatically corrected and saved to: {config_path}")
+                            logger.info(
+                                f"Configuration automatically corrected and saved to: {config_path}"
+                            )
                         else:
                             self.config = user_config
                     # --- End Validation ---
@@ -717,11 +787,44 @@ class ConfigManager:
             # Best-effort: never let it break a save.
             self._backup_config_file()
 
-        with open(self.config_file_path, "w") as f:
-            # backup original file
-            yaml.dump(self.config, f, default_flow_style=False)
-            logger.info(f"Configuration saved to: {self.config_file_path}")
+        # Atomic write: concurrent readers (other services polling the config
+        # on startup) must never observe a partial document. The 2026-12-04
+        # wipeout started exactly there — a reader caught a half-written yaml,
+        # the root-level validation errors it produced hit the full-defaults
+        # self-heal branch, and racing repairs destroyed the file.
+        self._atomic_write_yaml(self.config_file_path, self.config)
+        logger.info(f"Configuration saved to: {self.config_file_path}")
         self.last_modified_time = os.path.getmtime(self.config_file_path)
+
+    def _atomic_write_yaml(self, path, data):
+        """Atomically write `data` as yaml to `path`.
+
+        Dump to a temp file in the target directory, fsync, then os.replace
+        over the destination: a concurrent reader either sees the complete
+        old file or the complete new one, never a truncated document.
+        """
+        directory = os.path.dirname(os.path.abspath(path))
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".ainara.", suffix=".yaml.tmp", dir=directory
+        )
+        try:
+            # Preserve the destination's mode (mkstemp forces 0600).
+            try:
+                mode = stat.S_IMODE(os.stat(path).st_mode)
+                os.chmod(tmp_path, mode)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w") as f:
+                yaml.dump(data, f, default_flow_style=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
     def _local_config_backup_dir(self) -> Path:
         """A guaranteed-LOCAL, non-synced directory for config snapshots.
@@ -757,18 +860,23 @@ class ConfigManager:
         )
         return Path(base) / "ainara" / "config-backups"
 
-    def _backup_config_file(self, keep: int = 15):
-        """Snapshot the just-saved config to a local, versioned backup, pruning
+    def _backup_config_file(self, src=None, keep: int = 15):
+        """Snapshot a config file to a local, versioned backup, pruning
         to the most recent `keep`. Best-effort — a backup failure must never
-        propagate out of save()."""
+        propagate out of save().
+
+        `src` defaults to the live config path; the load_config self-heal
+        passes the path explicitly because it repairs the file BEFORE
+        `self.config_file_path` has been (re)assigned for this load.
+        """
         try:
-            src = self.config_file_path
+            src = src or self.config_file_path
             if not src or not os.path.isfile(src):
                 return
             bdir = self._local_config_backup_dir()
             bdir.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y-%m-%d_%H%M%S")
-            dest = bdir / f"ainara.yaml.{stamp}.bak"
+            dest = bdir / f"{Path(src).name}.{stamp}.bak"
             shutil.copy2(src, dest)
             # Contains live keys: lock it down where the OS honours it.
             try:
