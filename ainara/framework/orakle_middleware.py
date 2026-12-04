@@ -2692,6 +2692,19 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
     _PAGE_MAX_PAGES = 128
     _PAGE_ESTIMATE_MARGIN = 1.5
 
+    def _unwrap_skill_result(self, data: dict) -> tuple:
+        """Unwrap the Orakle /run envelope.
+
+        The /run endpoint wraps every capability return as
+        ``{"result": <return>}`` (capabilities/manager.py). Returns
+        ``(inner_dict, was_wrapped)``; non-dict or absent ``result``
+        falls through to the parsed dict itself.
+        """
+        inner = data.get("result")
+        if isinstance(inner, dict):
+            return inner, True
+        return data, False
+
     def _trace_result_facts(self, result: str) -> str:
         """Mechanical scalar facts of a skill result, trace-shaped.
 
@@ -2708,6 +2721,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return ""
         if not isinstance(data, dict):
             return ""
+        data, _wrapped = self._unwrap_skill_result(data)
         facts = []
         used = 0
         for key, value in data.items():
@@ -2798,13 +2812,14 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return result
         if not isinstance(data, dict):
             return result
-        content = data.get("content")
-        offset = data.get("offset")
-        next_offset = data.get("next_offset")
-        total_lines = data.get("total_lines")
-        lines_returned = data.get("lines_returned")
+        inner, wrapped = self._unwrap_skill_result(data)
+        content = inner.get("content")
+        offset = inner.get("offset")
+        next_offset = inner.get("next_offset")
+        total_lines = inner.get("total_lines")
+        lines_returned = inner.get("lines_returned")
         if (
-            data.get("truncated") is not True
+            inner.get("truncated") is not True
             or not isinstance(content, str)
             or not isinstance(offset, int)
             or not isinstance(next_offset, int)
@@ -2867,6 +2882,8 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 page = json.loads(page_result)
             except (json.JSONDecodeError, TypeError):
                 page = None
+            if isinstance(page, dict):
+                page, _ = self._unwrap_skill_result(page)
             page_content = page.get("content") if isinstance(page, dict) else None
             if (
                 not isinstance(page_content, str)
@@ -2900,14 +2917,14 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return result
 
         assembled_content = "\n".join(pages)
-        data["content"] = assembled_content
-        data["offset"] = offset
-        data["lines_returned"] = assembled_content.count("\n") + 1
-        data["truncated"] = False
-        data.pop("next_offset", None)
+        inner["content"] = assembled_content
+        inner["offset"] = offset
+        inner["lines_returned"] = assembled_content.count("\n") + 1
+        inner["truncated"] = False
+        inner.pop("next_offset", None)
         # Framework-computed assembly facts (mechanical, never spoken).
-        data["assembled"] = True
-        data["assembled_pages"] = fetched + 1
+        inner["assembled"] = True
+        inner["assembled_pages"] = fetched + 1
         logger.info(
             "ORAKLE: assembled paged result for '%s': %d pages,"
             " %d bytes.",
@@ -2915,7 +2932,13 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             fetched + 1,
             len(assembled_content),
         )
-        return json.dumps(data, ensure_ascii=False)
+        if wrapped:
+            # Preserve the /run envelope shape downstream components
+            # have always received (interpretation, digest trail,
+            # render blobs).
+            data["result"] = inner
+            return json.dumps(data, ensure_ascii=False)
+        return json.dumps(inner, ensure_ascii=False)
 
     def _is_digestion_model_metered(self) -> bool:
         """
@@ -3043,7 +3066,21 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         except (json.JSONDecodeError, TypeError):
             return None, result
         if not isinstance(parsed, dict) or "analysis" not in parsed:
-            return None, result
+            # The /run envelope nests the skill return under 'result'
+            # (capabilities/manager.py): check there too.
+            inner = parsed.get("result") if isinstance(parsed, dict) else None
+            if not (
+                isinstance(parsed, dict)
+                and isinstance(inner, dict)
+                and "analysis" in inner
+            ):
+                return None, result
+            analysis = inner.pop("analysis")
+            try:
+                parsed["result"] = inner
+                return analysis, json.dumps(parsed)
+            except (TypeError, ValueError):
+                return analysis, result
         analysis = parsed.pop("analysis")
         try:
             return analysis, json.dumps(parsed)

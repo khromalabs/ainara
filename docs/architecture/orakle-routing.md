@@ -223,7 +223,12 @@ A skill result may declare the PAGING CONTRACT — the mechanical fields
 `truncated=true` and the bulk `content` (`system_fileread` is the
 reference implementation) — declaring the slice is one page of a
 larger payload and that re-invoking with `offset=next_offset` is
-deterministic and side-effect-free. Contract presence is the opt-in:
+deterministic and side-effect-free. Note the wire shape: the `/run`
+endpoint wraps every capability return as `{"result": <return>}`
+(`capabilities/manager.py`); the middleware unwraps the envelope for
+contract inspection and fact extraction and re-wraps on reassembly so
+downstream keeps the shape it has always received. Contract presence
+is the opt-in:
 results without the exact field set are never re-invoked.
 
 On seeing the contract, the middleware runs the strategy ladder

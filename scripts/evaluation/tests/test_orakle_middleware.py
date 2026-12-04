@@ -502,6 +502,22 @@ class TestCommandTraceFactsAndPaging(unittest.TestCase):
 
     # --- trace facts -------------------------------------------------
 
+    def test_trace_facts_unwrap_run_envelope(self):
+        # Production shape: /run wraps the skill return as
+        # {"result": {...}} (capabilities/manager.py).
+        result = json.dumps({"result": {
+            "success": True,
+            "total_lines": 949,
+            "next_offset": 240,
+            "truncated": True,
+        }})
+        facts = self.middleware._trace_result_facts(result)
+        self.assertEqual(
+            facts,
+            "success=true|total_lines=949|next_offset=240|"
+            "truncated=true"
+        )
+
     def test_trace_facts_scalars_kept_bulk_skipped(self):
         result = json.dumps({
             "success": True,
@@ -629,6 +645,35 @@ class TestCommandTraceFactsAndPaging(unittest.TestCase):
             result,
         )
 
+    def test_assembly_full_when_inline_budget_fits_envelope(self):
+        # Production shape: the first slice arrives wrapped in the
+        # /run envelope and the assembled payload must re-wrap it.
+        self._pin_budget(inline=10_000_000)
+        first = json.dumps({"result": json.loads(
+            self._page(1, 11, True)
+        )})
+        pages = {11: self._page(11, 21, True),
+                 21: self._page(21, 31, True),
+                 31: self._page(31, None, False)}
+        calls = self._install_page_server(pages)
+        assembled = json.loads(
+            self.middleware._maybe_assemble_paged_result(
+                "system_fileread", {"path": "/tmp/x"}, first
+            )
+        )
+        self.assertEqual(set(assembled.keys()), {"result"})
+        inner = assembled["result"]
+        self.assertTrue(inner["assembled"])
+        self.assertEqual(inner["assembled_pages"], 4)
+        self.assertFalse(inner["truncated"])
+        self.assertNotIn("next_offset", inner)
+        self.assertIn("line-1-0", inner["content"])
+        self.assertIn("line-31-9", inner["content"])
+        self.assertEqual(inner["lines_returned"], 40)
+        self.assertEqual(
+            [c["offset"] for c in calls], [11, 21, 31]
+        )
+
     def test_assembly_full_when_inline_budget_fits(self):
         self._pin_budget(inline=10_000_000)
         pages = {1: self._page(1, 11, True),
@@ -737,6 +782,18 @@ class TestCommandTraceFactsAndPaging(unittest.TestCase):
             ),
             first,
         )
+
+    def test_analysis_extraction_from_run_envelope(self):
+        result = json.dumps({"result": {
+            "success": True,
+            "analysis": "the skill's own digest",
+            "content": "payload",
+        }})
+        analysis, stripped = self.middleware._extract_skill_analysis(result)
+        self.assertEqual(analysis, "the skill's own digest")
+        parsed = json.loads(stripped)
+        self.assertNotIn("analysis", parsed["result"])
+        self.assertEqual(parsed["result"]["content"], "payload")
 
 
 if __name__ == '__main__':
