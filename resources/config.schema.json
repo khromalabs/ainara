@@ -16,6 +16,18 @@
                             "description": "Directory scanned for user-contributed search engines (SearchEngineBase modules, one class per .py file). Each module is imported as a top-level module; per-engine settings go under apis.search.<module name>."
                         }
                     }
+                },
+                "meta": {
+                    "type": "object",
+                    "description": "Meta-search result fusion (merging across engines).",
+                    "properties": {
+                        "fusion_strategy": {
+                            "type": "string",
+                            "enum": ["llm", "simple"],
+                            "default": "llm",
+                            "description": "How results from multiple engines are fused: 'llm' re-ranks with the configured LLM when one is available (falling back to 'simple' otherwise); 'simple' always uses the deterministic weighting only."
+                        }
+                    }
                 }
             }
         },
@@ -27,6 +39,33 @@
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Denylist of capability IDs excluded from routing, scheduling and execution. Everything not listed stays enabled."
+                },
+                "fileread": {
+                    "type": "object",
+                    "properties": {
+                        "max_lines": {"type": "integer", "minimum": 1, "default": 2000},
+                        "max_bytes": {"type": "integer", "minimum": 1, "default": 16000}
+                    }
+                },
+                "smart_finder": {
+                    "type": "object",
+                    "properties": {
+                        "backend": {
+                            "type": "string",
+                            "description": "Force a specific finder backend (e.g. 'recoll' or a custom backend); unset lets the skill pick the best available one."
+                        },
+                        "watch_paths": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Extra directories indexed by the custom backend."
+                        }
+                    }
+                },
+                "report_generator": {
+                    "type": "object",
+                    "properties": {
+                        "default_directory": {"type": "string"}
+                    }
                 }
             },
             "additionalProperties": true
@@ -102,6 +141,14 @@
                     "type": "object",
                     "properties": {"openweathermap_api_key": {"type": "string"}},
                     "required": ["openweathermap_api_key"]
+                },
+                "bureau": {
+                    "type": "object",
+                    "description": "Bureau server endpoint used by skills that call agents (e.g. plan_runner).",
+                    "properties": {
+                        "url": {"type": "string", "format": "uri", "default": "http://127.0.0.1:8010"},
+                        "timeout": {"type": "number", "minimum": 1, "default": 30}
+                    }
                 }
             }
         },
@@ -121,6 +168,41 @@
                 "versions_to_keep": {"type": "integer", "minimum": 0}
             }
         },
+        "guardrails": {
+            "type": "object",
+            "properties": {
+                "max_retries": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 2,
+                    "description": "Max repair retries when an Orakle response violates the intent/data split tag contract (guardrail re-ask loop in chat_manager)."
+                }
+            }
+        },
+        "document_index": {
+            "type": "object",
+            "description": "Local document indexing (LangChain vector store over watched directories).",
+            "properties": {
+                "directories": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Directories watched for indexable documents; defaults to ~/Documents and ~/Downloads."
+                },
+                "file_types": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "File extensions considered indexable (e.g. '.pdf', '.docx', '.txt')."
+                },
+                "vector_db_path": {
+                    "type": "string",
+                    "description": "Vector store path; defaults to <data.directory>/document_vectors."
+                },
+                "embedding_model": {
+                    "type": "string",
+                    "default": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+                }
+            }
+        },
         "bureau": {
             "type": "object",
             "description": "Bureau: agents and agents-orchestration server.",
@@ -132,6 +214,17 @@
                             "type": "integer",
                             "minimum": 1,
                             "description": "Expert-level: forced hard turn budget for Bureau agent runs, honored verbatim regardless of context size. When unset (default), each run derives its budget from the shared usable-context derivation (resolved window, capped by orakle.context.effective_window_cap, minus the reserve percentage): ~1 turn per 6000 tokens of usable context, bounded to 8-48 turns. Never surfaced in the setup wizard."
+                        }
+                    }
+                },
+                "plan_runner": {
+                    "type": "object",
+                    "properties": {
+                        "allowed_plans": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "default": [],
+                            "description": "Deny-by-default allowlist of plan names the plan_runner skill may trigger; empty refuses every plan."
                         }
                     }
                 }
@@ -190,7 +283,19 @@
         "logging": {
             "type": "object",
             "properties": {
-                "directory": {"type": "string"}
+                "directory": {"type": "string"},
+                "rotation": {
+                    "type": "object",
+                    "properties": {
+                        "max_size_mb": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": 10,
+                            "description": "Log file size at which rotation happens, in real megabytes (issue #14)."
+                        },
+                        "backup_count": {"type": "integer", "minimum": 0, "default": 5}
+                    }
+                }
             }
         },
         "mcp_clients": {
@@ -221,6 +326,32 @@
                 "session_id": {"type": "string"},
                 "summary_enabled": {"type": "boolean"},
                 "vector_db_enabled": {"type": "boolean"},
+                "default_context": {
+                    "type": "object",
+                    "description": "Memory context identity (e.g. persona) selecting the storage namespace.",
+                    "additionalProperties": {"type": "string"}
+                },
+                "notifications_enabled": {"type": "boolean", "default": true},
+                "vector_db_path": {
+                    "type": "string",
+                    "description": "Chroma vector DB path; defaults to <data.directory>/vector_db."
+                },
+                "text_storage": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "default": "sqlite"},
+                        "storage_path": {"type": "string", "description": "Defaults to <data.directory>/chat_memory.db."},
+                        "scheduler_jobs_path": {"type": "string", "description": "APScheduler job store; defaults to <data.directory>/orakle_apscheduler.db."}
+                    }
+                },
+                "vector_storage": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "default": "chroma"},
+                        "storage_path": {"type": "string", "description": "Defaults to <data.directory>/chat_memory.db."},
+                        "embedding_model": {"type": "string", "default": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"}
+                    }
+                },
                 "injection": {
                     "type": "object",
                     "properties": {
@@ -314,6 +445,43 @@
                             }
                         }
                     }
+                }
+            }
+        },
+        "framework": {
+            "type": "object",
+            "description": "Framework-wide execution settings.",
+            "properties": {
+                "async_skill_timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 120,
+                    "description": "Timeout (seconds) for async skill execution in the capabilities manager."
+                }
+            }
+        },
+        "memories": {
+            "type": "object",
+            "description": "Memory decay bookkeeping (distinct from the storage-focused memory section).",
+            "properties": {
+                "decay_interval_turns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 5,
+                    "description": "Conversation turns between memory decay passes."
+                }
+            }
+        },
+        "reasoning_heuristic": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean", "default": true},
+                "max_level": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.6,
+                    "description": "Ceiling for the heuristic reasoning-level estimate fed to the provider (0-1)."
                 }
             }
         },
@@ -441,11 +609,29 @@
                             "type": "integer",
                             "default": 40,
                             "description": "Maximum share (percent) of the ledger budget the interpreter's history window may occupy, so history never squeezes the payload/answer space (issue #26 §6.10)."
+                        },
+                        "syntax_hint": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Emit the per-turn ORAKLE form hint that counters intent-without-tag drift on instruction-weak models. Disable to rely on the system prompt and the history trace records alone."
                         }
                     }
                 }
             },
             "required": ["servers"]
+        },
+        "scheduler": {
+            "type": "object",
+            "description": "Orakle scheduler.",
+            "properties": {
+                "enabled": {"type": "boolean", "default": true},
+                "pybridge_url": {
+                    "type": "string",
+                    "format": "uri",
+                    "default": "http://127.0.0.1:8101",
+                    "description": "PyBridge base URL the scheduler pushes background events to."
+                }
+            }
         },
         "security": {
             "type": "object",
@@ -515,7 +701,7 @@
         "tts": {
             "type": "object",
             "properties": {
-                "selected_module": {"type": "string", "enum": ["piper", "elevenlabs",  "coqui", "kokoro"]},
+                "selected_module": {"type": "string", "enum": ["piper", "elevenlabs", "coqui", "kokoro", "macos", "remote"]},
                 "modules": {
                     "type": "object",
                     "properties": {
@@ -523,7 +709,32 @@
                             "type": "object",
                             "properties": {
                                 "api_key": {"type": "string"},
-                                "voice": {"type": "string"}
+                                "voice": {"type": "string"},
+                                "model": {"type": "string"}
+                            }
+                        },
+                        "coqui": {
+                            "type": "object",
+                            "properties": {
+                                "model_name": {"type": "string", "default": "tts_models/multilingual/multi-dataset/your_tts"},
+                                "use_cuda": {"type": "boolean", "default": false},
+                                "speaker_wav": {"type": "string", "default": "resources/tts/samples/default.wav"}
+                            }
+                        },
+                        "macos": {
+                            "type": "object",
+                            "properties": {
+                                "voice": {"type": "string", "default": "Samantha"}
+                            }
+                        },
+                        "remote": {
+                            "type": "object",
+                            "description": "OpenAI-compatible remote TTS server (e.g. OpenAI tts-1 or a self-hosted endpoint).",
+                            "properties": {
+                                "base_url": {"type": "string", "default": "http://localhost:8080/v1"},
+                                "api_key": {"type": "string", "default": "sk-no-key-required"},
+                                "model": {"type": "string", "default": "tts-1"},
+                                "voice": {"type": "string", "default": "alloy"}
                             }
                         },
                         "kokoro": {
@@ -579,6 +790,58 @@
                 }
             },
             "required": ["selected_module", "modules"]
+        },
+        "user_profile": {
+            "type": "object",
+            "description": "GREEN long-term memory (user profile) storage and extraction.",
+            "properties": {
+                "green_memories": {
+                    "type": "object",
+                    "properties": {
+                        "extraction_context_turns": {"type": "integer", "minimum": 1, "default": 2},
+                        "extraction_topic_candidates": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": 15,
+                            "description": "Topic candidates fetched per extraction to anchor new memories to existing descriptive topics (prevents vocabulary degeneration into one-off titles)."
+                        }
+                    }
+                },
+                "vector_storage": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "default": "chroma"},
+                        "path": {
+                            "type": "string",
+                            "description": "Defaults to memory.vector_db_path, which itself defaults to <data.directory>/vector_db."
+                        },
+                        "embedding_model": {
+                            "type": "string",
+                            "description": "Defaults to memory.vector_storage.embedding_model."
+                        }
+                    }
+                }
+            }
+        },
+        "user_skills": {
+            "type": "object",
+            "properties": {
+                "directory": {
+                    "type": "string",
+                    "description": "Directory scanned for user skills (category subdirectories); capability IDs are prefixed with user_."
+                }
+            }
+        },
+        "wakeword": {
+            "type": "object",
+            "description": "Wake-word listening (Polaris tray state, openWakeWord engine).",
+            "properties": {
+                "enabled": {"type": "boolean", "default": false},
+                "threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+                "models": {"type": "array", "items": {"type": "string"}},
+                "inference_framework": {"type": "string", "default": "onnx"},
+                "enable_speex_noise_suppression": {"type": "boolean", "default": true}
+            }
         }
     },
     "required": ["stt", "tts", "llm", "orakle"]
