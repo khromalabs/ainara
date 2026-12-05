@@ -45,6 +45,7 @@ from ainara.framework.llm.base import LLMBackend
 from ainara.framework.llm import create_llm_backend
 from ainara.framework.storage import get_vector_backend
 from ainara.framework.storage.time_bounds import (
+    resolve_date_bound,
     resolve_epoch_bound,
     timestamp_to_epoch,
 )
@@ -963,6 +964,26 @@ class GREENMemories:
                     memory[key] = None
         return memory
 
+    @staticmethod
+    def _with_ts_mirrors(metadata: Dict) -> Dict:
+        """Attach the numeric epoch mirrors date-scoped retrieval
+        filters on (Chroma range operators only work on numeric
+        metadata; created_at anchors a memory to the conversation that
+        produced it, which is the period it belongs to). Every vector
+        write — full sync AND incremental upserts — must go through
+        here, or the memory silently disappears from windowed
+        retrieval (2026-12-05 Deep Recall incident: memories created
+        after the last full sync carried no created_ts and were
+        invisible to date-scoped search)."""
+        for src, dst in (
+            ("created_at", "created_ts"),
+            ("last_updated", "updated_ts"),
+        ):
+            epoch = timestamp_to_epoch(metadata.get(src))
+            if epoch is not None:
+                metadata[dst] = epoch
+        return metadata
+
     def _sync_profile_to_vector_store(
         self, progress_callback: Optional[Callable[[int, int], None]] = None
     ):
@@ -995,18 +1016,7 @@ class GREENMemories:
             content = memory.get("memory", "")
             if not content:
                 continue
-            metadata = memory.copy()
-            # Numeric epoch mirrors for date-scoped memory retrieval
-            # (Chroma range operators only work on numeric metadata;
-            # created_at anchors a memory to the conversation that
-            # produced it, which is the period it belongs to).
-            for src, dst in (
-                ("created_at", "created_ts"),
-                ("last_updated", "updated_ts"),
-            ):
-                epoch = timestamp_to_epoch(memory.get(src))
-                if epoch is not None:
-                    metadata[dst] = epoch
+            metadata = self._with_ts_mirrors(memory.copy())
             normalized_content = self._normalize_memory_text(content)
             documents_to_add.append(
                 {"page_content": normalized_content, "metadata": metadata}
@@ -1312,8 +1322,8 @@ class GREENMemories:
         """Retrieves a unique list of topics from the user_memories
         table, optionally scoped to the period the memories were
         created in. Bare dates cover the whole day; bounds filter on
-        the numeric created_ts mirror (SQLite column added with recipe
-        v3) falling back to the ISO string when the column is absent.
+        the numeric created_ts mirror (Chroma metadata written by
+        _with_ts_mirrors); SQLite filters on the ISO created_at string.
         """
         start_dt = resolve_epoch_bound(start_date, is_end=False)
         end_dt = resolve_epoch_bound(end_date, is_end=True)
@@ -1473,16 +1483,20 @@ class GREENMemories:
         """Number of current memories created within the window. The
         mechanical density fact that drives adaptive top_k for
         date-scoped memory retrieval."""
-        start_dt = resolve_epoch_bound(start_date, is_end=False)
-        end_dt = resolve_epoch_bound(end_date, is_end=True)
+        start_dt = resolve_date_bound(start_date, is_end=False)
+        end_dt = resolve_date_bound(end_date, is_end=True)
+        # SQLite has no numeric created_ts column: that mirror lives in
+        # vector-store metadata only. The relational route filters on
+        # the ISO created_at string (day-level precision, same as
+        # get_all_topics).
         sql = "SELECT COUNT(*) FROM user_memories WHERE status = 'current'"
         params: List[Any] = []
         if start_dt is not None:
-            sql += " AND created_ts >= ?"
-            params.append(start_dt)
+            sql += " AND date(created_at) >= date(?)"
+            params.append(start_date)
         if end_dt is not None:
-            sql += " AND created_ts <= ?"
-            params.append(end_dt)
+            sql += " AND date(created_at) <= date(?)"
+            params.append(end_date)
         try:
             with self.storage.conn:
                 cursor = self.storage.conn.cursor()
@@ -2211,7 +2225,7 @@ class GREENMemories:
                 )
                 document_to_update = {
                     "page_content": normalized_text_for_vector,
-                    "metadata": updated_memory_obj,
+                    "metadata": self._with_ts_mirrors(updated_memory_obj),
                 }
                 self.vector_storage.add_documents([document_to_update])
                 logger.info(f"Updated memory {memory_id} in vector store.")
@@ -2309,7 +2323,7 @@ class GREENMemories:
                 )
                 document_to_add = {
                     "page_content": normalized_text_for_vector,
-                    "metadata": full_memory_obj,
+                    "metadata": self._with_ts_mirrors(full_memory_obj),
                 }
                 self.vector_storage.add_documents([document_to_add])
                 logger.info(
@@ -2360,7 +2374,7 @@ class GREENMemories:
                             "page_content": self._normalize_memory_text(
                                 mem["memory"]
                             ),
-                            "metadata": mem,
+                            "metadata": self._with_ts_mirrors(dict(mem)),
                         }
                         for mem in updated_memories
                     ]
@@ -2459,7 +2473,7 @@ class GREENMemories:
                             "page_content": self._normalize_memory_text(
                                 mem["memory"]
                             ),
-                            "metadata": mem,
+                            "metadata": self._with_ts_mirrors(dict(mem)),
                         }
                         for mem in updated_memories
                     ]

@@ -454,7 +454,16 @@ class DeepRecallEngine:
             messages.append({"role": "assistant", "content": text})
 
             digest = None
-            final_m = _FINAL_RE.search(text)
+            # Tool calls take priority over a final marker: the
+            # protocol is either/or, and a response carrying both
+            # (2026-12-05 incident: gpt-oss wrapped a premature digest
+            # around two search_logs calls) means the model still had
+            # investigation to do. Executing the requested tools first
+            # lets the anti-fabrication nudge offer REAL handles;
+            # swallowing the calls forces a fabricated-citation
+            # rejection with nothing registered.
+            has_tool_call = _TOOL_RE.search(text) is not None
+            final_m = None if has_tool_call else _FINAL_RE.search(text)
             if final_m:
                 digest = final_m.group(1).strip()
             elif text.startswith("<final>"):
@@ -464,7 +473,7 @@ class DeepRecallEngine:
                 # spending a nudge on tag punctuation.
                 digest = text[len("<final>"):].strip()
             elif (
-                not _TOOL_RE.search(text)
+                not has_tool_call
                 and _DIGEST_SHAPE_RE.search(text)
             ):
                 # Marker-less digest: the intent is unambiguous and
