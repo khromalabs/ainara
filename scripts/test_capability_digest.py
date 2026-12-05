@@ -84,6 +84,10 @@ def process_payload(raw):
                     "name": pname,
                     "type": pinfo.get("type", ""),
                     "description": pinfo.get("description", ""),
+                    # Mirror the flat payload shape: required/default are
+                    # hashed and rendered by the digest.
+                    "required": pinfo.get("required", False),
+                    "default": pinfo.get("default"),
                 }
             )
         capabilities.append(
@@ -150,6 +154,22 @@ def main():
     tweaked[0] = dict(tweaked[0], description=tweaked[0]["description"] + " x")
     if payload_hash(tweaked) == h1:
         failures.append("payload_hash ignores description changes")
+    # required/default flips are rendered in entries ("requires: ...") —
+    # a flip without a name/type/description change must still recompile.
+    req_tweaked = [dict(c) for c in capabilities]
+    req_params = [dict(p) for p in req_tweaked[0]["parameters"]]
+    if req_params:
+        req_params[0] = dict(req_params[0], required=True)
+        req_tweaked[0] = dict(req_tweaked[0], parameters=req_params)
+        if payload_hash(req_tweaked) == h1:
+            failures.append("payload_hash ignores required-flag changes")
+    def_tweaked = [dict(c) for c in capabilities]
+    def_params = [dict(p) for p in def_tweaked[0]["parameters"]]
+    if def_params:
+        def_params[0] = dict(def_params[0], default="other")
+        def_tweaked[0] = dict(def_tweaked[0], parameters=def_params)
+        if payload_hash(def_tweaked) == h1:
+            failures.append("payload_hash ignores default changes")
     print(f"[ok] payload hash stable: {h1[:12]}")
 
     # --- 2. mechanical fallback: closed lists, cached ---
@@ -190,6 +210,28 @@ def main():
         if stub2.calls != 0:
             failures.append("cache hit still invoked the LLM")
         print("[ok] LLM compilation, validation and hash-gated cache")
+
+        # --- 4b. multi-entry cache: a different subset compiles into the
+        # SAME file without evicting the first entry; both then hit. ---
+        subset = [syn_caps[0]]
+        stub3 = StubLLM([json_response(covering_response(subset))])
+        sub_digest = build_capability_digest(
+            subset, stub3, cache_path=cache
+        )
+        if stub3.calls != 1:
+            failures.append(
+                f"subset compile expected 1 LLM call, got {stub3.calls}"
+            )
+        if sub_digest == digest:
+            failures.append("subset digest collided with full digest")
+        stub4 = StubLLM([])
+        if build_capability_digest(syn_caps, stub4, cache_path=cache) != digest:
+            failures.append("full-payload entry evicted by subset compile")
+        if build_capability_digest(subset, stub4, cache_path=cache) != sub_digest:
+            failures.append("subset entry not cached")
+        if stub4.calls != 0:
+            failures.append("multi-entry cache hits still invoked the LLM")
+        print("[ok] multi-entry cache serves distinct subsets independently")
 
     # --- 5. validation gates reject breaches (synthetic payload) ---
     all_covered = [

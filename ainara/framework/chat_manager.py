@@ -261,7 +261,12 @@ class ChatManager:
             "framework.chat_manager.system_prompt",
             {
                 "is_new_profile": is_new_profile,
-                "capabilities_digest": self.capabilities_digest,
+                "capabilities_menu": self.capabilities_digest,
+                # Mechanical fact: some capabilities can show web
+                # components.
+                "nexus_available": any(
+                    c.get("ui") for c in self.capabilities
+                ),
                 "user_profile_summary": self.user_profile_summary or "",
                 "recent_memories_summary": self.recent_memories_summary or "",
                 "last_chat_timestamp": getattr(

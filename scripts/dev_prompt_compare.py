@@ -69,7 +69,7 @@ def main() -> None:
     # ── Current era (menu from the live probe measurements) ──
     cur_template = open(f"{AINARA_DIR}/ainara/templates/"
                         "framework.agent.system_prompt.mu").read()
-    from ainara.framework.orakle_middleware import format_capabilities_menu
+    from ainara.framework.capability_digest import build_capability_digest
     proc = subprocess.Popen(
         [f"{AINARA_DIR}/venv/bin/python", "-m", "ainara.orakle.server",
          "--port", "8101"],
@@ -87,7 +87,7 @@ def main() -> None:
             time.sleep(1)
     try:
         by_name = {c["name"]: c for c in caps}
-        menu = format_capabilities_menu(
+        menu = build_capability_digest(
             [by_name[s["name"].split("_")[-1]] if False else by_name[k]
              for k, s in {
                 "khromalabs_ataria_crypto_tradingaccount": None,
@@ -97,9 +97,10 @@ def main() -> None:
                 "khromalabs_ataria_charts_candles": None,
                 "html_webpage": None,
                 "tools_calculator": None,
-             }.items() if k in by_name]
+             }.items() if k in by_name],
+            None,
         )
-        cur_prompt = cur_template.replace("{{skills_hint_text}}", menu)
+        cur_prompt = cur_template.replace("{{{capabilities_menu}}}", menu)
         cur_prompt = re.sub(r"\{\{#nexus_available\}\}.*?\{\{/nexus_available\}\}",
                             "", cur_prompt, flags=re.DOTALL)
         cur_prompt = (cur_prompt
@@ -122,7 +123,7 @@ def main() -> None:
         # news step, search_web, old vs new
         sep_sw = class_docstring(git_show(AINARA_DIR, SEARCH_WEB_SEP[1],
                                           SEARCH_WEB_SEP[2]))
-        sw_block = format_capabilities_menu([by_name["search_web"]])
+        sw_block = build_capability_digest([by_name["search_web"]], None)
         print("\n--- news_researcher skills hint ---")
         print(f"September (search_web docstring): {len(sep_sw)} chars")
         print(f"Current   (search_web menu block): {len(sw_block)} chars")
@@ -134,7 +135,8 @@ def main() -> None:
         print("\n########## SEPTEMBER (comma-joined docstring) ##########\n")
         print(sep_descriptions[1])
         print("\n########## CURRENT (annotation-derived block) ##########\n")
-        print(format_capabilities_menu([by_name["khromalabs_ataria_crypto_tradingorders"]]))
+        print(build_capability_digest(
+            [by_name["khromalabs_ataria_crypto_tradingorders"]], None))
     finally:
         proc.terminate()
 

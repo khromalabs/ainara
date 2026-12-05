@@ -10,9 +10,13 @@ that the model thinks about WHAT can be done, never HOW.
 
 This module compiles the capability payload into a compact ability menu:
 
-- **Generated once per capability set.** The payload is hashed; on hash
-  match the cached digest is reused, so the LLM compilation pass only runs
-  when skills are installed, removed or updated.
+- **Generated once per capability set (the SINGLE menu for every
+  consumer).** The payload is hashed; on hash match the cached digest is
+  reused, so the LLM compilation pass only runs when skills are installed,
+  removed or updated. Both the chat manager and Bureau agents render this
+  menu into their system prompts — agents get a digest compiled from their
+  blueprint's ``allowed_skills`` subset, so the cache is a map keyed by
+  payload hash (one entry per distinct skill combination).
 - **LLM-compiled, mechanically validated.** The compiler sees lean
   capability cards and must return JSON entries, each covering explicit
   capability IDs. Validation enforces full coverage, no ID leakage into the
@@ -23,14 +27,18 @@ This module compiles the capability payload into a compact ability menu:
   "..." or "etc." — an open-ended rendering would invite the model to
   invent options. Open-ended parameters are described with at most two
   examples phrased as "such as".
+- **Required parameters stay visible.** Entries name the parameters a
+  consumer must supply data for ("requires: query, date range") — both
+  the assistant and agents construct intent+data tags from this menu, so
+  the parameter contract cannot be compressed away. Hard limits and
+  prohibitions from the semantic contract must be preserved verbatim.
 - **Mechanical fallback.** Without the LLM (or on validation failure) a
-  deterministic projection is built from first docstring sentences plus the
-  fixed enumerations. Degraded, never broken.
+  deterministic projection is built from first docstring sentences plus
+  required parameters and the fixed enumerations. Degraded, never broken.
 
-Cache location: ``<data dir>/capability_digest.json``. Bureau agents are
-deliberately untouched: their system prompts keep the lean, ID-native
-capability menu (``format_capabilities_menu``), which is the documented
-agent contract (see docs/architecture/orakle-routing.md).
+Cache location: ``<data dir>/capability_digest.json``, a multi-entry map
+(hash → digest) shared by PyBridge (chat) and Bureau; concurrent writers
+merge on write so parallel startups cannot drop each other's entries.
 """
 
 import hashlib
@@ -48,7 +56,17 @@ CACHE_FILENAME = "capability_digest.json"
 # v2: compiler prompt gained the paging-contract anti-merge rule; the
 # cache is keyed on payload hash alone, so bumping the version is what
 # actually forces the next session to recompile under the new prompt.
-CACHE_VERSION = 2
+# v3: cache became a multi-entry map (hash → digest) shared by chat and
+# Bureau (agents compile per allowed_skills subset), the compiler prompt
+# gained the required-params and verbatim-hard-limits rules, and
+# payload_hash started covering the required/default parameter fields.
+CACHE_VERSION = 3
+
+# Bound on the cache map: one entry per distinct skill combination
+# (blueprint subset or full payload). Superseded entries are evicted
+# oldest-first; they can never be served for a changed payload anyway
+# (lookup is by the payload's current hash).
+CACHE_MAX_ENTRIES = 20
 
 # Fixed option lists must be closed: any ellipsis or "etc." in a rendered
 # entry implies unlisted options and fails validation.
@@ -60,7 +78,7 @@ _MECHANISM_TALK_RE = re.compile(r"\b(skills?|tools?|APIs?|endpoints?)\b",
 _ENUM_VALUES_RE = re.compile(r"one of:\s*(.+)", re.IGNORECASE)
 _QUOTED_VALUE_RE = re.compile(r"'([^']+)'")
 
-MAX_ENTRY_CHARS = 340
+MAX_ENTRY_CHARS = 460
 
 
 def payload_hash(capabilities: List[dict]) -> str:
@@ -76,6 +94,12 @@ def payload_hash(capabilities: List[dict]) -> str:
                         "name": p.get("name"),
                         "type": p.get("type"),
                         "description": p.get("description"),
+                        # required/default are visible in the entries
+                        # ("requires: x" / phrasing choices) — a flip
+                        # without a name/type/description change must
+                        # still recompile.
+                        "required": bool(p.get("required")),
+                        "default": p.get("default"),
                     }
                     for p in skill.get("parameters", [])
                 ],
@@ -103,10 +127,18 @@ def _fixed_options(param: dict) -> Optional[str]:
 
 
 def _capability_card(skill: dict) -> str:
-    """Lean card for the compiler: id, semantic description, fixed options."""
+    """Lean card for the compiler: id, semantic description, required
+    parameters, fixed options."""
     lines = [f"id: {skill.get('name')}"]
     description = " ".join((skill.get("description") or "").split())
     lines.append(f"what: {description}")
+    required = [
+        p.get("name")
+        for p in skill.get("parameters", [])
+        if p.get("required")
+    ]
+    if required:
+        lines.append(f"required params: {', '.join(required)}")
     fixed = [
         opt
         for opt in (
@@ -140,7 +172,13 @@ _GENERATION_SYSTEM_PROMPT = (
     " reader must understand the list is exhaustive.\n"
     "- For open-ended parameters (free text, formats) give at most two"
     " examples phrased as 'such as'.\n"
-    "- Each entry: max 25 words plus any fixed option lists.\n"
+    "- Where a card lists REQUIRED PARAMS, name them in the entry as"
+    " 'requires: x, y' — the reader needs to know what data an intent acts"
+    " on. This list is exempt from the word budget, like fixed options.\n"
+    "- Preserve any hard limit, cap, prohibition or fails-closed rule from"
+    " the card's description VERBATIM — never paraphrase it away or drop"
+    " it: the reader must obey the contract exactly as written.\n"
+    "- Each entry: max 25 words plus any fixed option and requires lists.\n"
     "\n"
     "Respond with ONLY a JSON array:"
     ' [{"text": "ability entry", "covers": ["capability_id", ...]}].'
@@ -238,6 +276,11 @@ def _mechanical_menu(capabilities: List[dict]) -> List[str]:
                 gloss,
             )
         gloss = gloss.rstrip(".")
+        required = [
+            p.get("name")
+            for p in skill.get("parameters", [])
+            if p.get("required")
+        ]
         fixed = [
             opt
             for opt in (
@@ -245,7 +288,11 @@ def _mechanical_menu(capabilities: List[dict]) -> List[str]:
             )
             if opt
         ]
-        suffix = f" ({'; '.join(fixed)})" if fixed else ""
+        suffix = ""
+        if required:
+            suffix += f" (requires: {', '.join(required)})"
+        if fixed:
+            suffix += f" ({'; '.join(fixed)})"
         lines.append(f"- {gloss}{suffix}")
     return lines
 
@@ -256,28 +303,39 @@ _HEADER = (
 )
 
 
-def _read_cache(cache_path: Path) -> Optional[dict]:
+def _read_cache(cache_path: Path) -> dict:
+    """Load the cache's entry map; empty dict on any mismatch.
+
+    A version mismatch discards ALL entries: older digests were compiled
+    under different compiler rules, so none of them is trustworthy."""
     try:
         with open(cache_path, encoding="utf-8") as fh:
             data = json.load(fh)
-        if data.get("version") == CACHE_VERSION and data.get("digest"):
-            return data
+        if data.get("version") == CACHE_VERSION:
+            return data.get("entries") or {}
     except (OSError, json.JSONDecodeError, AttributeError):
         pass
-    return None
+    return {}
 
 
 def _write_cache(cache_path: Path, digest_hash: str, digest: str) -> None:
+    """Merge the new entry into the map and persist atomically.
+
+    PyBridge (chat) and Bureau compile digests in separate processes;
+    read-merge-write means a concurrent startup cannot drop entries the
+    other process just stored. Newest entry moves last; the oldest are
+    evicted past CACHE_MAX_ENTRIES."""
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
+        entries = _read_cache(cache_path)
+        entries.pop(digest_hash, None)  # move to end = newest
+        entries[digest_hash] = digest
+        while len(entries) > CACHE_MAX_ENTRIES:
+            entries.pop(next(iter(entries)))
         tmp = cache_path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(
-                {
-                    "version": CACHE_VERSION,
-                    "hash": digest_hash,
-                    "digest": digest,
-                },
+                {"version": CACHE_VERSION, "entries": entries},
                 fh,
                 ensure_ascii=False,
             )
@@ -305,14 +363,15 @@ def build_capability_digest(
         cache_path = Path(get_data_dir()) / CACHE_FILENAME
     cache_path = Path(cache_path)
 
-    cached = _read_cache(cache_path)
-    if cached and cached.get("hash") == digest_hash:
+    cached_entries = _read_cache(cache_path)
+    cached_digest = cached_entries.get(digest_hash)
+    if cached_digest:
         logger.info(
             "Capability digest loaded from cache (hash %s):\n%s",
             digest_hash[:12],
-            cached["digest"],
+            cached_digest,
         )
-        return cached["digest"]
+        return cached_digest
 
     lines: Optional[List[str]] = None
     if llm is not None:

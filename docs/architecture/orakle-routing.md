@@ -69,8 +69,8 @@ capabilities invisible to the agent universe. The resolution:
 
 - **Skills live only in Orakle.** Every routing candidate — including
   what used to be a system skill — is an Orakle skill reached through
-  the ordinary selection flow; Bureau agents see it in their lean
-  capability projection like any other skill.
+  the ordinary selection flow; Bureau agents see it in the capability
+  digest like any other skill.
 - **PyBridge exposes framework functionality as REST.** When a skill
   needs a framework component that lives in PyBridge (e.g. the
   DeepRecallEngine and its corpora), PyBridge owns a REST endpoint for
@@ -156,9 +156,15 @@ ability menu compiled from the capability payload by
 `ainara/framework/capability_digest.py`:
 
 - **Hash-gated generation.** The payload (ids, descriptions, parameter
-  declarations) is hashed; on match the cached digest is reused, so the
-  LLM compilation pass runs only when skills change. Cache:
-  `<data dir>/capability_digest.json`, atomic write, versioned.
+  declarations incl. required/default) is hashed; on match the cached
+  digest is reused, so the LLM compilation pass runs only when skills
+  change. Cache: `<data dir>/capability_digest.json`, a MULTI-ENTRY map
+  (payload hash → digest) shared by PyBridge (chat) and Bureau: the chat
+  full payload and every blueprint's `allowed_skills` subset each get
+  their own entry (same subset = same hash = cache hit), with
+  read-merge-write so concurrent process startups cannot drop each
+  other's entries and an oldest-first eviction cap. Versioned: bumping
+  CACHE_VERSION is the protocol for compiler-rule changes.
 - **LLM-compiled, mechanically validated.** The compiler receives lean
   cards (id, semantic description, fixed options) and must return JSON
   entries each declaring the capability IDs it covers. Validation
@@ -175,13 +181,20 @@ ability menu compiled from the capability payload by
   option names.
 - **Mechanical fallback.** Without the LLM (placeholder provider,
   failure, repeated validation breach) the menu degrades to a
-  deterministic projection: first docstring sentence + complete fixed
-  options. Degraded, never broken; never raises.
-- **Bureau is untouched.** Agent system prompts keep the lean,
-  ID-native menu (`format_capabilities_menu`, depth="lean"): agents
-  plan multi-step goals and benefit from the full affordance card; the
-  stealth doctrine governs the conversational surface, not the
-  autonomous worker's planning prompt.
+  deterministic projection: first docstring sentence + required
+  parameter names + complete fixed options. Degraded, never broken;
+  never raises.
+- **One menu for every consumer (2026-12-05).** Bureau agent system
+  prompts render the same digest, compiled from the blueprint's
+  `allowed_skills` subset — the assistant and the agents do identical
+  Orakle work (state intents, carry the data the intent acts on), so
+  one affordance menu serves both. The former lean, ID-native agent
+  menu (`format_capabilities_menu`) is retired; ids remain
+  selection-layer vocabulary everywhere. Parameter filling is the
+  selection layer's job in both surfaces: the agent states intents in
+  natural language and must decide WHAT a capability is for and WHEN to
+  use it, not simulate parameter filling. Keep the annotations complete
+  anyway: the selection LLM depends on them.
 
 Design driver (Nov 2026): with the bare-ID hint, glm-5.3-flashx twice
 announced a deep-recall intention and ended the turn without emitting

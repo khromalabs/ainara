@@ -37,10 +37,8 @@ from ainara.framework.connectors.manager import ConnectorManager
 from ainara.framework.connectors.router import ConnectorRouter
 from ainara.framework.llm import create_llm_backend
 from ainara.framework.logging_setup import logging_manager
-from ainara.framework.orakle_middleware import (
-    OrakleCapabilityFetcher,
-    format_capabilities_menu,
-)
+from ainara.framework.capability_digest import build_capability_digest
+from ainara.framework.orakle_middleware import OrakleCapabilityFetcher
 
 # Configure logging
 logging.basicConfig(
@@ -544,16 +542,27 @@ def run_agent_in_process(
         ]
 
     # Build the Agent-specific system message. The agent plans multi-step
-    # goals from this prompt, so it gets the full capability menu (same
-    # blocks the Orakle selection LLM sees per invocation: description,
-    # matcher info and the parameters declared in run()) instead of raw
-    # docstrings — all of it derived from the capability payload, so
-    # parameter facts can never drift from hand-written text.
-    skills_hint_text = format_capabilities_menu(agent_capabilities)
+    # goals from this prompt, so it gets the capability digest compiled
+    # from its blueprint's allowed_skills subset — the same ID-free ability
+    # menu the chat model sees (docs/architecture/orakle-routing.md),
+    # derived from the capability payload so parameter facts can never
+    # drift from hand-written text. Compilation is hash-cached per skill
+    # combination and falls back to the mechanical projection; it never
+    # raises.
+    capabilities_menu = build_capability_digest(
+        agent_capabilities, llm_backend
+    )
     from ainara.framework.template_manager import TemplateManager
 
     base_system_message = TemplateManager().render(
-        "framework.agent.system_prompt", {"skills_hint_text": skills_hint_text}
+        "framework.agent.system_prompt",
+        {
+            "capabilities_menu": capabilities_menu,
+            # Mechanical fact: some capabilities can show web components.
+            "nexus_available": any(
+                c.get("ui") for c in agent_capabilities
+            ),
+        },
     )
     final_system_message = base_system_message + blueprint.get(
         "system_message", ""

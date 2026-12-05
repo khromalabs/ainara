@@ -169,7 +169,7 @@ ENTRY_ALLOWED = [
 
 
 def suite_menu() -> None:
-    from ainara.framework.orakle_middleware import format_capabilities_menu
+    from ainara.framework.capability_digest import build_capability_digest
 
     proc = _ensure_orakle()
     try:
@@ -190,21 +190,15 @@ def suite_menu() -> None:
             print(f"  resolved: {resolved}")
             if missing:
                 print(f"  !! MISSING from Orakle capability payload: {missing}")
-            menu = format_capabilities_menu(
-                [by_name[s] for s in resolved if s in by_name]
+            # Mechanical projection (llm=None): same shape agents get when
+            # the compiler is unavailable.
+            menu = build_capability_digest(
+                [by_name[s] for s in resolved if s in by_name], None
             )
             print(f"  menu chars: {len(menu)}  (~{len(menu)//4} tokens)")
-            for s in resolved:
-                block = format_capabilities_menu([by_name[s]])
-                has_params = "Parameters:" in block
-                n_params = block.count("\n- ")
-                print(
-                    f"  - {s}: block={len(block)} chars, "
-                    f"params_declared={n_params if has_params else 0}"
-                )
             if label == "news_researcher" and "search_web" in by_name:
-                print("\n--- search_web block as the agent sees it ---")
-                print(format_capabilities_menu([by_name["search_web"]]))
+                print("\n--- search_web entry as the agent sees it ---")
+                print(build_capability_digest([by_name["search_web"]], None))
     finally:
         if proc:
             proc.terminate()

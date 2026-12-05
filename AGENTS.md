@@ -123,26 +123,18 @@ Nexus market model; the separate curated-skills repo was discarded)
   `format_skill_block()`: semantic docstring as `Description:`, first
   `matcher_info` paragraph, and the parameters from the annotations
   (full depth).
-- The main conversation model (Polaris chat) sees an ID-free ABILITY
-  MENU compiled from the capability payload by
-  `framework/capability_digest.py` (hash-gated cache; mechanical
-  fallback). It states intents inside `<orakle>` tags — routing is
-  ID-native in Orakle, so capability IDs never appear in its prompt,
-  consistent with the stealth rule. Fixed enumerations (`Literal`)
-  are listed COMPLETELY and closed (no "…"/"etc."); open parameters
-  get at most two "such as" examples. See
-  `docs/architecture/orakle-routing.md`.
-- Bureau agents see a LEAN projection of the same payload, scoped to
-  the blueprint's `allowed_skills` and rendered into their system
-  prompt by `format_capabilities_menu()` (depth="lean"): semantic
-  docstring + required parameters with their descriptions (the action
-  contract for multi-action skills lives there) + optional parameter
-  names only — no matcher_info (embedding-routing text) and no
-  optional/defaults detail, which belong to the selection layer. The
-  agent states intents in natural language; it must be able to decide
-  WHAT a capability is for and WHEN to use it, not simulate parameter
-  filling. Keep the annotations complete anyway: the selection LLM
-  depends on them.
+- The main conversation model (Polaris chat) AND Bureau agents see the
+  SAME ID-free ABILITY MENU compiled from the capability payload by
+  `framework/capability_digest.py`. It is the single menu for every
+  consumer: agents get a digest compiled from their blueprint's
+  `allowed_skills` subset (the cache is a map keyed by payload hash, one
+  entry per distinct skill combination; the full-set digest is just the
+  "*" case). Entries name required parameters ("requires: x, y") and
+  preserve hard limits/prohibitions from the semantic contract
+  verbatim; agents still only state intents in natural language — the
+  selection layer fills parameters. Fixed enumerations (`Literal`) are
+  listed COMPLETELY and closed (no "…"/"etc."); open parameters get at
+  most two "such as" examples. See `docs/architecture/orakle-routing.md`.
 - The class docstring is the SEMANTIC contract: what the skill is for,
   plus behavioral rules the LLM must respect — not just in code:
   parameter semantics the LLM can't guess (e.g. "quantity 0 removes"),
