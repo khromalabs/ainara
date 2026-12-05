@@ -1404,8 +1404,27 @@ class OrakleMiddleware:
         buffer = ""
         found_orakle = False  # Track if we've found at least one orakle tag
 
-        # Guardrail buffer for forbidden signals
+        # Guardrail gate for forbidden signals: tokens accumulate here
+        # and only the prefix that can no longer grow into a forbidden
+        # signal is released into the working buffer below.
         signal_check_buffer = ""
+
+        def _longest_signal_prefix(text: str) -> int:
+            """Longest L such that the last L chars of ``text`` are a
+            prefix of some forbidden signal (0 when none matches).
+
+            A signal still being formed by the token stream always has
+            its trailing chars at the tail of the buffer, so holding
+            exactly this tail is sufficient to never leak a partial
+            marker downstream."""
+            best = 0
+            for signal in forbidden_signals:
+                for k in range(min(len(signal), len(text)), 0, -1):
+                    if text.endswith(signal[:k]):
+                        if k > best:
+                            best = k
+                        break
+            return best
         # Mechanical-channel markers (#26): only the framework may emit
         # these — a model that emits one is simulating a system event
         # (skill execution, a consent offer, or worse, the USER's own
@@ -1422,8 +1441,6 @@ class OrakleMiddleware:
             "_orakle_offload_digest_",
             "_orakle_command_trace_",
         )
-        max_signal_len = max(len(s) for s in forbidden_signals)
-
         # Skill-result forgery detection (see _FORGED_RESULT_RE)
         forged_flag = False
         forgery_scan = ""
@@ -1439,10 +1456,6 @@ class OrakleMiddleware:
 
             # --- Guardrail: Check for forbidden internal signals ---
             signal_check_buffer += token
-            if len(signal_check_buffer) > max_signal_len + 20:
-                signal_check_buffer = signal_check_buffer[
-                    -(max_signal_len + 20):
-                ]
 
             detected_signal = next(
                 (s for s in forbidden_signals if s in signal_check_buffer),
@@ -1458,12 +1471,30 @@ class OrakleMiddleware:
                     f" signal ('{detected_signal}') which is forbidden."
                     " System signals are emitted only by the framework,"
                     " never by you. DO NOT SIMULATE SKILL EXECUTIONS OR"
-                    " CONSENT EVENTS. Use <orakle>your query</orakle> to"
-                    " run commands.\n\n"
+                    " CONSENT EVENTS. Never reproduce the"
+                    " _orakle_command_trace_ records you see in earlier"
+                    " turns: they are framework-written history records,"
+                    " not something you emit. Use"
+                    " <orakle>your query</orakle> to run commands.\n\n"
                 )
                 return
 
-            buffer += token
+            # Delayed-release gate: the token completing a forbidden
+            # signal trips the check above, but releasing earlier tokens
+            # eagerly would already have leaked the marker's head (e.g.
+            # "_orakle_command_") downstream — where the per-chunk
+            # interception cannot match a partial, so the fragment
+            # reached the sentence machinery and was SPOKEN by TTS
+            # (2026-12-05, glm-5.3-flashx imitating the history trace
+            # records). Release only up to the longest forbidden-signal
+            # prefix sitting at the tail; the held remainder resolves on
+            # the next token (either the check trips, or the match
+            # diverges and the text flows on).
+            held = _longest_signal_prefix(signal_check_buffer)
+            release = len(signal_check_buffer) - held
+            if release:
+                buffer += signal_check_buffer[:release]
+                signal_check_buffer = signal_check_buffer[release:]
 
             # --- Guardrail: detect skill-result forgery in model text ---
             forgery_scan += token
@@ -1493,10 +1524,15 @@ class OrakleMiddleware:
             # Check for typo tags in the current buffer
             typo = self._check_for_typo_tags(buffer)
             if typo:
-                # Output buffer content before the typo, then guardrail
-                yield buffer
-                yield self._get_typo_correction_message(typo)
+                # Drop the buffer with the retry: everything before a
+                # guardrail trip is wiped from the persisted answer by
+                # the retry machinery anyway (processed_answer reset on
+                # _GuardrailRetrySignal), so yielding it here would only
+                # leak the raw malformed tag to the sentence machinery,
+                # where TTS SPOKE the command (2026-12-05, observed with
+                # glm-5.3-flashx + an overloaded query attribute).
                 buffer = ""
+                yield self._get_typo_correction_message(typo)
                 continue
 
             # Try to extract complete orakle tags
@@ -1505,7 +1541,11 @@ class OrakleMiddleware:
             )
 
             if guardrail_type:
-                yield buffer
+                # Drop the buffer: same live-leak doctrine as the typo
+                # path above — the retry wipes pre-trip text from
+                # persistence, so yielding it here only feeds the raw
+                # malformed command to TTS. The correction message alone
+                # carries the error to the model.
                 if guardrail_type == "attribute":
                     yield self._get_attribute_rejection_message()
                 elif guardrail_type == "self_closing":
@@ -1602,6 +1642,25 @@ class OrakleMiddleware:
                     yield buffer
                 buffer = ""
 
+        # End of stream: a still-held tail either is a partial forbidden
+        # signal the model was cut off writing (drop it — never speak a
+        # half-spelled marker) or ends with an ordinary trailing char
+        # like "_" (release it — regular text).
+        if signal_check_buffer:
+            is_partial_signal = any(
+                len(signal) > len(signal_check_buffer)
+                and signal.startswith(signal_check_buffer)
+                for signal in forbidden_signals
+            )
+            if is_partial_signal and len(signal_check_buffer) > 1:
+                logger.warning(
+                    "GUARDRAIL: dropped partial forbidden signal at end of"
+                    f" stream: '{signal_check_buffer}'"
+                )
+            else:
+                buffer += signal_check_buffer
+            signal_check_buffer = ""
+
         # Process any remaining buffer content
         if buffer:
             tags, has_unclosed, typo, guardrail_type = (
@@ -1609,7 +1668,9 @@ class OrakleMiddleware:
             )
 
             if guardrail_type:
-                yield buffer
+                # Drop the buffer (live-leak doctrine, see the mid-loop
+                # guardrail exit above): the raw malformed command must
+                # never reach the sentence machinery / TTS.
                 if guardrail_type == "attribute":
                     yield self._get_attribute_rejection_message()
                 elif guardrail_type == "self_closing":
@@ -1627,10 +1688,9 @@ class OrakleMiddleware:
                 elif guardrail_type == "overloaded_intent":
                     yield self._get_overloaded_intent_message()
             elif typo:
-                yield buffer
+                buffer = ""
                 yield self._get_typo_correction_message(typo)
             elif has_unclosed:
-                yield buffer
                 logger.info("GUARDRAIL generated: unclosed orakle tag")
                 yield self._get_unclosed_tag_message()
             elif tags:
@@ -1684,7 +1744,7 @@ class OrakleMiddleware:
                 if remaining and self._check_for_malformed_orakle(
                     remaining, []
                 ):
-                    yield remaining
+                    # Drop the malformed construct (live-leak doctrine)
                     logger.info(
                         "GUARDRAIL generated: malformed orakle construct"
                     )
@@ -1699,7 +1759,7 @@ class OrakleMiddleware:
                         )
                         yield "\n_orakle_trailing_text_discarded_\n"
             elif self._check_for_malformed_orakle(buffer, []):
-                yield buffer
+                # Drop the malformed construct (live-leak doctrine)
                 logger.info("GUARDRAIL generated: malformed orakle construct")
                 yield self._get_correction_message()
             elif not found_orakle:
