@@ -43,6 +43,10 @@ from ainara.framework.chat_memory import ChatMemory
 from ainara.framework.config import config
 from ainara.framework.llm.base import LLMBackend
 from ainara.framework.llm import create_llm_backend
+from ainara.framework.llm.provider_fallback import (
+    ALL_PROVIDERS_FAILED,
+    run_with_provider_fallback,
+)
 from ainara.framework.storage import get_vector_backend
 from ainara.framework.storage.time_bounds import (
     resolve_date_bound,
@@ -451,7 +455,7 @@ class GREENMemories:
             chain.append((llm, self._memory_reasoning_effort(llm)))
         return chain
 
-    _ALL_MEMORY_PROVIDERS_FAILED = object()
+    _ALL_MEMORY_PROVIDERS_FAILED = ALL_PROVIDERS_FAILED
 
     def _get_memory_llm(self, provider_name: Optional[str]):
         """Return a cached memory-processing LLM for the named provider."""
@@ -480,8 +484,6 @@ class GREENMemories:
             return None
         return MEMORY_REASONING_EFFORT
 
-    # TODO: This provider-fallback mechanism may prove useful outside
-    # GREENMemories; consider extracting it into a generic utility later.
     def _run_with_memory_llm(
         self,
         task,
@@ -489,51 +491,22 @@ class GREENMemories:
     ) -> tuple[Any, Optional[str]]:
         """Run ``task(llm)`` using the first available memories processor.
 
-        Providers from ``llm.memories_processors`` are attempted in order.
-        The default LLM (``None`` provider) is always the final fallback.
-        Failures are blacklisted for the lifetime of the supplied set.
+        Delegates to the shared runner in
+        ``framework.llm.provider_fallback`` (extracted from this very
+        method): ``llm.memories_processors`` first, the default LLM as
+        final fallback, failures blacklisted for the lifetime of the
+        supplied set. Backend resolution goes through
+        ``self._get_memory_llm`` so the cached per-provider backends
+        (shared with the Deep Recall chain) are reused.
         """
-
-        if blacklist is None:
-            blacklist = set()
-
-        providers = config.get("llm.memories_processors", []) or []
-
-        for provider_name in [*providers, None]:
-            if provider_name in blacklist:
-                continue
-
-            try:
-                llm = self._get_memory_llm(provider_name)
-                result = task(llm)
-            except Exception as exc:
-                logger.warning(
-                    "Memory LLM provider %r failed: %s",
-                    provider_name,
-                    exc,
-                )
-                if provider_name is not None:
-                    blacklist.add(provider_name)
-                continue
-
-            # Some providers (reasoning models with a capped completion
-            # budget) return HTTP-success with an EMPTY `content` when the
-            # analysis channel consumes all tokens. An empty string is a
-            # failure, not a result: fall through to the next provider.
-            # (None is a legitimate result meaning "nothing to generate".)
-            if isinstance(result, str) and not result.strip():
-                logger.warning(
-                    "Memory LLM provider %r returned an empty response;"
-                    " trying next provider",
-                    provider_name,
-                )
-                if provider_name is not None:
-                    blacklist.add(provider_name)
-                continue
-
-            return result, provider_name
-
-        return self._ALL_MEMORY_PROVIDERS_FAILED, None
+        return run_with_provider_fallback(
+            task,
+            self.llm,
+            blacklist=blacklist,
+            get_llm=lambda name, primary: self._get_memory_llm(name)
+            if name is not None
+            else primary,
+        )
 
     def _create_memories_table(self):
         """Creates the user_memories table in the database if it doesn't exist."""

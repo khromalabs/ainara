@@ -49,6 +49,33 @@ from pathlib import Path
 from typing import List, Optional
 
 from ainara.framework.config import get_data_dir
+from ainara.framework.llm.provider_fallback import (
+    ALL_PROVIDERS_FAILED,
+    run_with_provider_fallback,
+)
+
+# Digest compilation is a mechanical formatting task (render capability
+# cards as a JSON menu): a low reasoning effort keeps the compiler fast
+# and leaves completion budget for the FULL menu. Reasoning-hungry
+# defaults truncate the JSON and breach the coverage/ellipsis contract
+# (observed 2026-12-05: repeated digest validation failures + slow
+# compilations stalled Polaris boot). Mirrors MEMORY_REASONING_EFFORT
+# in green_memories: a per-model configured reasoning_effort wins.
+DIGEST_REASONING_EFFORT = "low"
+
+
+def _digest_reasoning_effort(llm) -> Optional[str]:
+    """Reasoning effort for the digest compilation call.
+
+    If the resolved provider entry declares its own `reasoning_effort`,
+    the per-model configuration wins and this returns None so it is not
+    shadowed. Otherwise fall back to DIGEST_REASONING_EFFORT.
+    """
+    provider = getattr(llm, "provider", None) or {}
+    if provider.get("reasoning_effort"):
+        return None
+    return DIGEST_REASONING_EFFORT
+
 
 logger = logging.getLogger(__name__)
 
@@ -381,43 +408,51 @@ def build_capability_digest(
             f"{cards}\n\n"
             "Compile the ability menu now. Respond with ONLY the JSON array."
         )
-        for attempt in (1, 2):
-            try:
-                raw = llm.chat(
-                    chat_history=[
-                        {"role": "system", "content": _GENERATION_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    stream=False,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Capability digest generation failed (attempt %d): %s",
-                    attempt,
-                    exc,
-                )
-                break
+
+        def _compile(llm_backend):
+            raw = llm_backend.chat(
+                chat_history=[
+                    {"role": "system", "content": _GENERATION_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                stream=False,
+                reasoning_effort=_digest_reasoning_effort(llm_backend),
+            )
             entries = _parse_entries(raw)
-            if entries:
-                lines = _validate_entries(entries, capabilities)
-                if lines:
-                    logger.info(
-                        "Capability digest compiled (%d entries, hash %s).",
-                        len(lines),
-                        digest_hash[:12],
-                    )
-                    break
+            if not entries:
                 logger.warning(
-                    "Capability digest validation failed (attempt %d,"
-                    " coverage/ellipsis/id/mechanism rule breach).",
-                    attempt,
+                    "Capability digest: unparseable compiler response."
                 )
-            else:
+                # Raise, don't return None: None is a legitimate runner
+                # result ("nothing to generate") and would end the
+                # fallback chain. A failed compile must try the NEXT
+                # provider instead.
+                raise ValueError("unparseable compiler response")
+            compiled = _validate_entries(entries, capabilities)
+            if not compiled:
                 logger.warning(
-                    "Capability digest: unparseable compiler response"
-                    " (attempt %d).",
-                    attempt,
+                    "Capability digest validation failed"
+                    " (coverage/ellipsis/id/mechanism rule breach)."
                 )
+                raise ValueError("digest validation failed")
+            return compiled
+
+        # Compile against the memories providers first (configured for
+        # redundancy precisely for this kind of internal-tier work),
+        # main conversation provider as final fallback, then the
+        # deterministic mechanical menu if everything fails. Validation
+        # breaches blacklist the provider so the next one is tried.
+        compiled, provider_used = run_with_provider_fallback(
+            _compile, llm
+        )
+        if compiled is not ALL_PROVIDERS_FAILED:
+            lines = compiled
+            logger.info(
+                "Capability digest compiled via %s (%d entries, hash %s).",
+                provider_used,
+                len(lines),
+                digest_hash[:12],
+            )
 
     if lines is None:
         lines = _mechanical_menu(capabilities)

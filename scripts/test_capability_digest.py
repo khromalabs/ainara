@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ainara.framework.capability_digest import (  # noqa: E402
     build_capability_digest,
     payload_hash,
+    _HEADER,
     _parse_entries,
     _validate_entries,
 )
@@ -104,7 +105,7 @@ class StubLLM:
         self.responses = list(responses)
         self.calls = 0
 
-    def chat(self, chat_history=None, stream=False):
+    def chat(self, chat_history=None, stream=False, reasoning_effort=None):
         self.calls += 1
         return self.responses.pop(0) if self.responses else ""
 
@@ -184,54 +185,72 @@ def main():
               f"{len(digest.splitlines()) - 1} entries")
 
     # --- 3. LLM compilation happy path (any payload size) ---
-    syn_caps = process_payload(SYNTHETIC_PAYLOAD)
-    with tempfile.TemporaryDirectory() as tmp:
-        cache = Path(tmp) / "capability_digest.json"
-        stub = StubLLM([json_response(covering_response(syn_caps))])
-        digest = build_capability_digest(
-            syn_caps, stub, cache_path=cache
-        )
-        if any(c["name"] in digest for c in syn_caps):
-            failures.append("compiled digest leaks capability ids")
-        if ("comprehensive|academic|recent|exploratory|news|crypto|jobs"
-                not in digest):
-            failures.append("fixed option list not rendered complete")
-        if "..." in digest or "…" in digest:
-            failures.append("compiled digest contains an ellipsis")
-        if stub.calls != 1:
-            failures.append(f"expected 1 LLM call, got {stub.calls}")
-        # --- 4. cache hit: same payload, no further LLM calls ---
-        stub2 = StubLLM([])
-        digest2 = build_capability_digest(
-            syn_caps, stub2, cache_path=cache
-        )
-        if digest2 != digest:
-            failures.append("cached digest differs from generated one")
-        if stub2.calls != 0:
-            failures.append("cache hit still invoked the LLM")
-        print("[ok] LLM compilation, validation and hash-gated cache")
+    # Isolate from the real config: no memories providers configured →
+    # the compile chain is just the passed primary LLM.
+    import ainara.framework.llm.provider_fallback as pf
 
-        # --- 4b. multi-entry cache: a different subset compiles into the
-        # SAME file without evicting the first entry; both then hit. ---
-        subset = [syn_caps[0]]
-        stub3 = StubLLM([json_response(covering_response(subset))])
-        sub_digest = build_capability_digest(
-            subset, stub3, cache_path=cache
-        )
-        if stub3.calls != 1:
-            failures.append(
-                f"subset compile expected 1 LLM call, got {stub3.calls}"
+    class FakeConfig:
+        def __init__(self, providers):
+            self._providers = providers
+
+        def get(self, key, default=None):
+            if key == "llm.memories_processors":
+                return self._providers
+            return default
+
+    syn_caps = process_payload(SYNTHETIC_PAYLOAD)
+    orig_config = pf.config_manager
+    pf.config_manager = FakeConfig([])
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "capability_digest.json"
+            stub = StubLLM([json_response(covering_response(syn_caps))])
+            digest = build_capability_digest(
+                syn_caps, stub, cache_path=cache
             )
-        if sub_digest == digest:
-            failures.append("subset digest collided with full digest")
-        stub4 = StubLLM([])
-        if build_capability_digest(syn_caps, stub4, cache_path=cache) != digest:
-            failures.append("full-payload entry evicted by subset compile")
-        if build_capability_digest(subset, stub4, cache_path=cache) != sub_digest:
-            failures.append("subset entry not cached")
-        if stub4.calls != 0:
-            failures.append("multi-entry cache hits still invoked the LLM")
-        print("[ok] multi-entry cache serves distinct subsets independently")
+            if any(c["name"] in digest for c in syn_caps):
+                failures.append("compiled digest leaks capability ids")
+            if ("comprehensive|academic|recent|exploratory|news|crypto|jobs"
+                    not in digest):
+                failures.append("fixed option list not rendered complete")
+            if "..." in digest or "…" in digest:
+                failures.append("compiled digest contains an ellipsis")
+            if stub.calls != 1:
+                failures.append(f"expected 1 LLM call, got {stub.calls}")
+            # --- 4. cache hit: same payload, no further LLM calls ---
+            stub2 = StubLLM([])
+            digest2 = build_capability_digest(
+                syn_caps, stub2, cache_path=cache
+            )
+            if digest2 != digest:
+                failures.append("cached digest differs from generated one")
+            if stub2.calls != 0:
+                failures.append("cache hit still invoked the LLM")
+            print("[ok] LLM compilation, validation and hash-gated cache")
+
+            # --- 4b. multi-entry cache: a different subset compiles into the
+            # SAME file without evicting the first entry; both then hit. ---
+            subset = [syn_caps[0]]
+            stub3 = StubLLM([json_response(covering_response(subset))])
+            sub_digest = build_capability_digest(
+                subset, stub3, cache_path=cache
+            )
+            if stub3.calls != 1:
+                failures.append(
+                    f"subset compile expected 1 LLM call, got {stub3.calls}"
+                )
+            if sub_digest == digest:
+                failures.append("subset digest collided with full digest")
+            stub4 = StubLLM([])
+            if build_capability_digest(syn_caps, stub4, cache_path=cache) != digest:
+                failures.append("full-payload entry evicted by subset compile")
+            if build_capability_digest(subset, stub4, cache_path=cache) != sub_digest:
+                failures.append("subset entry not cached")
+            if stub4.calls != 0:
+                failures.append("multi-entry cache hits still invoked the LLM")
+            print("[ok] multi-entry cache serves distinct subsets independently")
+    finally:
+        pf.config_manager = orig_config
 
     # --- 5. validation gates reject breaches (synthetic payload) ---
     all_covered = [
@@ -257,19 +276,67 @@ def main():
         failures.append("parser accepted non-JSON response")
     print("[ok] validation gates reject ellipsis/id-leak/mechanism/coverage")
 
-    # --- 6. LLM failure twice → mechanical fallback, no crash ---
-    with tempfile.TemporaryDirectory() as tmp:
-        cache = Path(tmp) / "capability_digest.json"
-        stub = StubLLM(["not json at all", json_response(
-            [{"text": "partial", "covers": ["search_web"]}])])
-        digest = build_capability_digest(
-            capabilities, stub, cache_path=cache
-        )
-        if stub.calls != 2:
-            failures.append(f"expected 2 LLM attempts, got {stub.calls}")
-        if "Through ORAKLE" not in digest:
-            failures.append("fallback digest missing header")
-        print("[ok] compiler failure falls back to mechanical projection")
+    # --- 6. provider fallback: a failing memories provider is skipped
+    # and the next provider in the chain compiles; the primary LLM is
+    # the LAST fallback; total failure → mechanical, no crash ---
+    orig_config6 = pf.config_manager
+    orig_get_llm = pf.get_provider_llm
+    try:
+        pf.config_manager = FakeConfig(["fake/memories-provider"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "capability_digest.json"
+            primary = StubLLM(["not json at all"])
+            secondary = StubLLM([json_response(covering_response(capabilities))])
+            pf.get_provider_llm = (
+                lambda name, primary_llm:
+                secondary if name is not None else primary_llm
+            )
+            digest = build_capability_digest(
+                capabilities, primary, cache_path=cache
+            )
+            if secondary.calls != 1:
+                failures.append(
+                    f"expected fallback provider to compile, got"
+                    f" {secondary.calls} calls"
+                )
+            if primary.calls != 0:
+                failures.append(
+                    "primary LLM was reached despite a healthy fallback"
+                    " provider (it must be the LAST resort)"
+                )
+            expected = _HEADER + "\n" + "\n".join(
+                _validate_entries(
+                    _parse_entries(json_response(covering_response(
+                        capabilities))),
+                    capabilities,
+                )
+            )
+            if digest != expected:
+                failures.append(
+                    "digest is not the fallback provider's compiled menu"
+                )
+            print("[ok] failing provider skipped, next provider compiles")
+
+        # No memories providers at all: primary is the single attempt,
+        # mechanical menu saves the boot.
+        pf.config_manager = FakeConfig([])
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "capability_digest.json"
+            stub = StubLLM(["not json at all"])
+            digest = build_capability_digest(
+                capabilities, stub, cache_path=cache
+            )
+            if stub.calls != 1:
+                failures.append(
+                    f"expected 1 LLM attempt per provider, got {stub.calls}"
+                )
+            if "Through ORAKLE" not in digest:
+                failures.append("fallback digest missing header")
+            print("[ok] compiler failure falls back to mechanical projection")
+    finally:
+        pf.config_manager = orig_config6
+        pf.get_provider_llm = orig_get_llm
 
     print()
     if failures:
