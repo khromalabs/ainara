@@ -2288,11 +2288,11 @@ class ChatManager:
             # framework.orakle.syntax.mu.
             if self.orakle_syntax_hint_enabled:
                 system_hint_content += (
-                    "\n\nORAKLE REMINDER: To execute anything real, emit a"
-                    " well-formed <orakle query=\"...\">...</orakle> tag —"
-                    " prose alone executes nothing. Keep the query attribute"
-                    " short (ACTION INTENT only) and put the details the"
-                    " intent acts on in the tag content."
+                    "\n\nORAKLE REMINDER: To execute any skill, you must emit a"
+                    " well-formed, XML-alike <orakle query=\"...\">...</orakle>"
+                    " command. Keep the query attribute short (ACTION INTENT"
+                    " only) and put the data/details the intent acts on in the"
+                    " tag content."
                 )
 
             # --- Pending consent card (#26 P2 conversational close) ---
