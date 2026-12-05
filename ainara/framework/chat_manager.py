@@ -46,7 +46,11 @@ from ainara.framework.skills.register import register_service
 from ainara.framework.storage.base import StorageBackend
 from ainara.framework.template_manager import TemplateManager
 from ainara.framework.tts.base import TTSBackend
-from ainara.framework.utils import load_spacy_model, format_relative_time
+from ainara.framework.utils import (
+    load_spacy_model,
+    format_relative_time,
+    strip_command_trace_records,
+)
 
 # import pprint
 
@@ -2215,13 +2219,23 @@ class ChatManager:
                 )
 
                 if relevant_memories:
-                    # Pre-process memories to format the relevance score
+                    # Pre-process memories to format the relevance score.
+                    # Memory text is also stripped of command-trace
+                    # records: past sessions persisted them into memory,
+                    # and recall must not reintroduce the imitable marker
+                    # into the model's view after history stripping.
                     self.processed_memories_for_template = []
                     for mem in relevant_memories:
                         processed_mem = mem.copy()
                         processed_mem["relevance_score"] = (
                             f"{processed_mem.get('relevance', 0.0):.2f}"
                         )
+                        if isinstance(processed_mem.get("memory"), str):
+                            processed_mem["memory"] = (
+                                strip_command_trace_records(
+                                    processed_mem["memory"]
+                                )
+                            )
                         self.processed_memories_for_template.append(
                             processed_mem
                         )
@@ -2279,8 +2293,10 @@ class ChatManager:
 
             # --- Orakle syntax salience hint ---
             # The system prompt teaches the full tag format, but only
-            # there: executed commands live in history as
-            # _orakle_command_trace_ records (never as tags), and long
+            # there: executed commands are kept OUT of the model's view
+            # (the _orakle_command_trace_ records persisted in history
+            # are stripped at prompt-build time — see
+            # framework.utils.strip_command_trace_records), and long
             # small-talk stretches erode the prompt's salience on
             # instruction-weak models, which then narrate the intent in
             # prose and never emit a tag (or worse, claim having
@@ -2564,10 +2580,12 @@ class ChatManager:
 
                 # Command trace record: mechanical history-bound record
                 # of an executed command (_orakle_command_trace_|skill_id
-                # |query). Persisted wholesale so later turns see the
-                # executed-command format in the model's own history,
-                # never streamed as live text, never spoken — Polaris
-                # renders it as the skill pill from history.
+                # |query). Persisted wholesale for the UI trail — Polaris
+                # renders it as the skill pill from history — but it is
+                # never model-visible: stripped from every prompt at
+                # build time (framework.utils), so the marker stays a
+                # non-imitable token. Never streamed as live text, never
+                # spoken.
                 if (
                     isinstance(chunk, str)
                     and "_orakle_command_trace_" in chunk

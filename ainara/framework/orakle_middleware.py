@@ -40,6 +40,7 @@ from ainara.framework.template_manager import TemplateManager
 from ainara.framework.token_estimation import estimate_tokens
 
 # from ainara.framework.utils import format_orakle_command
+from ainara.framework.utils import strip_command_trace_records
 
 logger = logging.getLogger(__name__)
 
@@ -3188,7 +3189,10 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 if msg.get("role") == "system":
                     continue
                 role = msg.get("role", "unknown").capitalize()
-                entry = f"{role}: {msg.get('content', '')}\n"
+                content = strip_command_trace_records(
+                    msg.get("content", "")
+                )
+                entry = f"{role}: {content}\n"
                 if len(selected) >= floor and used + len(entry) > history_budget:
                     break
                 selected.append(entry)
@@ -3200,9 +3204,12 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             for msg in chat_history[-floor:]:
                 if msg.get("role") == "system":
                     continue
+                content = strip_command_trace_records(
+                    msg.get("content", "")
+                )
                 selected.append(
                     f"{msg.get('role', 'unknown').capitalize()}"
-                    f": {msg.get('content', '')}\n"
+                    f": {content}\n"
                 )
         history_text = "".join(selected)
         if history_text:

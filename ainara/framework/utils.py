@@ -19,6 +19,7 @@
 import json
 import logging
 import os
+import re
 import sys
 
 from datetime import datetime, timezone
@@ -36,6 +37,31 @@ except ImportError:
 from colorama import Fore, Style
 
 logger = logging.getLogger(__name__)
+
+# --- Mechanical record vocabulary -------------------------------------
+#
+# Command-trace records (`_orakle_command_trace_|skill|query|facts`) are
+# persistence/UI-bound trail records: the chat history store and the
+# Polaris skill pill render from them, but they are NEVER model-visible
+# syntax. They are stripped from every prompt at build time — absence is
+# the only format the model cannot imitate (2026-12-05: glm-5.3-flashx
+# reproduced the records from history verbatim and one leaked into TTS).
+# The ORAKLE REMINDER (chat_manager system hint) is the single teaching
+# surface for the executed-command format.
+COMMAND_TRACE_RECORD_RE = re.compile(
+    r"^\s*_orakle_command_trace_\|[^\n]*\n?", re.MULTILINE
+)
+
+
+def strip_command_trace_records(text):
+    """Remove command-trace record lines from model-visible text.
+
+    Persistence is never touched: this runs only at prompt-build time
+    (llm.chat clean_messages, memory/template rendering), so Polaris
+    keeps rendering the trail from the stored records."""
+    if not isinstance(text, str) or "_orakle_command_trace_" not in text:
+        return text
+    return COMMAND_TRACE_RECORD_RE.sub("", text)
 
 
 def load_spacy_model(model_name="en_core_web_sm"):

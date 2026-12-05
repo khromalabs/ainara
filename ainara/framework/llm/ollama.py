@@ -24,6 +24,7 @@ import ollama
 from litellm import token_counter
 
 from ainara.framework.config import ConfigManager
+from ainara.framework.utils import strip_command_trace_records
 
 from .base import DEFAULT_LOCAL_CONTEXT_WINDOW, LLMBackend
 
@@ -262,9 +263,10 @@ class OllamaLLM(LLMBackend):
         messages = []
         for msg in chat_history:
             if "role" in msg and "content" in msg:
-                messages.append(
-                    {"role": msg["role"], "content": msg["content"]}
-                )
+                content = msg["content"]
+                if msg["role"] == "assistant" and isinstance(content, str):
+                    content = strip_command_trace_records(content)
+                messages.append({"role": msg["role"], "content": content})
         return messages
 
     def chat(

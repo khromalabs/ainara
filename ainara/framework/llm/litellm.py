@@ -29,6 +29,7 @@ import litellm
 import pkg_resources
 
 from ainara.framework.config import ConfigManager
+from ainara.framework.utils import strip_command_trace_records
 
 from .base import LLMBackend
 
@@ -544,7 +545,10 @@ class LiteLLM(LLMBackend):
             # self.logger.info(str(type(chat_history)))
             # self.logger.info(pprint.pformat(chat_history))
 
-            # Create a clean copy of chat history without internal metadata
+            # Create a clean copy of chat history without internal metadata.
+            # Command-trace records are stripped from assistant content:
+            # persistence/UI-bound trail records, never model-visible
+            # syntax (see framework.utils.strip_command_trace_records).
             clean_messages = []
             for msg in chat_history:
                 clean_msg = {
@@ -552,6 +556,13 @@ class LiteLLM(LLMBackend):
                     for k, v in msg.items()
                     if k not in ("tokens", "sticky")
                 }
+                if (
+                    clean_msg.get("role") == "assistant"
+                    and isinstance(clean_msg.get("content"), str)
+                ):
+                    clean_msg["content"] = strip_command_trace_records(
+                        clean_msg["content"]
+                    )
                 clean_messages.append(clean_msg)
 
             if not provider:
@@ -760,7 +771,10 @@ class LiteLLM(LLMBackend):
                         f" content_length={len(msg.get('content', ''))}"
                     )
 
-            # Create a clean copy of chat history without internal metadata
+            # Create a clean copy of chat history without internal metadata.
+            # Command-trace records are stripped from assistant content:
+            # persistence/UI-bound trail records, never model-visible
+            # syntax (see framework.utils.strip_command_trace_records).
             clean_messages = []
             for msg in chat_history:
                 clean_msg = {
@@ -768,6 +782,13 @@ class LiteLLM(LLMBackend):
                     for k, v in msg.items()
                     if k not in ("tokens", "sticky")
                 }
+                if (
+                    clean_msg.get("role") == "assistant"
+                    and isinstance(clean_msg.get("content"), str)
+                ):
+                    clean_msg["content"] = strip_command_trace_records(
+                        clean_msg["content"]
+                    )
                 clean_messages.append(clean_msg)
 
             if not provider:
