@@ -1,7 +1,7 @@
 """Capability digest: the ID-free ability menu the main conversation model sees.
 
 The main chat model never needs capability IDs. It only states intents in
-natural language inside ``<orakle>...</orakle>`` tags; the transformer
+natural language inside ``<orakle query="...">...</orakle>`` tags; the transformer
 matcher and the selection LLM (which are ID-native) do the routing and
 parameter filling. Handing the main model a list of internal identifiers is
 inert inventory at best — and contradicts the ORAKLE POLICY stealth rule

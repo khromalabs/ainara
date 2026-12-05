@@ -76,7 +76,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_correct_multiline_command(self):
         """Tests a correctly formatted multi-line command."""
         print("\n--- Testing: Correct multi-line command ---")
-        input_text = "Here is a command:\n<orakle>\nget_weather(location='New York')\n</orakle>\nAnd some text after."
+        input_text = "Here is a command:\n<orakle query=\"get the weather\">\nget_weather(location='New York')\n</orakle>\nAnd some text after."
         result = self._run_test_stream(input_text)
         self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         self.assertIn("Here is a command:", result)
@@ -85,7 +85,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_correct_single_line_command(self):
         """Tests a correctly formatted single-line command."""
         print("\n--- Testing: Correct single-line command ---")
-        input_text = "Processing:\n<orakle>get_time()</orakle>\nDone."
+        input_text = "Processing:\n<orakle query=\"get current time\">get_time()</orakle>\nDone."
         result = self._run_test_stream(input_text)
         self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         self.assertIn("Processing:", result)
@@ -225,15 +225,18 @@ class TestOrakleMiddleware(unittest.TestCase):
         self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
         print("PASSED")
 
-    def test_simple_form_remains_accepted(self):
-        """The attribute-less form keeps working: the new guardrails
-        (missing_data, duplicated_intent, overloaded_intent) apply to
-        attribute-form tags only."""
-        print("\n--- Testing: simple form still accepted ---")
+    def test_simple_form_is_rejected(self):
+        """The attribute-less form is a violation, not a legacy
+        shorthand (2026-12-05 contract): the query attribute is
+        mandatory. A bare <orakle>...</orakle> tag has no intent field
+        for the matcher and no intent/data split, so it guardrails with
+        a corrective retry instead of executing."""
+        print("\n--- Testing: simple form rejected (missing query) ---")
         input_text = "<orakle>get_time()</orakle>"
         result = self._run_test_stream(input_text)
-        self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
-        self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertIn("'query'", result)
+        self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         print("PASSED")
 
     def test_invalid_attribute_alongside_query_is_still_rejected(self):
@@ -284,7 +287,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_unterminated_command(self):
         """Tests that a stream ending with unclosed tag triggers a guardrail."""
         print("\n--- Testing: Unterminated command (unclosed tag) ---")
-        input_text = "Here is a command:\n<orakle>get_weather(location='New York')"
+        input_text = "Here is a command:\n<orakle query=\"get the weather\">get_weather(location='New York')"
         result = self._run_test_stream(input_text)
         self.assertIn("[__AINARA_GUARDRAIL__]", result)
         self.assertIn("unclosed", result.lower())
@@ -292,13 +295,25 @@ class TestOrakleMiddleware(unittest.TestCase):
         print("PASSED")
 
     def test_empty_command(self):
-        """Tests that an empty command block triggers the empty-query guardrail."""
-        print("\n--- Testing: Empty command block ---")
+        """An empty bare tag hits the missing-query guardrail (the
+        attribute is mandatory before emptiness can even be judged)."""
+        print("\n--- Testing: Empty command block (bare form) ---")
         input_text = "<orakle></orakle>"
         result = self._run_test_stream(input_text)
         self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         self.assertIn("[__AINARA_GUARDRAIL__]", result)
-        self.assertIn("query is empty", result)
+        self.assertIn("'query'", result)
+        print("PASSED")
+
+    def test_empty_query_attribute_is_rejected(self):
+        """An attribute-form tag with an empty query attribute triggers
+        the empty-query guardrail."""
+        print("\n--- Testing: Empty query attribute ---")
+        input_text = '<orakle query=""></orakle>'
+        result = self._run_test_stream(input_text)
+        self.assertNotIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
+        self.assertIn("[__AINARA_GUARDRAIL__]", result)
+        self.assertIn("query attribute is empty", result)
         print("PASSED")
 
     # --- Malformed shape battery (missing '<', stray whitespace, glued
@@ -363,7 +378,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_multiple_commands_in_stream(self):
         """Tests a stream with multiple valid commands."""
         print("\n--- Testing: Multiple commands in one stream ---")
-        input_text = "First command:\n<orakle>cmd1</orakle>\nSecond command:\n<orakle>cmd2</orakle>\nDone."
+        input_text = "First command:\n<orakle query=\"run command one\">cmd1</orakle>\nSecond command:\n<orakle query=\"run command two\">cmd2</orakle>\nDone."
         result = self._run_test_stream(input_text)
         self.assertEqual(result.count("[PROCESSED_COMMAND_SUCCESSFULLY]"), 2)
         print("PASSED")
@@ -390,7 +405,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_nested_tags_rejection(self):
         """Tests that nested orakle tags are rejected."""
         print("\n--- Testing: Nested tags rejection ---")
-        input_text = "<orakle>outer query <orakle>inner query</orakle> more text</orakle>"
+        input_text = "<orakle query=\"outer intent\">outer query <orakle query=\"inner intent\">inner query</orakle> more text</orakle>"
         result = self._run_test_stream(input_text)
         self.assertIn("[__AINARA_GUARDRAIL__]", result)
         self.assertIn("nested", result.lower())
@@ -418,7 +433,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_case_insensitive_tags(self):
         """Tests that orakle tags work regardless of case."""
         print("\n--- Testing: Case insensitive tags ---")
-        input_text = "<ORAKLE>get_weather</ORAKLE>"
+        input_text = '<ORAKLE query="get the weather">get_weather</ORAKLE>'
         result = self._run_test_stream(input_text)
         self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         self.assertNotIn("[__AINARA_GUARDRAIL__]", result)
@@ -433,7 +448,7 @@ class TestOrakleMiddleware(unittest.TestCase):
 
         # --- Attempt 1: Failure (Unclosed tag) ---
         print("  Attempt 1 (Failure): Running...")
-        failed_stream = "Let me try this:\n<orakle>calculate_pi(digits=10"
+        failed_stream = "Let me try this:\n<orakle query=\"calculate pi\">calculate_pi(digits=10"
         failed_result = self._run_test_stream(failed_stream)
 
         self.assertIn("[__AINARA_GUARDRAIL__]", failed_result)
@@ -442,7 +457,7 @@ class TestOrakleMiddleware(unittest.TestCase):
 
         # --- Attempt 2: Success (Corrected command) ---
         print("  Attempt 2 (Success): Running...")
-        corrected_stream = "My mistake. Let's try again:\n<orakle>calculate_pi(digits=10)</orakle>"
+        corrected_stream = "My mistake. Let's try again:\n<orakle query=\"calculate pi\">calculate_pi(digits=10)</orakle>"
         corrected_result = self._run_test_stream(corrected_stream)
 
         self.assertNotIn("[__AINARA_GUARDRAIL__]", corrected_result)
@@ -463,7 +478,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_typo_end_delimiter(self):
         """Tests that '</oracle>' as closing tag triggers the typo guardrail."""
         print("\n--- Testing: Typo closing tag (oracle) ---")
-        input_text = "<orakle>command</oracle>"
+        input_text = "<orakle query=\"run the command\">command</oracle>"
         result = self._run_test_stream(input_text)
         self.assertIn("[__AINARA_GUARDRAIL__]", result)
         self.assertIn("oracle", result.lower())
@@ -473,7 +488,7 @@ class TestOrakleMiddleware(unittest.TestCase):
     def test_content_normalization(self):
         """Tests that content with newlines and extra whitespace is normalized."""
         print("\n--- Testing: Content normalization ---")
-        input_text = "<orakle>\n  get weather\n  in Paris\n</orakle>"
+        input_text = '<orakle query="get the weather">\n  get weather\n  in Paris\n</orakle>'
         result = self._run_test_stream(input_text)
         self.assertIn("[PROCESSED_COMMAND_SUCCESSFULLY]", result)
         print("PASSED")

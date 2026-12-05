@@ -79,10 +79,12 @@ def parse_json_object(text: str) -> Optional[Dict[str, Any]]:
 def parse_orakle_tags(text: str) -> List[str]:
     """Extract intent queries from <orakle> tags in a streamed reply.
 
-    Handles the simple form (<orakle>intent</orakle>) and the data form
-    (<orakle query="intent">payload</orakle>), case-insensitive. The
-    data attribute carries the action intent; the tag content is the
-    data acted upon and is NOT part of the matching intent.
+    The attribute form (<orakle query="intent">payload</orakle>) is the
+    mandatory contract since 2026-12-05; the bare form
+    (<orakle>intent</orakle>) is still parsed here for measurement
+    tolerance, case-insensitive. The data attribute carries the action
+    intent; the tag content is the data acted upon and is NOT part of
+    the matching intent.
     """
     pattern = re.compile(
         r"<orakle(?:\s+query=\"([^\"]*)\")?\s*>(.*?)</orakle>",

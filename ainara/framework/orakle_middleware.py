@@ -1052,8 +1052,9 @@ class OrakleMiddleware:
         logger.info("GUARDRAIL unclosed tag message generated")
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Unclosed orakle tag detected."
-            " You opened <orakle> but did not close it with </orakle>."
-            " Please try again with a properly closed tag.\n\n"
+            " You opened <orakle ...> but did not close it with </orakle>."
+            " IMPORTANT: Use the format: <orakle query=\"your intent\">your data"
+            "</orakle>, with the 'query' tag, and properly closed. Please try again.\n\n"
         )
 
     def _get_attribute_rejection_message(self) -> str:
@@ -1071,8 +1072,9 @@ class OrakleMiddleware:
         logger.info("GUARDRAIL self-closing rejection message generated")
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Self-closing orakle tags are"
-            " not allowed. Use the format: <orakle>your query here</orakle>."
-            " Please try again with a properly opened and closed tag.\n\n"
+            " not allowed. Use the format: <orakle query=\"your intent\">"
+            "your data</orakle>. Please try again with a properly opened"
+            " and closed tag.\n\n"
         )
 
     def _get_nested_tags_rejection_message(self) -> str:
@@ -1080,8 +1082,21 @@ class OrakleMiddleware:
         logger.info("GUARDRAIL nested tags rejection message generated")
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Nested orakle tags are not"
-            " allowed. Use only one <orakle>query</orakle> at a time."
+            " allowed. Emit one tag at a time, in the standard format:"
+            " <orakle query=\"your intent\">your data</orakle>."
             " Please try again without nesting tags.\n\n"
+        )
+
+    def _get_missing_query_message(self) -> str:
+        """Returns a guardrail message for orakle tags without a query
+        attribute."""
+        logger.info("GUARDRAIL missing query message generated")
+        return (
+            "\n\n[__AINARA_GUARDRAIL__] Error: Orakle tags require the"
+            " 'query' attribute: the attribute carries the ACTION INTENT"
+            " and the tag content carries the data that intent acts on."
+            " Use the format: <orakle query=\"your intent\">your data"
+            "</orakle>. Please try again with the correct format.\n\n"
         )
 
     def _get_empty_query_message(self) -> str:
@@ -1089,8 +1104,9 @@ class OrakleMiddleware:
         logger.info("GUARDRAIL empty query message generated")
         return (
             "\n\n[__AINARA_GUARDRAIL__] Error: Orakle tag found but the"
-            " query is empty. Use the format: <orakle>your query"
-            " here</orakle>. Please try again with a non-empty query.\n\n"
+            " query attribute is empty. Use the format: <orakle"
+            " query=\"your intent\">your data</orakle>. Please try again"
+            " with a non-empty query.\n\n"
         )
 
     def _get_missing_data_message(self) -> str:
@@ -1226,6 +1242,19 @@ class OrakleMiddleware:
 
         return False
 
+    def _check_for_missing_query(self, text: str) -> bool:
+        """Check for orakle tags missing the mandatory query attribute.
+
+        The bare form (<orakle>content</orakle>) was historically
+        accepted with the content doubling as intent. The intent/data
+        contract makes the attribute mandatory: a bare tag has no intent
+        field for the matcher and no intent/data split, so it is a
+        violation, not a legacy shorthand.
+
+        Returns True if an attribute-less orakle opening tag is detected.
+        """
+        return bool(re.search(r"<orakle\s*>", text, re.IGNORECASE))
+
     def _check_for_malformed_orakle(
         self, text: str, consumed_spans: List[tuple[int, int]]
     ) -> bool:
@@ -1296,13 +1325,14 @@ class OrakleMiddleware:
 
         Returns:
             - List of tuples (start_pos, end_pos, intent, data)
-              intent: the query for the matcher (from query attr or tag content)
-              data: the tag content when query attr is present, None otherwise
+              intent: the query for the matcher (from the query attribute)
+              data: the tag content
             - Boolean indicating if there's an unclosed tag
             - Typo tag name if found, None otherwise
             - Guardrail type if violation detected ('attribute',
-              'self_closing', 'nested', 'empty_query', 'missing_data',
-              'duplicated_intent', 'overloaded_intent'), None otherwise
+              'self_closing', 'nested', 'missing_query', 'empty_query',
+              'missing_data', 'duplicated_intent', 'overloaded_intent'),
+              None otherwise
         """
         # First check for typos
         typo = self._check_for_typo_tags(text)
@@ -1321,6 +1351,11 @@ class OrakleMiddleware:
         if self._check_for_nested_tags(text):
             return [], False, None, "nested"
 
+        # The query attribute is mandatory: a bare <orakle>...</orakle>
+        # has no intent field for the matcher and no intent/data split.
+        if self._check_for_missing_query(text):
+            return [], False, None, "missing_query"
+
         tags = []
 
         # Pattern for <orakle query="...">...</orakle> (with query attribute)
@@ -1335,19 +1370,6 @@ class OrakleMiddleware:
             data = match.group(3).strip() if match.group(3).strip() else None
             tags.append((match.start(), match.end(), intent, data))
             attr_form_tags.append((intent, data))
-
-        # Pattern for simple <orakle>...</orakle> (no attributes)
-        simple_pattern = r"<orakle>(.*?)</orakle>"
-        for match in re.finditer(
-            simple_pattern, text, re.IGNORECASE | re.DOTALL
-        ):
-            # Skip if this region was already matched by the attr pattern
-            already_matched = any(
-                t[0] <= match.start() and match.end() <= t[1] for t in tags
-            )
-            if not already_matched:
-                intent = self._normalize_query_content(match.group(1))
-                tags.append((match.start(), match.end(), intent, None))
 
         # Sort by position
         tags.sort(key=lambda t: t[0])
@@ -1534,6 +1556,8 @@ class OrakleMiddleware:
                     yield self._get_self_closing_rejection_message()
                 elif guardrail_type == "nested":
                     yield self._get_nested_tags_rejection_message()
+                elif guardrail_type == "missing_query":
+                    yield self._get_missing_query_message()
                 elif guardrail_type == "empty_query":
                     yield self._get_empty_query_message()
                 elif guardrail_type == "missing_data":
@@ -1636,6 +1660,8 @@ class OrakleMiddleware:
                     yield self._get_self_closing_rejection_message()
                 elif guardrail_type == "nested":
                     yield self._get_nested_tags_rejection_message()
+                elif guardrail_type == "missing_query":
+                    yield self._get_missing_query_message()
                 elif guardrail_type == "empty_query":
                     yield self._get_empty_query_message()
                 elif guardrail_type == "missing_data":

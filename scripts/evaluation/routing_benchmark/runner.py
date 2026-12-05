@@ -298,7 +298,7 @@ def _dry_run(args, cases) -> int:
         responses=[(
             r"weather|news|clipboard|file|browser|app|portfolio|mercado"
             r"|calculate|fetch",
-            "<orakle>stub intent</orakle>",
+            "<orakle query=\"stub intent\">stub data payload</orakle>",
         )],
         default="I know the answer from my own knowledge.",
         model_tag="stub-assistant",

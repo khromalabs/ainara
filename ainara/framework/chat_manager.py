@@ -2273,33 +2273,26 @@ class ChatManager:
                 )
 
             # --- Orakle syntax salience hint ---
-            # The system prompt teaches the tag format, but only the
-            # system prompt does: executed commands live in history as
+            # The system prompt teaches the full tag format, but only
+            # there: executed commands live in history as
             # _orakle_command_trace_ records (never as tags), and long
             # small-talk stretches erode the prompt's salience on
             # instruction-weak models, which then narrate the intent in
             # prose and never emit a tag (or worse, claim having
-            # executed). One line at the highest-salience position
-            # (end of the last user message) counters that drift. Also
-            # re-arms the brief-lead-in rule (framework.orakle.syntax.mu):
-            # long conversations erode that too, producing long pre-tag
-            # narrations that echo the system's own skill_intention.
+            # executed). One line at the highest-salience position (end
+            # of the last user message) counters that drift. Deliberately
+            # minimal — a reminder, not a re-teaching: it restates only
+            # the historically observed failure modes (prose instead of
+            # tag; detail packed into the query attribute, chat_manager
+            # guardrail 2026-12-05). Everything else lives in
+            # framework.orakle.syntax.mu.
             if self.orakle_syntax_hint_enabled:
                 system_hint_content += (
                     "\n\nORAKLE REMINDER: To execute anything real, emit a"
-                    " well-formed <orakle>...</orakle> tag — prose alone"
-                    " executes nothing. The query attribute carries the"
-                    " ACTION INTENT only — short and self-contained — and"
-                    " the tag content ALWAYS carries the data that intent"
-                    " acts on, even minimally (every action has a subject;"
-                    " restate it in the content). The system rejects tags"
-                    " with empty content, content duplicating the attribute,"
-                    " or detail packed into the attribute. Lines beginning"
-                    " with"
-                    " _orakle_command_trace_ in this conversation are"
-                    " framework-written records of past executions, never"
-                    " a format to imitate. Keep any lead-in before a tag"
-                    " to a few words."
+                    " well-formed <orakle query=\"...\">...</orakle> tag —"
+                    " prose alone executes nothing. Keep the query attribute"
+                    " short (ACTION INTENT only) and put the details the"
+                    " intent acts on in the tag content."
                 )
 
             # --- Pending consent card (#26 P2 conversational close) ---

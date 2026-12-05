@@ -152,7 +152,8 @@ def render_none() -> EnumBlock:
     text = (
         "ORAKLE is a natural language delegation system: state any "
         "intent that requires real-time data or real-world actions "
-        "inside <orakle>...</orakle> tags and the system handles it. "
+        "inside <orakle query=\"your action intent\">..."
+        "</orakle> tags and the system handles it. "
         "No capability list is provided; the system decides what it "
         "can do."
     )
