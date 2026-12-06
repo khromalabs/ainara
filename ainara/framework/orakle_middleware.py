@@ -2329,6 +2329,31 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 # interpretation compacted away. Never spoken.
                 yield self._analysis_trail_chunk(analysis)
 
+            # File browser surface (docs/proposals/file-browser-surface.md):
+            # a skill result carrying the reserved '_surface' field routes
+            # to Polaris as a file_listing signal — a framework-rendered
+            # listing in the document view, the consent-card pattern
+            # applied to browsing. The reserved field is stripped before
+            # the interpretation pass sees the payload; the surface facts
+            # (names, sizes, counts) stay framework-computed, and the
+            # normal synthesis still runs over the listing so the model
+            # speaks about what is shown.
+            if isinstance(result, str) and result.lstrip().startswith("{"):
+                try:
+                    candidate = json.loads(result)
+                except json.JSONDecodeError:
+                    candidate = None
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.pop("_surface", None) == "file_listing"
+                ):
+                    result = json.dumps(candidate)
+                    yield {
+                        "type": "file_listing",
+                        "data": candidate,
+                        "instance_key": candidate.get("instance_key"),
+                    }
+
             if (
                 skill_info
                 and (skill_info.get("type") == "nexus" or skill_info.get("type") == "user_skill")
@@ -2726,7 +2751,9 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
     # and oversized strings never ride the trace, keeping history lean.
     _TRACE_FACT_VALUE_MAX_CHARS = 60
     _TRACE_FACTS_MAX_CHARS = 400
-    _TRACE_FACT_SKIP_KEYS = frozenset({"content", "data"})
+    _TRACE_FACT_SKIP_KEYS = frozenset(
+        {"content", "data", "_surface", "instance_key"}
+    )
 
     # Paging assembly safety: hard page-count ceiling and the margin
     # over the first-slice byte estimate before an assembly aborts

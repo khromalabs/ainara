@@ -512,8 +512,453 @@ class DocumentView extends BaseComponent {
         }
     }
 
+    /**
+     * File browser listing (docs/proposals/file-browser-surface.md).
+     * Framework-rendered mechanical surface — the consent-card pattern
+     * applied to browsing: the payload is backend-composed, names,
+     * sizes, dates and counts are facts the skill computed and this
+     * renderer never recomputes. Row activation emits 'file-pick';
+     * com-ring owns the action (mechanical navigation; terminal picks
+     * stage into the composer). TextContent only throughout,
+     * consent-card visual grammar.
+     */
+    renderFileBrowser(documentElement, data) {
+        const card = document.createElement('div');
+        card.className = 'filebrowser-card';
+
+        // Static header (filter, pick chip, facts line) + scrollable
+        // listing body — website sticky-header approach: the controls
+        // never scroll away, only the listing does.
+        const header = document.createElement('div');
+        header.className = 'filebrowser-header';
+        card.appendChild(header);
+
+        const body = document.createElement('div');
+        body.className = 'filebrowser-body';
+        card.appendChild(body);
+
+        // Fuzzy filter (slice 2) first — the surface's keyboard anchor:
+        // typing narrows, arrows pick, Enter activates, Escape clears.
+        this._fbRows = [];
+        this._fbSelected = -1;
+
+        const filter = document.createElement('input');
+        filter.type = 'text';
+        filter.className = 'filebrowser-filter';
+        filter.placeholder = 'Filter';
+        filter.spellcheck = false;
+        filter.autocomplete = 'off';
+        header.appendChild(filter);
+
+        // Current-directory pick chip, right below the filter: the
+        // explicit "select where I am" action (click, or Shift+Enter
+        // from the filter). Browsing never touches the composer — only
+        // a terminal action (this chip or a file row) does; Escape
+        // simply cancels: nothing was ever staged there.
+        const cwdChip = document.createElement('button');
+        cwdChip.type = 'button';
+        cwdChip.className = 'filebrowser-cwd';
+        cwdChip.tabIndex = -1;
+        cwdChip.title = 'Select this directory';
+        const cwdPath = document.createElement('span');
+        cwdPath.className = 'filebrowser-cwd-path';
+        cwdPath.textContent = data.cwd || '/';
+        cwdChip.appendChild(cwdPath);
+        const cwdHint = document.createElement('span');
+        cwdHint.className = 'filebrowser-cwd-hint';
+        cwdHint.textContent = 'pick this directory · Shift+Enter';
+        cwdChip.appendChild(cwdHint);
+        cwdChip.addEventListener('click', () => {
+            this.emitEvent('cwd-pick', { path: data.cwd });
+        });
+        header.appendChild(cwdChip);
+
+        // Mechanical facts line (framework-computed in the payload):
+        // never silent about truncation, never a guess.
+        const meta = document.createElement('div');
+        meta.className = 'filebrowser-meta';
+        const shown = data.entries ? data.entries.length : 0;
+        const total = (typeof data.total_entries === 'number')
+            ? data.total_entries : shown;
+        meta.textContent = (data.truncated && total > shown)
+            ? `${shown} of ${total} items`
+            : `${total} item${total === 1 ? '' : 's'}`;
+        header.appendChild(meta);
+
+        const list = document.createElement('div');
+        list.className = 'filebrowser-list';
+
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'filebrowser-empty';
+        emptyEl.textContent = 'No matches';
+        emptyEl.style.display = 'none';
+
+        const addRow = (label, path, isDir, metaText, isParent, opts) => {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'filebrowser-row'
+                + (isDir ? ' is-dir' : '')
+                + (opts && opts.deep ? ' is-deep' : '');
+            if (isParent) {
+                row.classList.add('filebrowser-parent');
+            }
+            // Tab keeps its structural meaning (surface switching);
+            // rows are reached through the filter's arrow navigation.
+            row.tabIndex = -1;
+            const nameEl = document.createElement('span');
+            nameEl.className = 'filebrowser-name';
+            nameEl.textContent = label;
+            row.appendChild(nameEl);
+            if (metaText) {
+                const metaEl = document.createElement('span');
+                metaEl.className = 'filebrowser-row-meta';
+                metaEl.textContent = metaText;
+                row.appendChild(metaEl);
+            }
+            const detail = { path, is_dir: isDir };
+            if (isParent) {
+                detail.is_parent = true;
+            }
+            row.addEventListener('click', () => {
+                this.emitEvent('file-pick', detail);
+            });
+            list.appendChild(row);
+            // The parent hop participates in keyboard navigation too;
+            // fuzzy filtering matches on its label ('..'). Deep-match
+            // rows (directory index) match on their relative path.
+            this._fbRows.push({
+                row,
+                detail,
+                name: (opts && opts.matchText) || (isParent ? '..' : label),
+                deep: !!(opts && opts.deep),
+            });
+        };
+
+        if (data.parent) {
+            addRow('..', data.parent, true, '', true);
+        }
+        for (const entry of data.entries || []) {
+            addRow(
+                entry.name + (entry.is_dir ? '/' : ''),
+                entry.path,
+                entry.is_dir,
+                this.formatFileBrowserMeta(entry),
+                false
+            );
+        }
+
+        // Deep-match section (directory index shipped in the payload):
+        // hidden until the filter query matches beyond the current
+        // listing — the quick way to descend whole branches without
+        // walking them level by level.
+        this._fbDeepHeader = null;
+        if (Array.isArray(data.subdirs) && data.subdirs.length) {
+            const deepHeader = document.createElement('div');
+            deepHeader.className = 'filebrowser-deep-header';
+            deepHeader.textContent = 'Deeper matches';
+            deepHeader.style.display = 'none';
+            list.appendChild(deepHeader);
+            this._fbDeepHeader = deepHeader;
+            for (const rel of data.subdirs) {
+                addRow(
+                    rel + '/',
+                    `${data.cwd}/${rel}`,
+                    true,
+                    '',
+                    false,
+                    { deep: true, matchText: rel }
+                );
+            }
+        }
+
+        body.appendChild(list);
+        body.appendChild(emptyEl);
+
+        const refilter = () => {
+            this.applyFileBrowserFilter(filter.value, emptyEl);
+        };
+        filter.addEventListener('input', refilter);
+        filter.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                this.moveFileBrowserSelection(1);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                this.moveFileBrowserSelection(-1);
+            } else if (e.key === 'Enter' && e.shiftKey) {
+                // Pick where I am: the chip's keyboard twin (an
+                // in-surface accelerator — never a typing prefix).
+                e.preventDefault();
+                this.emitEvent('cwd-pick', { path: data.cwd });
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                this.activateFileBrowserRow();
+            } else if (e.key === 'Escape' && filter.value) {
+                // Two-staged Escape (docs/proposals/
+                // file-browser-surface.md): with a query typed, the
+                // first Escape clears the filter, in-surface. With the
+                // filter empty, Escape falls through untouched — the
+                // mute/leave gesture must never need two presses.
+                e.preventDefault();
+                e.stopPropagation();
+                filter.value = '';
+                refilter();
+            }
+        });
+
+        if (data.notes && data.notes.length) {
+            const note = document.createElement('div');
+            note.className = 'filebrowser-note';
+            note.textContent = data.notes.join(' ');
+            body.appendChild(note);
+        }
+
+        const contentArea = document.createElement('div');
+        contentArea.className = 'document-content filebrowser-content';
+        contentArea.appendChild(card);
+        documentElement.appendChild(contentArea);
+
+        // Initial selection (first visible row) + focus, after the
+        // surface is attached. Re-invocations refocus too, so a
+        // browse→type→Enter→browse flow never drops the keyboard.
+        refilter();
+        requestAnimationFrame(() => {
+            filter.focus();
+            // [FilterTrace] debugging the focus handoff (AINARA_LOG_ELECTRON=1):
+            // if the composer hijacks keystrokes, this line tells whether
+            // DOM focus actually reached the filter.
+            console.log('[FilterTrace] focus requested; document.activeElement=',
+                document.activeElement?.tagName,
+                'inner=', document.activeElement?.shadowRoot?.activeElement?.tagName);
+        });
+    }
+
+    applyFileBrowserFilter(query, emptyEl) {
+        const q = (query || '').trim().toLowerCase();
+        // Two tiers: current entries match by name (any query, or all
+        // visible when empty); deep-match rows surface only when a
+        // query matches their relative path, ranked and capped so the
+        // section stays a hint, not a second listing.
+        const scored = this._fbRows.map((r, idx) => {
+            let score = q || !r.deep
+                ? this._fuzzyScore(q, r.name.toLowerCase())
+                : -1;
+            if (r.deep && score >= 0) {
+                // Rank sharpening: a basename that matches the query is
+                // what the user is looking for (typing 'ainara' means
+                // the folder 'ainara', wherever it lives) — full-path
+                // matches rank below it.
+                const base = r.name.split('/').pop().toLowerCase();
+                if (base === q) {
+                    score += 6;
+                } else if (base.startsWith(q)) {
+                    score += 4;
+                } else if (base.includes(q)) {
+                    score += 2;
+                }
+            }
+            return { idx, deep: r.deep, score };
+        });
+        const deep = scored
+            .filter((s) => s.deep && s.score >= 0)
+            .sort((a, b) => b.score - a.score);
+        const deepKeep = new Set(deep.slice(0, 8).map((s) => s.idx));
+        let visible = 0;
+        let firstNonDeep = -1;
+        scored.forEach((s) => {
+            const match = s.deep ? deepKeep.has(s.idx) : s.score >= 0;
+            this._fbRows[s.idx].row.style.display = match ? '' : 'none';
+            if (match) {
+                visible++;
+                if (!s.deep && firstNonDeep < 0) {
+                    firstNonDeep = s.idx;
+                }
+            }
+        });
+        if (this._fbDeepHeader) {
+            this._fbDeepHeader.style.display = deep.length ? '' : 'none';
+            // Display deep rows in rank order, not walk order: the best
+            // match (typically the basename hit) leads.
+            for (const s of deep.slice(0, 8)) {
+                this._fbDeepHeader.parentNode.appendChild(
+                    this._fbRows[s.idx].row
+                );
+            }
+        }
+        emptyEl.style.display = visible ? 'none' : 'block';
+        // The selection lands on the first row in DISPLAY order: the
+        // first matching entry, or the top-ranked deep match.
+        const firstVisible = firstNonDeep >= 0
+            ? firstNonDeep
+            : (deep.length ? deep[0].idx : -1);
+        this.selectFileBrowserRow(firstVisible);
+    }
+
+    // fzf-lite subsequence scorer: consecutive and word-boundary
+    // bonuses, capped gap penalty, brevity bonus. Presentational only —
+    // it ranks names the user already received, nothing more.
+    //
+    // Anchored pass: a single leftmost-greedy alignment lets an
+    // incidental early character wreck the score (the 'a' in 'lab'
+    // consumes the query's 'a' before the real 'ainara' segment of
+    // 'lab/src/ainara'). Anchoring at each boundary occurrence of the
+    // first character and keeping the best fixes the alignment; the
+    // anchor budget keeps the cost bounded.
+    _fuzzyScore(query, text) {
+        if (!query) {
+            return 0;
+        }
+        let best = -1;
+        let idx = text.indexOf(query[0]);
+        let anchors = 0;
+        while (idx >= 0 && anchors < 8) {
+            const s = this._scoreAnchored(query, text, idx);
+            if (s > best) {
+                best = s;
+            }
+            idx = text.indexOf(query[0], idx + 1);
+            anchors++;
+        }
+        if (best < 0) {
+            return -1;
+        }
+        // Any non-negative value is a match; only the -1 sentinel means
+        // no match. Sparse matches can legitimately score negative, so
+        // clamp — ranking among true matches still holds.
+        return Math.max(best, 0);
+    }
+
+    _scoreAnchored(query, text, start) {
+        let score = 0;
+        let ti = start;
+        let prev = start - 1;
+        for (const qc of query) {
+            const idx = text.indexOf(qc, ti);
+            if (idx < 0) {
+                return -1;
+            }
+            if (prev === idx - 1) {
+                score += 8;
+            } else if (
+                idx === 0 || /[^a-z0-9]/.test(text.charAt(idx - 1))
+            ) {
+                score += 6;
+            } else {
+                score += 1;
+            }
+            score -= Math.min(idx - ti, 6);
+            prev = idx;
+            ti = idx + 1;
+        }
+        score -= Math.floor((text.length - query.length) / 8);
+        return score;
+    }
+
+    selectFileBrowserRow(idx) {
+        if (this._fbSelected >= 0 && this._fbRows[this._fbSelected]) {
+            this._fbRows[this._fbSelected].row.classList.remove(
+                'filebrowser-selected'
+            );
+        }
+        this._fbSelected = idx;
+        if (idx >= 0 && this._fbRows[idx]) {
+            const row = this._fbRows[idx].row;
+            row.classList.add('filebrowser-selected');
+            row.scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    moveFileBrowserSelection(delta) {
+        const visible = this._fbRows
+            .map((r, i) => (r.row.style.display !== 'none' ? i : -1))
+            .filter((i) => i >= 0);
+        if (!visible.length) {
+            return;
+        }
+        // Follow DISPLAY order: deep rows are shown ranked, not in
+        // registration (walk) order.
+        visible.sort((a, b) => {
+            const pos = this._fbRows[a].row.compareDocumentPosition(
+                this._fbRows[b].row
+            );
+            return pos & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+        });
+        const pos = visible.indexOf(this._fbSelected);
+        const next = pos < 0
+            ? 0
+            : Math.min(Math.max(pos + delta, 0), visible.length - 1);
+        this.selectFileBrowserRow(visible[next]);
+    }
+
+    activateFileBrowserRow() {
+        let idx = this._fbSelected;
+        if (idx < 0 || !this._fbRows[idx]
+            || this._fbRows[idx].row.style.display === 'none') {
+            // Fall back to the first visible row.
+            idx = this._fbRows.findIndex(
+                (r) => r.row.style.display !== 'none'
+            );
+        }
+        const r = this._fbRows[idx];
+        if (r) {
+            this.emitEvent('file-pick', r.detail);
+        }
+    }
+
+    formatFileBrowserMeta(entry) {
+        const parts = [];
+        if (entry.is_dir) {
+            if (typeof entry.n_children === 'number') {
+                parts.push(entry.n_children
+                    + (entry.n_children === 1 ? ' item' : ' items'));
+            }
+        } else if (typeof entry.size === 'number') {
+            parts.push(this.formatBytes(entry.size));
+        }
+        if (entry.mtime) {
+            const d = new Date(entry.mtime);
+            if (!isNaN(d.getTime())) {
+                parts.push(d.toLocaleDateString(undefined, {
+                    year: 'numeric', month: 'short', day: 'numeric',
+                }));
+            }
+        }
+        return parts.join(' · ');
+    }
+
+    formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) {
+            return '';
+        }
+        if (bytes < 1024) {
+            return `${bytes} B`;
+        }
+        const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
+        let value = bytes / 1024;
+        let i = 0;
+        while (value >= 1024 && i < units.length - 1) {
+            value /= 1024;
+            i++;
+        }
+        return `${value.toFixed(value >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
+    }
+
     addDocument(content, format = 'text', title, scrollBottom = true) {
-        const documentElement = document.createElement('div');
+        // File browser re-invocations (instance_key 'filebrowser')
+        // update the single live listing in place instead of stacking a
+        // new item — the surface is a view of one location, not a log.
+        let reuseElement = null;
+        if (format === 'filebrowser') {
+            reuseElement = this.container.querySelector(
+                '.document-item[data-format="filebrowser"]'
+            );
+            if (reuseElement) {
+                reuseElement.querySelectorAll(
+                    '.document-header, .document-content'
+                ).forEach((el) => el.remove());
+            }
+        }
+        const documentElement = reuseElement || document.createElement('div');
         documentElement.className = 'document-item';
         documentElement.dataset.format = format;
         if (format === 'nexus' && content.panelId) {
@@ -790,6 +1235,12 @@ class DocumentView extends BaseComponent {
         header.appendChild(docInfo);
         header.appendChild(controls);
         documentElement.appendChild(header);
+
+        if (format === 'filebrowser') {
+            this.renderFileBrowser(documentElement, content);
+            this.container.appendChild(documentElement);
+            return;
+        }
 
         if (format === 'consent') {
             // Consent card (#26 P2): the framework-rendered decision

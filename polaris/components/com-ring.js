@@ -627,6 +627,53 @@ class ComRing extends BaseComponent {
             this.handleConsentDecision(e.detail);
         });
 
+        // File browser picks (docs/proposals/file-browser-surface.md,
+        // slice 3 interaction model): browsing is a UI activity, not a
+        // conversation activity — clicks NEVER send messages, and the
+        // composer is never touched while browsing (no focus fight, no
+        // overlap: the ChatDisplay input stays hidden until a terminal
+        // action). Directory navigation runs out-of-band through the
+        // pybridge mechanical browse endpoint; the current-directory
+        // chip inside the surface and file rows are the terminal
+        // actions that stage a reference and summon typing mode.
+        // Escape cancels: nothing was ever staged, so there is nothing
+        // to undo.
+        this.documentView.addEventListener('documentview-file-pick', (e) => {
+            const { path, is_dir } = e.detail || {};
+            if (!path) {
+                return;
+            }
+            if (is_dir) {
+                // Pure navigation: the pick chip inside the surface
+                // always mirrors where the user is.
+                this.navigateFileBrowser(path);
+                return;
+            }
+            // Terminal pick: stage, dissolve the view, and summon
+            // typing mode with focus — the user is done picking and
+            // will want to type around the reference.
+            ipcRenderer.send('composer-stage', {
+                text: `@${path} `,
+                terminal: true,
+            });
+            this.switchToRingView();
+        });
+
+        // Current-directory chip ('pick where I am'): the terminal
+        // action for directories — same staging and dissolution as a
+        // file pick.
+        this.documentView.addEventListener('documentview-cwd-pick', (e) => {
+            const { path } = e.detail || {};
+            if (!path) {
+                return;
+            }
+            ipcRenderer.send('composer-stage', {
+                text: `@${path} `,
+                terminal: true,
+            });
+            this.switchToRingView();
+        });
+
         // Escape-dismissal (#26): the offer is already dissolved client-
         // side; com-ring only consumes it server-side. Recorded as
         // 'dismiss' — distinct from the No button's 'deny' so the
@@ -835,6 +882,23 @@ class ComRing extends BaseComponent {
                     !event.altKey &&
                     // don't process control+v
                     ( !(event.key.toLowerCase() === 'v' && event.ctrlKey) ) &&
+                    // In-surface editables (the file browser's filter) are
+                    // the keyboard anchor: keys typed into them are surface
+                    // input, not the any-letter summons — otherwise the
+                    // composer hijacks every character. Scan the whole
+                    // composed path: key events retarget across the
+                    // nested shadow roots (com-ring → document-view),
+                    // and any editable anywhere in the path claims the
+                    // keystroke.
+                    !(event.composedPath
+                        ? event.composedPath()
+                        : [event.target]
+                    ).some((el) =>
+                        el && (
+                            (el.tagName && /^(INPUT|TEXTAREA)$/i.test(el.tagName))
+                            || el.isContentEditable
+                        )
+                    ) &&
                     (
                         // process arrows
                         event.key == "ArrowUp" ||
@@ -845,6 +909,12 @@ class ComRing extends BaseComponent {
                 ) {
                     // console.log("EVENT KEYDOWN");
                     // Only handle the first keystroke to enter typing mode
+                    console.log('[SummonsTrace] any-letter summons fired:',
+                        event.key,
+                        'target=', (event.composedPath
+                            ? event.composedPath()[0]
+                            : event.target
+                        )?.tagName);
                     console.log('ComRing: Entering typing mode');
                     await this.enterTypingMode();
                     // Send first key and trigger focus change
@@ -881,6 +951,15 @@ class ComRing extends BaseComponent {
         });
 
         document.addEventListener('paste', async (event) => {
+            // Pasting into an in-surface editable (the file browser's
+            // filter) belongs to the surface, not the any-letter summons.
+            const inner = event.composedPath
+                ? event.composedPath()[0]
+                : event.target;
+            if (inner && inner.tagName &&
+                /^(INPUT|TEXTAREA)$/i.test(inner.tagName)) {
+                return;
+            }
             const isTypingMode = await ipcRenderer.invoke('get-typing-mode-state');
             if (!isTypingMode) {
                 await this.enterTypingMode();
@@ -2250,6 +2329,49 @@ Visit our project site at: https://ainara.app
         }
     }
 
+    /**
+     * Mechanical navigation for the file browser (slice 3): out-of-band
+     * fetch through the pybridge passthrough — no turn, no synthesis,
+     * no history write. The listing updates the single live surface in
+     * place; failures surface as the mechanical error line (the staged
+     * reference stays truthful — the click did happen).
+     */
+    async navigateFileBrowser(path) {
+        try {
+            const response = await fetch(
+                `${this.pybridgeEndpoint}/framework/browse`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path }),
+                }
+            );
+            const listing = await response.json();
+            if (!listing || listing.success !== true) {
+                this.showInfo(
+                    (listing && listing.error) || 'Could not browse that'
+                        + ' directory.',
+                    true
+                );
+                return;
+            }
+            if (
+                this.currentView !== 'document'
+                || this.docFormat !== 'filebrowser'
+            ) {
+                this.switchToDocumentView('filebrowser');
+            }
+            this.documentView.addDocument(
+                listing,
+                'filebrowser',
+                listing.cwd
+            );
+        } catch (err) {
+            console.error('File browser navigation failed:', err);
+            this.showInfo('Could not browse that directory.', true);
+        }
+    }
+
     switchToDocumentView(format) {
         console.log(`[ViewTrace] switchToDocumentView: ${this.currentView} -> document/${format}, streaming=${this.isLLMStreaming}, muted=${this.playbackMuted}`);
         this.currentView = 'document';
@@ -3085,6 +3207,24 @@ Visit our project site at: https://ainara.app
                         event.content,
                         'consent',
                         'Approval needed'
+                    );
+                }
+                break;
+
+            case 'file_listing':
+                // File browser surface (docs/proposals/
+                // file-browser-surface.md): framework-rendered listing in
+                // the document view, the consent-card pattern applied to
+                // browsing. The skill's synthesis explains it
+                // conversationally; the listing is the mechanical visual
+                // aid. Re-invocations update the single live surface.
+                if (event.type === 'signal') {
+                    const listing = event.content?.data || event.content;
+                    this.switchToDocumentView('filebrowser');
+                    this.documentView.addDocument(
+                        listing,
+                        'filebrowser',
+                        listing?.cwd || 'Files'
                     );
                 }
                 break;

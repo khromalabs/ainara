@@ -16,9 +16,11 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 # Lesser General Public License for more details.
 
+import datetime
 import fnmatch
 import os
 import re
+from collections import deque
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -66,6 +68,20 @@ MAX_SEARCH_RESULTS = 200
 MAX_OVERVIEW_DIRS = 80
 # Entries shown in a one-level directory listing.
 MAX_LIST_ENTRIES = 200
+# Entries shown in one browse surface (file browser); the full count is
+# always reported so narrowing is a mechanical fact, not a guess.
+MAX_BROWSE_ENTRIES = 200
+# Deep-match directory index shipped with the browse payload: capped
+# recursive walk of SUBDIRECTORIES ONLY (files make it slow and noisy —
+# the user picks a directory and the listing shows its files).
+# Breadth-first, so directories reachable in a few clicks are collected
+# before deep alphabetical subtrees can exhaust the budget.
+MAX_BROWSE_SUBDIRS = 2000
+# Node budget for the subdirectory walk (dirs visited, pruned tree), so
+# even a huge home tree cannot stall a click.
+MAX_BROWSE_WALK_NODES = 12000
+# Depth cap for the subdirectory walk.
+MAX_BROWSE_WALK_DEPTH = 5
 # Byte sniff window for binary detection.
 SNIFF_BYTES = 8192
 
@@ -92,12 +108,19 @@ class SystemFilescanner(Skill):
     Maps the shape of a folder or project (file-type breakdown, directory
     structure), searches file CONTENTS across the whole tree (literal
     text or regular expression), lists the immediate contents of one
-    directory, and checks whether a specific path exists.
+    directory, checks whether a specific path exists, and opens the
+    visual file browser surface for one directory.
 
     Behavioral rules:
       - Use 'overview' first when the tree is unknown: it shows the shape
         of the collection and which file types dominate, so later reads
         can be targeted instead of blind.
+      - Use 'browse' when the user wants to open, explore or pick from a
+        folder interactively ("open my Documents", "browse Downloads",
+        "let me pick a file"): it opens the visual file browser surface.
+        Use 'list' instead for a quick textual answer about what a
+        directory contains; use 'search' to locate content across many
+        files.
       - Use 'search' to locate where something appears across many files;
         results are capped: if 'truncated' is true, narrow the query
         (add a glob filter or a more specific pattern) instead of paging
@@ -124,11 +147,13 @@ class SystemFilescanner(Skill):
 
     matcher_info = (
         "Explore and analyze a folder or project that contains many files:"
-        " show its structure and file-type breakdown, search the CONTENTS"
-        " of all files in the tree for a text or pattern reporting file"
-        " and line number, list the immediate contents of one directory,"
-        " or check whether a specific path exists. Built for whole"
-        " collections of files, not single known files. Examples include:"
+        " open the visual file browser for one directory, show its"
+        " structure and file-type breakdown, search the CONTENTS of all"
+        " files in the tree for a text or pattern reporting file and line"
+        " number, list the immediate contents of one directory, or check"
+        " whether a specific path exists. Built for whole collections of"
+        " files, not single known files. Examples include: 'open my"
+        " Documents folder', 'browse Downloads', 'let me pick a file',"
         " 'explain how this project is organized', 'where is the routing"
         " implemented in this codebase?', 'find every mention of invoices"
         " across my notes folder', 'what kinds of files are in this"
@@ -136,10 +161,10 @@ class SystemFilescanner(Skill):
         " in this folder?', 'does notes/2024 exist?'. Use the file read"
         " skill instead to read one specific file by exact path, and the"
         " file finder skill to locate a single file by name. Keywords:"
-        " analyze, scan, overview, structure, codebase, project,"
-        " repository, folder, directory, tree, list, contents, exists,"
-        " across files, contents search, grep, contains, implemented,"
-        " organized."
+        " browse, open folder, file browser, explore, pick, analyze,"
+        " scan, overview, structure, codebase, project, repository,"
+        " folder, directory, tree, list, contents, exists, across files,"
+        " contents search, grep, contains, implemented, organized."
     )
 
     def __init__(self):
@@ -149,9 +174,11 @@ class SystemFilescanner(Skill):
     async def run(
         self,
         action: Annotated[
-            Literal["overview", "search", "list", "exists"],
+            Literal["overview", "browse", "search", "list", "exists"],
             "'overview' maps the whole tree: file counts, total size,"
-            " file-type breakdown and directory structure. 'search' looks"
+            " file-type breakdown and directory structure. 'browse' opens"
+            " the visual file browser surface for one directory (the"
+            " interactive listing the user can pick from). 'search' looks"
             " inside the files and returns every match with file, line"
             " number and text. 'list' shows the immediate contents of one"
             " directory. 'exists' checks whether the path exists and"
@@ -200,6 +227,8 @@ class SystemFilescanner(Skill):
 
         if action == "overview":
             return await self._overview(path_)
+        if action == "browse":
+            return await self._browse(path_)
         if action == "search":
             if not query:
                 return {
@@ -454,6 +483,138 @@ class SystemFilescanner(Skill):
                 " the empty result reflects the filter, not the content."
                 " Simplify or drop the glob and search again."
             ]
+        return result
+
+    # ------------------------------------------------------------------
+    # browse action (visual file browser surface)
+    # ------------------------------------------------------------------
+
+    async def _browse(self, root: Path) -> Dict[str, Any]:
+        """UI-ready listing of one directory for the file browser surface.
+
+        The result carries the reserved '_surface' field so the middleware
+        routes it to Polaris as a file_listing signal; the entry facts
+        (names, sizes, dates, counts) are framework-computed so the model
+        never states them itself.
+        """
+        try:
+            children = sorted(
+                root.iterdir(),
+                key=lambda p: (p.is_file(), p.name.lower()),
+            )
+        except OSError as e:
+            return {"success": False, "error": str(e)}
+
+        entries: List[Dict[str, Any]] = []
+        total = 0
+        truncated = False
+        for child in children:
+            name = child.name
+            if name.startswith(".") or (
+                child.is_dir() and name in DEFAULT_EXCLUDED_DIRS
+            ):
+                continue
+            total += 1
+            if len(entries) >= MAX_BROWSE_ENTRIES:
+                truncated = True
+                continue
+            is_dir = child.is_dir()
+            entry: Dict[str, Any] = {
+                "name": name,
+                "path": str(child),
+                "is_dir": is_dir,
+            }
+            try:
+                st = child.stat()
+                if not is_dir:
+                    entry["size"] = st.st_size
+                entry["mtime"] = datetime.datetime.fromtimestamp(
+                    st.st_mtime, tz=datetime.timezone.utc
+                ).isoformat(timespec="seconds")
+            except OSError:
+                if not is_dir:
+                    entry["size"] = 0
+            if is_dir:
+                try:
+                    entry["n_children"] = sum(
+                        1 for c in child.iterdir()
+                        if not c.name.startswith(".")
+                    )
+                except OSError:
+                    entry["n_children"] = 0
+            entries.append(entry)
+
+        parent = root.parent
+
+        # Deep-match index (relative POSIX dir paths, at least one level
+        # below the listing: immediate children are already entries).
+        # Same pruning conventions as the scan actions; BOUNDED BFS so
+        # shallow directories — the ones reachable in few clicks — are
+        # indexed before deep subtrees can exhaust the budget.
+        subdirs: List[str] = []
+        subdirs_truncated = False
+        visited = 0
+        queue: deque = deque([(root, "")])
+        while queue:
+            current, rel = queue.popleft()
+            visited += 1
+            if visited > MAX_BROWSE_WALK_NODES:
+                subdirs_truncated = True
+                break
+            try:
+                children = sorted(current.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                name = child.name
+                if name.startswith(".") or name in DEFAULT_EXCLUDED_DIRS:
+                    continue
+                try:
+                    if not child.is_dir():
+                        continue
+                except OSError:
+                    continue
+                child_rel = f"{rel}/{name}" if rel else name
+                if "/" in child_rel:
+                    subdirs.append(child_rel)
+                    if len(subdirs) >= MAX_BROWSE_SUBDIRS:
+                        subdirs_truncated = True
+                        queue.clear()
+                        break
+                if child_rel.count("/") + 1 < MAX_BROWSE_WALK_DEPTH:
+                    queue.append((child, child_rel))
+
+        result = {
+            "success": True,
+            "cwd": str(root),
+            "parent": str(parent) if parent != root else None,
+            "entries": entries,
+            "count": len(entries),
+            "total_entries": total,
+            "truncated": truncated,
+            "subdirs": subdirs,
+            "subdirs_truncated": subdirs_truncated,
+            # Reserved fields: '_surface' tells the middleware to emit the
+            # file_listing signal; 'instance_key' makes re-invocations
+            # update the same surface instead of stacking a new one.
+            "_surface": "file_listing",
+            "instance_key": "filebrowser",
+        }
+        notes = []
+        if truncated:
+            notes.append(
+                "Listing capped at" f" {MAX_BROWSE_ENTRIES} entries"
+                " (directories first, then by name); the full directory"
+                " holds more items."
+            )
+        if subdirs_truncated:
+            notes.append(
+                "The subdirectory index is capped; very deep or very wide"
+                " trees may not all be reachable by fuzzy filter — descend"
+                " level by level instead."
+            )
+        if notes:
+            result["notes"] = notes
         return result
 
     # ------------------------------------------------------------------

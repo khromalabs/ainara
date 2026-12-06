@@ -251,6 +251,25 @@ class ChatDisplayWindow extends BaseWindow {
             this.window.webContents.send('typing-key-pressed', key);
         });
 
+        // File browser staging (docs/proposals/file-browser-surface.md,
+        // slice 3): com-ring stages the picked reference into the
+        // composer draft — terminal only (chip or file pick), so the
+        // input surface never appears during browsing. Terminal
+        // staging also summons typing mode with focus: the user is
+        // done picking and will want to type around the reference.
+        ipcMain.on('composer-stage', (event, payload) => {
+            const { text, terminal } = payload || {};
+            if (!text) {
+                return;
+            }
+            Logger.log('ChatDisplayWindow: staging reference:', text);
+            this.showOrDefer();
+            this.window.webContents.send('composer-stage', text);
+            if (terminal) {
+                this.window.webContents.send('enter-typing-mode');
+            }
+        });
+
         // #19 item 7: the ChatDisplay renderer stashed a draft into its
         // input history on hide. Relay to the ring, which owns the
         // transient hint UI. ui.educationalHints is the single switch for

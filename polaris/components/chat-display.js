@@ -44,6 +44,14 @@ class ChatDisplay extends BaseComponent {
         // history, restored when ArrowDown returns there (#19): an accidental
         // ArrowUp while editing a long message must never destroy it.
         this.stashedDraft = null;
+        // File browser reference (docs/proposals/file-browser-surface.md):
+        // the composer only ever receives a reference at a TERMINAL pick
+        // (current-directory chip or file row) — browsing itself never
+        // touches it, so Escape during browsing is a pure cancel. ONE
+        // span holds the staged reference: re-picking replaces it if the
+        // user left it intact; user-edited text is never touched.
+        this.stagedSpan = null;
+        this.stagedRef = null;
     }
 
     autoResizeTextArea() {
@@ -89,6 +97,63 @@ class ChatDisplay extends BaseComponent {
         setTimeout(() => this.autoResizeTextArea(), 1);
     };
 
+    /**
+     * Stage a file browser reference into the draft (terminal pick
+     * only — browsing never reaches the composer). ONE span holds the
+     * reference: re-picking replaces it if the user left it intact,
+     * otherwise it appends. enterTypingMode (sent right after by the
+     * main process) shows the surface and takes focus.
+     */
+    stageReference(text) {
+        if (!text) {
+            return;
+        }
+        this.validateStagedSpan();
+        const value = this.textInput.value;
+        let start;
+        let end;
+        if (this.stagedSpan) {
+            start = this.stagedSpan.start;
+            end = this.stagedSpan.end;
+        } else {
+            start = value.length;
+            end = value.length;
+        }
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        this.textInput.value = before + lead + text + after;
+        this.stagedSpan = {
+            start: before.length + lead.length,
+            end: before.length + lead.length + text.length,
+        };
+        this.stagedRef = text;
+    }
+
+    /**
+     * The staged span is the framework's, but the draft is the user's:
+     * the moment the span no longer holds the staged reference (hand-
+     * edited around or over it, history recall), staging yields and a
+     * future pick appends fresh.
+     */
+    validateStagedSpan() {
+        if (!this.stagedSpan || this.stagedRef === null) {
+            return;
+        }
+        const current = this.textInput.value.slice(
+            this.stagedSpan.start,
+            this.stagedSpan.end
+        );
+        if (current !== this.stagedRef) {
+            this.invalidateStagedReference();
+        }
+    }
+
+    invalidateStagedReference() {
+        this.stagedSpan = null;
+        this.stagedRef = null;
+    }
+
     async enterTypingMode() {
         // Set state in window first
         await this.ipcRenderer.invoke('set-typing-mode-state', true);
@@ -112,6 +177,9 @@ class ChatDisplay extends BaseComponent {
                     this.messageHistory.push(text);
                     this.historyIndex = this.messageHistory.length;
                     this.stashedDraft = null; // draft became a history entry
+                    // The staged reference is now part of the message —
+                    // the framework's span ends with the send.
+                    this.invalidateStagedReference();
                     this.addMessage(text, 1, false);
                     console.log("SENDING process-typed-message");
                     ipcRenderer.send('process-typed-message', text);
@@ -136,6 +204,9 @@ class ChatDisplay extends BaseComponent {
                     }
                     this.historyIndex--;
                     this.textInput.value = this.messageHistory[this.historyIndex];
+                    // History recall replaces the draft wholesale: the
+                    // staged span (if any) no longer exists.
+                    this.invalidateStagedReference();
                     this.textInput.selectionStart = this.textInput.selectionEnd = this.textInput.value.length;
                     this.autoResizeTextArea();
                 }
@@ -150,12 +221,16 @@ class ChatDisplay extends BaseComponent {
                         // that was being edited when ArrowUp was pressed.
                         this.textInput.value = this.stashedDraft !== null ? this.stashedDraft : '';
                     }
+                    // History/draft recall replaces the draft wholesale:
+                    // the staged span (if any) no longer exists.
+                    this.invalidateStagedReference();
                     this.textInput.selectionStart = this.textInput.selectionEnd = this.textInput.value.length;
                     this.autoResizeTextArea();
                 } else if (this.stashedDraft !== null && !this.textInput.value) {
                     // Already at the draft position with an emptied box:
                     // ArrowDown brings the draft back.
                     this.textInput.value = this.stashedDraft;
+                    this.invalidateStagedReference();
                     this.textInput.selectionStart = this.textInput.selectionEnd = this.textInput.value.length;
                     this.autoResizeTextArea();
                 }
@@ -327,6 +402,10 @@ class ChatDisplay extends BaseComponent {
                     this.enterTypingMode();
                 });
 
+                ipcRenderer.on('composer-stage', (e, text) => {
+                    this.stageReference(text);
+                });
+
                 ipcRenderer.on('exit-typing-mode', () => {
                     console.log('ChatDisplay: Exiting typing mode');
                     this.exitTypingMode();
@@ -427,6 +506,14 @@ class ChatDisplay extends BaseComponent {
                         this.exitTypingMode();
                     }
                 });
+                // Always-on staged-span validation: the moment the user
+                // edits over the framework's staged reference, staging
+                // yields (the span no longer holds the staged value).
+                // Programmatic rewrites (staging itself) don't fire
+                // 'input', so this only reacts to the user's hand.
+                this.textInput.addEventListener('input', () =>
+                    this.validateStagedSpan()
+                );
 
                 console.log('ChatDisplay: IPC listeners setup complete');
                 ipcRenderer.send('chatDisplay-ready');
