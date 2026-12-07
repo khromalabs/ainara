@@ -2158,14 +2158,15 @@ class ComRing extends BaseComponent {
 - **Control+v**: Paste clipboard content on input control.
 - **Typing mode**: Type any letter/number key to bring up the text input control, press **Escape** to close it.
 ### Commands
+- **/browser**: Show file browser UI.
+- **/compact**: Condense the current session into a summary, keeping the last two exchanges.
+- **/context**: Show current context window usage.
+- **/documents**: Switch to the document view.
 - **/help**: Shows this help message.
 - **/history**: View your chat history.
-- **/documents**: Switch to the document view.
-- **/provider**: Show the current LLM provider.
-- **/context**: Show current context window usage.
 - **/memory**: Toggle conversation memory on.
 - **/nomemory**: Toggle conversation memory off.
-- **/compact**: Condense the current session into a summary, keeping the last two exchanges.
+- **/provider**: Show the current LLM provider.
 ### Tips
 - Click the tray icon (left button) to toggle visibility.
 - You can switch to another application while typing in the input control and recover your edited text later with the arrow up key.
