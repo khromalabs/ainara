@@ -357,10 +357,10 @@ async function appFirstInitializationTasks() {
         }
 
         if (state === 'active') {
-            // Unregister shortcut and focus comRing (original showWindowsBackend logic)
-            globalShortcut.unregister(shortcutKey);
-            shortcutRegistered = false;
-            Logger.log('visibility-changed (active): unregistered globalShortcut');
+            // Focus comRing (original showWindowsBackend logic). Shortcut
+            // registration is NOT managed here anymore: it is persistent
+            // (see appSetupShortcuts), so the key also works while a
+            // document view sits unfocused behind other apps.
             const comRing = windowManager.getWindow('comRing');
             setTimeout(() => {
                 if (comRing) {
@@ -392,19 +392,6 @@ async function appFirstInitializationTasks() {
                     Logger.log('visibility-changed (active): focused comRing');
                 }
             }, 300);
-        } else if (state === 'inactive' && !wizardActive) {
-            // Register shortcut (original hideWindowsBackend logic)
-            if (!shortcutRegistered) {
-                shortcutRegistered = globalShortcut.register(
-                    shortcutKey,
-                    () => windowManager.showAll(true)
-                );
-                if (shortcutRegistered) {
-                    Logger.info('visibility-changed (inactive): Successfully registered shortcut:', shortcutKey);
-                } else {
-                    Logger.error('visibility-changed (inactive): Failed to register shortcut:', shortcutKey);
-                }
-            }
         }
     });
     appSetupEventHandlers();
@@ -675,10 +662,34 @@ function handlePortConflictError(port, serviceName) {
 
 
 function appSetupShortcuts() {
-    if (!wizardActive && !shortcutRegistered) {
+    if (!wizardActive && !globalShortcut.isRegistered(shortcutKey)) {
+        // The show shortcut is registered once and stays registered for the
+        // whole session: registration no longer tracks visibility changes.
+        // Document view never reaches the 'inactive' state (yield-on-blur
+        // keeps the surfaces up), so a visibility-driven registration left
+        // the key dead there (#19 follow-up). Pressing the key while
+        // Polaris itself has the focus is a deliberate no-op, matching the
+        // old unregister-on-show behavior.
         shortcutRegistered = globalShortcut.register(
             shortcutKey,
-            () => windowManager.showAll(true));
+            () => {
+                if (windowManager.isAnyApplicationWindowFocused()) {
+                    Logger.log('Show shortcut ignored: Polaris already has focus');
+                    return;
+                }
+                const comRing = windowManager.getWindow('comRing');
+                if (comRing && comRing.isVisible()) {
+                    // Visible but unfocused (document view sitting behind
+                    // other apps): raise the surface, then run the regular
+                    // 'active' pass so focus lands following the usual
+                    // policy (typing mode → chat input) and a document
+                    // view never regains always-on-top.
+                    comRing.window.show();
+                    windowManager.emit('visibility-changed', 'active');
+                } else {
+                    windowManager.showAll(true);
+                }
+            });
 
         if (shortcutRegistered) {
            Logger.info('Successfully registered shortcut:', shortcutKey);
@@ -1381,8 +1392,11 @@ function appSetupEventHandlers() {
     app.removeAllListeners('browser-window-focus');
 
     // Correction: Removed redundant 'hide' event handler.
-    // Improvement: Shortcut registration is now solely managed by the 'visibility-changed'
-    // event on the WindowManager, simplifying logic and preventing potential race conditions.
+    // Improvement: The show shortcut is registered once (appSetupShortcuts)
+    // and kept for the whole session instead of being registered/unregistered
+    // on visibility changes: document view surfaces stay up on blur (they
+    // never reach the 'inactive' state) and the key must keep working there.
+    // Its handler no-ops while Polaris has the focus.
     windowManager.windows.forEach(window => {
         // Handle Alt+F4 and other OS window close events
         window.window.on('close', (event) => {
