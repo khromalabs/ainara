@@ -186,10 +186,25 @@ class ComRingWindow extends BaseWindow {
         // });
 
         this.window.webContents.on('did-finish-load', async () => {
-            this.backendConfig = await ConfigHelper.fetchBackendConfig();
-            const memoryEnabled = this.backendConfig?.memory?.enabled || false;
-            this.window.webContents.send('set-memory-state', memoryEnabled);
-            // this.window.webContents.openDevTools();
+            // DevTools behind AINARA_DEVTOOLS=1 (same convention as
+            // AINARA_LOG_ELECTRON): a debug aid that must never depend
+            // on the backend config fetch succeeding — pybridge may
+            // still be booting when this fires, and fetchBackendConfig
+            // rethrows, which would kill this async handler before the
+            // call. Detached, so the always-on-top transparent overlay
+            // never swallows it.
+            if (process.env.AINARA_DEVTOOLS === '1') {
+                this.window.webContents.openDevTools({ mode: 'detach' });
+            }
+            try {
+                this.backendConfig = await ConfigHelper.fetchBackendConfig();
+                const memoryEnabled = this.backendConfig?.memory?.enabled || false;
+                this.window.webContents.send('set-memory-state', memoryEnabled);
+            } catch (err) {
+                Logger.error(
+                    'ComRingWindow: backend config fetch failed:', err
+                );
+            }
         });
 
         // Add ComRing specific IPC handlers
@@ -307,12 +322,18 @@ class ComRingWindow extends BaseWindow {
 
             this.window.setResizable(true);
             this.window.setMinimumSize(400, 300);
+            // Document view is a peer window, not an overlay: drop
+            // always-on-top so the expanded surface can go behind other
+            // apps (yield-on-blur already lets it stay up on focus loss).
+            // Ring mode restores the overlay behavior.
+            this.window.setAlwaysOnTop(false);
             this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400);
             this.isDocumentView = true;
 
-            // Explicit z-order (#19 item 8): both windows are alwaysOnTop,
-            // so their relative stacking is OS-dependent. Keep the input
-            // bar deterministically above the document surface.
+            // Explicit z-order (#19 item 8): with the ring surface no
+            // longer always-on-top, the (still always-on-top) input bar
+            // stays above the document surface by default; the moveTop
+            // keeps it deterministic.
             const chatDisplay = this.manager.getWindow('chatDisplay');
             if (chatDisplay) {
                 chatDisplay.window.moveTop();
@@ -325,6 +346,9 @@ class ComRingWindow extends BaseWindow {
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
             this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
             this.window.setResizable(false);
+            // Ring mode is the ambient overlay again: restore
+            // always-on-top.
+            this.window.setAlwaysOnTop(true);
             this.isDocumentView = false;
         }
     }

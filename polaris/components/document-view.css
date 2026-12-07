@@ -724,7 +724,7 @@ th[data-sort]:hover .tablesort__icon {
     display: flex;
     flex-direction: column;
     margin: 0;
-    padding: 0 40px;
+    padding: 0;
     /* The card owns scrolling (static header + scrollable body):
        the content area must not scroll under it. */
     overflow: hidden;
@@ -739,16 +739,23 @@ th[data-sort]:hover .tablesort__icon {
 }
 
 /* Static header (website sticky-menu approach): filter, pick chip and
-   facts line never scroll — only the listing body does. */
+   facts line never scroll — only the listing body does. The slightly
+   lighter tone matches the document header bar, separating the
+   controls from the paper without chrome. */
 .filebrowser-header {
     flex-shrink: 0;
+    padding: 14px 18px 12px;
+    background: #242424;
+    background: linear-gradient(180deg, rgb(42 42 42) 0%, rgba(58 58 58) 49%, rgb(62 62 62) 100%);
 }
 
+/* The listing body spans the full width — edge to edge, like page
+   content under a site menu. */
 .filebrowser-body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-bottom: 20px;
+    padding: 6px 0 20px;
 }
 
 /* Mechanical facts line (framework-computed in the payload):
@@ -763,8 +770,8 @@ th[data-sort]:hover .tablesort__icon {
    .search-input popup — an in-surface aid, not chrome. It appears
    with the listing and dissolves with it. */
 .filebrowser-filter {
-    background: rgba(0, 0, 0, 0.3);
-    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgb(31 31 31);
+    border: 0px;
     color: white;
     padding: 10px 16px;
     border-radius: 10px;
@@ -774,7 +781,7 @@ th[data-sort]:hover .tablesort__icon {
     width: 100%;
     box-sizing: border-box;
     margin-bottom: 18px;
-    transition: background 0.2s ease, border-color 0.2s ease;
+    transition: background 0.2s, border-color 0.2s;
 }
 
 .filebrowser-filter:focus {
@@ -787,7 +794,7 @@ th[data-sort]:hover .tablesort__icon {
    as the only yellow on screen (consent grammar). */
 .filebrowser-row.filebrowser-selected {
     background: #333;
-    box-shadow: 0 0 0 2px #f0f000;
+    box-shadow: 0 0 0 3px #f0f000;
 }
 
 .filebrowser-empty {
@@ -800,6 +807,7 @@ th[data-sort]:hover .tablesort__icon {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    margin: 0 5px;
 }
 
 .filebrowser-row {
@@ -808,14 +816,14 @@ th[data-sort]:hover .tablesort__icon {
     align-items: baseline;
     gap: 18px;
     width: 100%;
-    min-height: 52px; /* touch-friendly target */
+    min-height: 40px; /* touch-friendly target */
     padding: 10px 18px;
     border: none;
     border-radius: 10px;
     background: transparent;
     color: #e8e8e8;
     font-family: inherit;
-    font-size: 21px;
+    font-size: 18px;
     text-align: left;
     cursor: pointer;
     transition: background 0.2s ease;
@@ -909,4 +917,59 @@ th[data-sort]:hover .tablesort__icon {
     font-size: 15px;
     opacity: 0.55;
     margin-top: 18px;
+    padding: 0 18px;
+}
+
+/* --- Filter refinements (slice 3 polish) --- */
+
+/* Both filters are type=search: Chromium renders the built-in clear
+   (×) natively. color-scheme makes that native widget render light on
+   the dark input (and enables Esc-to-clear). */
+.filebrowser-filter,
+.filebrowser-file-filter {
+    color-scheme: dark;
+}
+
+.filebrowser-filter:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+/* Bottom-right file filter: collapsed until focused or used — a small
+   utility affordance, not a second header. Owns the FILE tier: when it
+   holds text the listing collapses to the matching files. */
+.filebrowser-card {
+    position: relative;
+}
+
+.filebrowser-file-filter {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    z-index: 5;
+    width: 240px;
+    background: rgb(31 31 31);
+    border: 0;
+    border-radius: 10px;
+    color: white;
+    outline: none;
+    font-family: inherit;
+    font-size: 15px;
+    padding: 7px 12px;
+    box-sizing: border-box;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    transition: width 0.2s ease;
+}
+
+.filebrowser-file-filter.collapsed {
+    width: 140px;
+}
+
+.filebrowser-file-filter::placeholder {
+    opacity: 0.6;
+}
+
+/* Clear the floating file filter's footprint at the body's bottom. */
+.filebrowser-body {
+    padding: 6px 0 56px;
 }

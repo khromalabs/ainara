@@ -251,7 +251,7 @@ class ChatDisplayWindow extends BaseWindow {
             this.window.webContents.send('typing-key-pressed', key);
         });
 
-        // File browser staging (docs/proposals/file-browser-surface.md,
+        // File browser staging (docs/architecture/polaris-windowing-model.md,
         // slice 3): com-ring stages the picked reference into the
         // composer draft — terminal only (chip or file pick), so the
         // input surface never appears during browsing. Terminal

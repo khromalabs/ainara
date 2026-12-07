@@ -627,7 +627,7 @@ class ComRing extends BaseComponent {
             this.handleConsentDecision(e.detail);
         });
 
-        // File browser picks (docs/proposals/file-browser-surface.md,
+        // File browser picks (docs/architecture/polaris-windowing-model.md,
         // slice 3 interaction model): browsing is a UI activity, not a
         // conversation activity — clicks NEVER send messages, and the
         // composer is never touched while browsing (no focus fight, no
@@ -653,7 +653,7 @@ class ComRing extends BaseComponent {
             // typing mode with focus — the user is done picking and
             // will want to type around the reference.
             ipcRenderer.send('composer-stage', {
-                text: `@${path} `,
+                text: `${path} `,
                 terminal: true,
             });
             this.switchToRingView();
@@ -668,7 +668,7 @@ class ComRing extends BaseComponent {
                 return;
             }
             ipcRenderer.send('composer-stage', {
-                text: `@${path} `,
+                text: `${path} `,
                 terminal: true,
             });
             this.switchToRingView();
@@ -775,6 +775,16 @@ class ComRing extends BaseComponent {
             // console.log("EVENT KEYDOWN");
             // console.log(event);
 
+            // Capture the composed path SYNCHRONOUSLY, before any await:
+            // Chromium invalidates an event's composed path once
+            // synchronous dispatch ends, and this handler awaits
+            // get-typing-mode-state before branching — a path read
+            // after that await is emptied (target= undefined), which
+            // silently defeated the in-surface-editable guard.
+            const eventPath = event.composedPath
+                ? event.composedPath()
+                : [event.target];
+
             // Ctrl+C stops a live agent run (#35): the work-stopper,
             // cleanly split from Escape's playback-axis controls (mute
             // / skip karaoke — the stream continues underneath). The
@@ -817,6 +827,15 @@ class ComRing extends BaseComponent {
                     // A pending consent offer (#26) dies first: the
                     // user's hand dismissing it outranks the view switch.
                     if (this.documentView.dismissPendingConsent()) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        return;
+                    }
+                    // File browser two-staged Esc (slice 3): while a
+                    // filter holds text, Esc clears it instead of
+                    // closing the view — the cancel (×) equivalence,
+                    // surface-wide (works whichever element is focused).
+                    if (this.documentView.clearBrowserFilters()) {
                         event.preventDefault();
                         event.stopPropagation();
                         return;
@@ -886,19 +905,21 @@ class ComRing extends BaseComponent {
                     // the keyboard anchor: keys typed into them are surface
                     // input, not the any-letter summons — otherwise the
                     // composer hijacks every character. Scan the whole
-                    // composed path: key events retarget across the
-                    // nested shadow roots (com-ring → document-view),
-                    // and any editable anywhere in the path claims the
-                    // keystroke.
-                    !(event.composedPath
-                        ? event.composedPath()
-                        : [event.target]
-                    ).some((el) =>
+                    // composed path (captured synchronously above): key
+                    // events retarget across the nested shadow roots
+                    // (com-ring → document-view).
+                    !eventPath.some((el) =>
                         el && (
                             (el.tagName && /^(INPUT|TEXTAREA)$/i.test(el.tagName))
                             || el.isContentEditable
                         )
                     ) &&
+                    // Arrow keys never summon from document view: they
+                    // belong to the surface's own navigation (e.g. the
+                    // file browser list) — landing in the composer on
+                    // ArrowDown is a hijack, not a convenience.
+                    !(this.currentView === 'document' &&
+                        (event.key === 'ArrowUp' || event.key === 'ArrowDown')) &&
                     (
                         // process arrows
                         event.key == "ArrowUp" ||
@@ -911,10 +932,7 @@ class ComRing extends BaseComponent {
                     // Only handle the first keystroke to enter typing mode
                     console.log('[SummonsTrace] any-letter summons fired:',
                         event.key,
-                        'target=', (event.composedPath
-                            ? event.composedPath()[0]
-                            : event.target
-                        )?.tagName);
+                        'target=', eventPath[0]?.tagName);
                     console.log('ComRing: Entering typing mode');
                     await this.enterTypingMode();
                     // Send first key and trigger focus change
@@ -3213,7 +3231,7 @@ Visit our project site at: https://ainara.app
 
             case 'file_listing':
                 // File browser surface (docs/proposals/
-                // file-browser-surface.md): framework-rendered listing in
+                // polaris-windowing-model.md §file browser): framework-rendered listing in
                 // the document view, the consent-card pattern applied to
                 // browsing. The skill's synthesis explains it
                 // conversationally; the listing is the mechanical visual

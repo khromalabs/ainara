@@ -28,6 +28,41 @@ class DocumentView extends BaseComponent {
             this.shadowRoot.appendChild(template.content.cloneNode(true));
             this.container = this.shadowRoot.querySelector('.document-container');
 
+            // File browser filter accelerators (bound once): Ctrl+D
+            // focuses the directory filter, Ctrl+F the file filter —
+            // only while a browser surface is open, and only from the
+            // ComRing window (this document), so typing in the composer
+            // is never interrupted. The summons handler already skips
+            // Ctrl-combos, so there is no interference.
+            document.addEventListener('keydown', (e) => {
+                if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
+                    return;
+                }
+                const key = e.key.toLowerCase();
+                if (key !== 'd' && key !== 'f') {
+                    return;
+                }
+                const browserItem = this.container?.querySelector(
+                    '.document-item[data-format="filebrowser"]'
+                );
+                if (!browserItem) {
+                    return;
+                }
+                const target = browserItem.querySelector(
+                    key === 'd'
+                        ? '.filebrowser-filter'
+                        : '.filebrowser-file-filter'
+                );
+                if (!target || target.disabled) {
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                target.focus();
+                console.log('[FBAccel] Ctrl+' + key + ' -> focus',
+                    key === 'd' ? 'directory filter' : 'file filter');
+            });
+
             // Inject styles for search popup
             const style = document.createElement('style');
             style.textContent = `
@@ -513,7 +548,7 @@ class DocumentView extends BaseComponent {
     }
 
     /**
-     * File browser listing (docs/proposals/file-browser-surface.md).
+     * File browser listing (docs/architecture/polaris-windowing-model.md).
      * Framework-rendered mechanical surface — the consent-card pattern
      * applied to browsing: the payload is backend-composed, names,
      * sizes, dates and counts are facts the skill computed and this
@@ -542,13 +577,25 @@ class DocumentView extends BaseComponent {
         this._fbRows = [];
         this._fbSelected = -1;
 
+        // Native search input: Chromium renders a built-in clear (×)
+        // whenever the field holds text — no custom button needed. The
+        // top filter owns the DIRECTORY tier (entry dirs + the deep
+        // index) — without subdirectories it has nothing to narrow
+        // (files belong to the bottom-right file filter), so it
+        // disables itself.
         const filter = document.createElement('input');
-        filter.type = 'text';
+        filter.type = 'search';
         filter.className = 'filebrowser-filter';
-        filter.placeholder = 'Filter';
+        filter.placeholder = 'Directory Filter (fuzzy) · Ctrl+D';
         filter.spellcheck = false;
         filter.autocomplete = 'off';
         header.appendChild(filter);
+        const hasSubdirs = Array.isArray(data.subdirs)
+            && data.subdirs.length > 0;
+        if (!hasSubdirs) {
+            filter.disabled = true;
+            filter.placeholder = 'No subdirectories';
+        }
 
         // Current-directory pick chip, right below the filter: the
         // explicit "select where I am" action (click, or Shift+Enter
@@ -566,7 +613,7 @@ class DocumentView extends BaseComponent {
         cwdChip.appendChild(cwdPath);
         const cwdHint = document.createElement('span');
         cwdHint.className = 'filebrowser-cwd-hint';
-        cwdHint.textContent = 'pick this directory · Shift+Enter';
+        cwdHint.textContent = 'Pick this directory: Click · Shift+Enter';
         cwdChip.appendChild(cwdHint);
         cwdChip.addEventListener('click', () => {
             this.emitEvent('cwd-pick', { path: data.cwd });
@@ -631,11 +678,14 @@ class DocumentView extends BaseComponent {
                 detail,
                 name: (opts && opts.matchText) || (isParent ? '..' : label),
                 deep: !!(opts && opts.deep),
+                kind: (opts && opts.deep)
+                    ? 'deep'
+                    : (isParent ? 'parent' : (isDir ? 'dir' : 'file')),
             });
         };
 
         if (data.parent) {
-            addRow('..', data.parent, true, '', true);
+            addRow('↑ ..', data.parent, true, '', true);
         }
         for (const entry of data.entries || []) {
             addRow(
@@ -674,9 +724,54 @@ class DocumentView extends BaseComponent {
         body.appendChild(list);
         body.appendChild(emptyEl);
 
-        const refilter = () => {
-            this.applyFileBrowserFilter(filter.value, emptyEl);
+        // Bottom-right file filter (collapsed until focused or used): a
+        // small utility affordance that owns the FILE tier — when it
+        // holds text the listing collapses to the matching files.
+        const fileFilter = document.createElement('input');
+        fileFilter.type = 'search';
+        fileFilter.className = 'filebrowser-file-filter collapsed';
+        fileFilter.placeholder = 'Files Filter · Ctrl+F';
+        fileFilter.spellcheck = false;
+        fileFilter.autocomplete = 'off';
+        fileFilter.title = 'Fuzzy-filter Files';
+        const updateFileCollapsed = () => {
+            // Shadow-DOM gotcha (the AGENTS.md renderer rules): document
+            // .activeElement is the HOST, not the focused input — ask
+            // this shadow root for the real one, or expand-on-focus
+            // never fires.
+            const focused = this.shadowRoot.activeElement === fileFilter;
+            fileFilter.classList.toggle(
+                'collapsed',
+                !fileFilter.value && !focused
+            );
         };
+        fileFilter.addEventListener('focus', updateFileCollapsed);
+        fileFilter.addEventListener('blur', updateFileCollapsed);
+        fileFilter.addEventListener('input', () => {
+            updateFileCollapsed();
+            refilter();
+        });
+        fileFilter.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                this.moveFileBrowserSelection(1);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                this.moveFileBrowserSelection(-1);
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                this.activateFileBrowserRow();
+            }
+            // Escape: surface-wide handling (clearBrowserFilters).
+        });
+        card.appendChild(fileFilter);
+
+        const refilter = () => {
+            this.applyFileBrowserFilter(filter.value, fileFilter.value, emptyEl);
+        };
+        // Surface-level Escape (com-ring → clearBrowserFilters) needs to
+        // re-run the two-tier filter after clearing.
+        this._fbRefilter = refilter;
         filter.addEventListener('input', refilter);
         filter.addEventListener('keydown', (e) => {
             if (e.key === 'ArrowDown') {
@@ -693,17 +788,11 @@ class DocumentView extends BaseComponent {
             } else if (e.key === 'Enter') {
                 e.preventDefault();
                 this.activateFileBrowserRow();
-            } else if (e.key === 'Escape' && filter.value) {
-                // Two-staged Escape (docs/proposals/
-                // file-browser-surface.md): with a query typed, the
-                // first Escape clears the filter, in-surface. With the
-                // filter empty, Escape falls through untouched — the
-                // mute/leave gesture must never need two presses.
-                e.preventDefault();
-                e.stopPropagation();
-                filter.value = '';
-                refilter();
             }
+            // Escape is handled surface-wide (see clearBrowserFilters):
+            // with either filter holding text, the first Esc clears them
+            // (the cancel (×) equivalence) and the view stays open; with
+            // both empty, Esc falls through and the view closes.
         });
 
         if (data.notes && data.notes.length) {
@@ -733,53 +822,97 @@ class DocumentView extends BaseComponent {
         });
     }
 
-    applyFileBrowserFilter(query, emptyEl) {
-        const q = (query || '').trim().toLowerCase();
-        // Two tiers: current entries match by name (any query, or all
-        // visible when empty); deep-match rows surface only when a
-        // query matches their relative path, ranked and capped so the
-        // section stays a hint, not a second listing.
+    applyFileBrowserFilter(dirQuery, fileQuery, emptyEl) {
+        const dq = (dirQuery || '').trim().toLowerCase();
+        const fq = (fileQuery || '').trim().toLowerCase();
+        // Tier ownership: the top filter owns DIRECTORY rows (entry dirs
+        // + the deep index); the bottom-right filter owns FILES — when
+        // it holds text the listing collapses to the matching files.
+        // '..' stays visible unless a file query is active.
+        const fileMode = fq.length > 0;
         const scored = this._fbRows.map((r, idx) => {
-            let score = q || !r.deep
-                ? this._fuzzyScore(q, r.name.toLowerCase())
-                : -1;
-            if (r.deep && score >= 0) {
-                // Rank sharpening: a basename that matches the query is
-                // what the user is looking for (typing 'ainara' means
-                // the folder 'ainara', wherever it lives) — full-path
-                // matches rank below it.
-                const base = r.name.split('/').pop().toLowerCase();
-                if (base === q) {
-                    score += 6;
-                } else if (base.startsWith(q)) {
-                    score += 4;
-                } else if (base.includes(q)) {
-                    score += 2;
+            let score = -1;
+            const name = r.name.toLowerCase();
+            if (r.kind === 'deep') {
+                if (dq) {
+                    score = this._fuzzyScore(dq, name);
+                    if (score >= 0) {
+                        // Rank sharpening: a basename that matches the
+                        // query is what the user is looking for (typing
+                        // 'ainara' means the folder 'ainara', wherever
+                        // it lives) — full-path matches rank below it.
+                        const base = name.split('/').pop();
+                        if (base === dq) {
+                            score += 6;
+                        } else if (base.startsWith(dq)) {
+                            score += 4;
+                        } else if (base.includes(dq)) {
+                            score += 2;
+                        }
+                    }
+                }
+            } else if (r.kind === 'parent') {
+                score = fileMode ? -1 : 0;
+            } else if (r.kind === 'dir') {
+                // File mode collapses the listing to matching files:
+                // directories (potentially many, all irrelevant to the
+                // file search) only add noise.
+                score = fileMode ? -1 : (dq ? this._fuzzyScore(dq, name) : 0);
+            } else { // file
+                if (fileMode) {
+                    score = this._fuzzyScore(fq, name);
+                    if (score >= 0 && dq) {
+                        score = this._fuzzyScore(dq, name) >= 0
+                            ? score : -1;
+                    }
+                } else {
+                    score = dq ? this._fuzzyScore(dq, name) : 0;
                 }
             }
-            return { idx, deep: r.deep, score };
+            return { idx, kind: r.kind, score };
         });
         const deep = scored
-            .filter((s) => s.deep && s.score >= 0)
+            .filter((s) => s.kind === 'deep' && s.score >= 0)
             .sort((a, b) => b.score - a.score);
-        const deepKeep = new Set(deep.slice(0, 8).map((s) => s.idx));
+        // Branch dedup: a directory and ALL its descendants match a
+        // query that matches the ancestor (they contain the path), so
+        // unpruned, one branch floods the capped section and crowds out
+        // other locations. Keep the best representative per branch —
+        // descendants stay reachable by descending into it (one Enter).
+        const keptPaths = [];
+        const deepRanked = [];
+        for (const s of deep) {
+            const path = this._fbRows[s.idx].name;
+            if (keptPaths.some((p) => path.startsWith(p + '/'))) {
+                continue;
+            }
+            deepRanked.push(s);
+            keptPaths.push(path);
+            if (deepRanked.length >= 8) {
+                break;
+            }
+        }
+        const deepKeep = new Set(deepRanked.map((s) => s.idx));
         let visible = 0;
-        let firstNonDeep = -1;
+        let firstVisible = -1;
         scored.forEach((s) => {
-            const match = s.deep ? deepKeep.has(s.idx) : s.score >= 0;
+            const match = s.kind === 'deep'
+                ? deepKeep.has(s.idx)
+                : s.score >= 0;
             this._fbRows[s.idx].row.style.display = match ? '' : 'none';
             if (match) {
                 visible++;
-                if (!s.deep && firstNonDeep < 0) {
-                    firstNonDeep = s.idx;
+                if (firstVisible < 0) {
+                    firstVisible = s.idx;
                 }
             }
         });
         if (this._fbDeepHeader) {
-            this._fbDeepHeader.style.display = deep.length ? '' : 'none';
+            this._fbDeepHeader.style.display =
+                deepRanked.length && !fileMode ? '' : 'none';
             // Display deep rows in rank order, not walk order: the best
             // match (typically the basename hit) leads.
-            for (const s of deep.slice(0, 8)) {
+            for (const s of deepRanked) {
                 this._fbDeepHeader.parentNode.appendChild(
                     this._fbRows[s.idx].row
                 );
@@ -788,10 +921,41 @@ class DocumentView extends BaseComponent {
         emptyEl.style.display = visible ? 'none' : 'block';
         // The selection lands on the first row in DISPLAY order: the
         // first matching entry, or the top-ranked deep match.
-        const firstVisible = firstNonDeep >= 0
-            ? firstNonDeep
-            : (deep.length ? deep[0].idx : -1);
         this.selectFileBrowserRow(firstVisible);
+    }
+
+    /**
+     * Two-staged Escape, surface-level (file browser): while either
+     * filter holds text, the first Esc clears them — the cancel (×)
+     * equivalence, so the view never closes while a search is active;
+     * with both empty, Esc falls through and the view closes as usual.
+     * Works regardless of which element holds focus. Returns true when
+     * text was cleared (com-ring keeps the view up).
+     */
+    clearBrowserFilters() {
+        const browserItem = this.container?.querySelector(
+            '.document-item[data-format="filebrowser"]'
+        );
+        if (!browserItem) {
+            return false;
+        }
+        let cleared = false;
+        const filter = browserItem.querySelector('.filebrowser-filter');
+        if (filter && !filter.disabled && filter.value) {
+            filter.value = '';
+            cleared = true;
+        }
+        const fileFilter = browserItem.querySelector(
+            '.filebrowser-file-filter'
+        );
+        if (fileFilter && fileFilter.value) {
+            fileFilter.value = '';
+            cleared = true;
+        }
+        if (cleared) {
+            this._fbRefilter?.();
+        }
+        return cleared;
     }
 
     // fzf-lite subsequence scorer: consecutive and word-boundary
@@ -837,16 +1001,19 @@ class DocumentView extends BaseComponent {
             if (idx < 0) {
                 return -1;
             }
+            // Consecutive runs dominate: a match scattered across a
+            // long multi-segment path (cheap boundary hits + capped
+            // gaps) must never outrank a tight, run-based match.
             if (prev === idx - 1) {
-                score += 8;
+                score += 10;
             } else if (
                 idx === 0 || /[^a-z0-9]/.test(text.charAt(idx - 1))
             ) {
-                score += 6;
+                score += 4;
             } else {
                 score += 1;
             }
-            score -= Math.min(idx - ti, 6);
+            score -= Math.min(idx - ti, 30);
             prev = idx;
             ti = idx + 1;
         }
@@ -1027,6 +1194,16 @@ class DocumentView extends BaseComponent {
 
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'f' && e.ctrlKey) {
+                    // The file browser owns Ctrl+F while its surface is
+                    // open (its accelerator is bound at startup) — the
+                    // history search must not steal the focus back.
+                    if (
+                        this.container.querySelector(
+                            '.document-item[data-format="filebrowser"]'
+                        )
+                    ) {
+                        return;
+                    }
                     const searchInput = this.shadowRoot.querySelector('.search-input');
                     if (searchInput) {
                         searchInput.focus();

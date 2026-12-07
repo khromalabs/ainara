@@ -381,7 +381,13 @@ async function appFirstInitializationTasks() {
                         comRing.restore();
                         firstTimeShow = false;
                     }
-                    comRing.window.setAlwaysOnTop(true);
+                    // Document view is a peer window (no overlay): the
+                    // always-on-top restore belongs to ring mode only —
+                    // re-showing a hidden document view must not turn it
+                    // back into an always-on-top surface.
+                    if (!comRing.isDocumentView) {
+                        comRing.window.setAlwaysOnTop(true);
+                    }
                     comRing.focus();
                     Logger.log('visibility-changed (active): focused comRing');
                 }

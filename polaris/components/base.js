@@ -319,30 +319,6 @@ class BaseComponent extends HTMLElement {
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;');
 
-        // File browser mechanical records (docs/proposals/
-        // file-browser-surface.md): rendered as receipts naming the
-        // browsed directory — never raw JSON; the conversation's record
-        // is the exchange. Framework-written (model output is killed by
-        // the guardrail), same trust basis as the consent records.
-        text = text.replace(
-            /_orakle_file_listing_\|([^\n]+)/gm,
-            (text, payload) => {
-                let label = 'File browser opened';
-                try {
-                    const parsed = JSON.parse(payload);
-                    if (parsed && parsed.data && parsed.data.cwd) {
-                        label = `File browser: ${escapeTrail(parsed.data.cwd)}`;
-                    }
-                } catch {
-                    // Malformed payload: keep the generic label, nothing
-                    // unrendered leaks.
-                }
-                codeBlocks.push(
-                    `<span class="consent-record file-listing-record">${label}</span>`
-                );
-                return `%%CODEBLOCK${blockIndex++}%%`;
-            }
-        );
         const trailRecord = (pillHtml, body) => {
             const safeBody = escapeTrail(body);
             codeBlocks.push(

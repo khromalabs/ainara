@@ -44,7 +44,7 @@ class ChatDisplay extends BaseComponent {
         // history, restored when ArrowDown returns there (#19): an accidental
         // ArrowUp while editing a long message must never destroy it.
         this.stashedDraft = null;
-        // File browser reference (docs/proposals/file-browser-surface.md):
+        // File browser reference (docs/architecture/polaris-windowing-model.md):
         // the composer only ever receives a reference at a TERMINAL pick
         // (current-directory chip or file row) — browsing itself never
         // touches it, so Escape during browsing is a pure cancel. ONE
