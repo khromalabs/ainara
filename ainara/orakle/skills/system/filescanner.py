@@ -20,6 +20,7 @@ import datetime
 import fnmatch
 import os
 import re
+import time
 from collections import deque
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
@@ -75,15 +76,67 @@ MAX_BROWSE_ENTRIES = 200
 # recursive walk of SUBDIRECTORIES ONLY (files make it slow and noisy —
 # the user picks a directory and the listing shows its files).
 # Breadth-first, so directories reachable in a few clicks are collected
-# before deep alphabetical subtrees can exhaust the budget.
-MAX_BROWSE_SUBDIRS = 2000
+# before deep alphabetical subtrees can exhaust the budget. The count
+# cap rides the node budget: the renderer scores the array directly
+# (cheap prefilter) and only renders the top matches as rows.
+MAX_BROWSE_SUBDIRS = 12000
 # Node budget for the subdirectory walk (dirs visited, pruned tree), so
 # even a huge home tree cannot stall a click.
 MAX_BROWSE_WALK_NODES = 12000
-# Depth cap for the subdirectory walk.
-MAX_BROWSE_WALK_DEPTH = 5
+# Depth cap for the subdirectory walk. Must cover real code layouts:
+# e.g. lab/src/<repo>/<package>/<subpkg>/<dir> is already depth 6.
+MAX_BROWSE_WALK_DEPTH = 7
+# Hard wall-clock budget for the whole walk: mounts (network shares,
+# encrypted containers) make per-stat costs unbounded, and a slow
+# branch must never stall a click.
+MAX_BROWSE_WALK_SECONDS = 2.0
+# A directory whose enumeration took longer than this is treated as
+# slow storage: its children are indexed (names are already known) but
+# never enqueued — the cost would recurse otherwise.
+MAX_BROWSE_SLOW_DIR_SECONDS = 0.1
 # Byte sniff window for binary detection.
 SNIFF_BYTES = 8192
+
+
+# Remote/network filesystem types: walking into these mounts costs
+# unbounded per-stat latency (and can hang entirely when the share is
+# asleep), so their subtrees are excluded from the deep index by path.
+# Local mounts (tmpfs, veracrypt's fuse, ...) walk fine and stay.
+REMOTE_FS_TYPES = frozenset({
+    "nfs", "nfs4", "smbfs", "cifs", "smb2", "sshfs", "fuse.sshfs",
+    "fuse.gvfsd-fuse", "fuse.rclone", "davfs2", "davfs", "ceph",
+    "cephfs", "glusterfs", "beegfs", "lustre", "9p", "afs", "ncpfs",
+    "mfs", "ocfs2", "webdav",
+})
+
+
+def _read_remote_mounts() -> set:
+    """Mountpoint paths of remote/network filesystems from /proc/mounts
+    (Linux only; empty elsewhere).
+
+    Prefix checks against this set skip network/FUSE mounts without a
+    single stat — a slow or dead sshfs mount can otherwise stall (or
+    hang) the walk with per-stat costs. Octal escapes (\040 = space)
+    are decoded the way the kernel writes them.
+    """
+    mounts = set()
+    try:
+        with open("/proc/mounts", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 3 and parts[2] in REMOTE_FS_TYPES:
+                    mp = (
+                        parts[1]
+                        .replace("\\040", " ")
+                        .replace("\\011", "\t")
+                        .replace("\\012", "\n")
+                        .replace("\\134", "\\")
+                    )
+                    if mp.startswith("/"):
+                        mounts.add(mp)
+    except OSError:
+        pass
+    return mounts
 
 
 def _expand_glob_braces(glob: str) -> List[str]:
@@ -551,9 +604,23 @@ class SystemFilescanner(Skill):
         # Same pruning conventions as the scan actions; BOUNDED BFS so
         # shallow directories — the ones reachable in few clicks — are
         # indexed before deep subtrees can exhaust the budget.
+        #
+        # Cost-awareness: mount points are skipped entirely (network
+        # shares, encrypted containers — per-stat costs are unbounded),
+        # directories whose enumeration is slow are indexed but not
+        # descended into, and a wall-clock budget backstops everything.
         subdirs: List[str] = []
         subdirs_truncated = False
         visited = 0
+        walk_started = time.monotonic()
+        mount_points = _read_remote_mounts()
+
+        def _under_mount(path: str) -> bool:
+            return any(
+                path == mp or path.startswith(mp + "/")
+                for mp in mount_points
+            )
+
         queue: deque = deque([(root, "")])
         while queue:
             current, rel = queue.popleft()
@@ -561,27 +628,56 @@ class SystemFilescanner(Skill):
             if visited > MAX_BROWSE_WALK_NODES:
                 subdirs_truncated = True
                 break
+            if (
+                current != root
+                and time.monotonic() - walk_started
+                > MAX_BROWSE_WALK_SECONDS
+            ):
+                subdirs_truncated = True
+                break
+            if current != root and _under_mount(str(current)):
+                continue
             try:
+                t_iter = time.monotonic()
                 children = sorted(current.iterdir())
+                slow = (
+                    current != root
+                    and time.monotonic() - t_iter
+                    > MAX_BROWSE_SLOW_DIR_SECONDS
+                )
             except OSError:
                 continue
             for child in children:
                 name = child.name
                 if name.startswith(".") or name in DEFAULT_EXCLUDED_DIRS:
                     continue
+                child_rel = f"{rel}/{name}" if rel else name
+                child_path = str(child)
+                if _under_mount(child_path):
+                    continue
                 try:
-                    if not child.is_dir():
+                    # Symlinks are never followed by the walk: a link
+                    # into a mount drags the traversal back into slow
+                    # storage (bypassing the mount-prefix guard, which
+                    # sees the link's literal path), a link to an
+                    # ancestor re-indexes entire subtrees under a
+                    # second path, and cycles burn the budget. The
+                    # listing still shows symlinked dirs — entering one
+                    # is an explicit user action with its own guards.
+                    if child.is_symlink() or not child.is_dir():
                         continue
                 except OSError:
                     continue
-                child_rel = f"{rel}/{name}" if rel else name
                 if "/" in child_rel:
                     subdirs.append(child_rel)
                     if len(subdirs) >= MAX_BROWSE_SUBDIRS:
                         subdirs_truncated = True
                         queue.clear()
                         break
-                if child_rel.count("/") + 1 < MAX_BROWSE_WALK_DEPTH:
+                if (
+                    not slow
+                    and child_rel.count("/") + 1 < MAX_BROWSE_WALK_DEPTH
+                ):
                     queue.append((child, child_rel))
 
         result = {
