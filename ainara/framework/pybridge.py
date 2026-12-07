@@ -1695,7 +1695,7 @@ def create_app():
     @app.route("/framework/browse", methods=["POST"])
     def framework_browse():
         """Mechanical navigation for the file browser surface
-        (docs/proposals/file-browser-surface.md, slice 3).
+        docs/architecture/polaris-windowing-model.md.
 
         Browsing is a UI activity, not a conversation activity: clicks
         never send messages, so navigation runs out-of-band — a direct,

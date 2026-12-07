@@ -2329,7 +2329,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 # interpretation compacted away. Never spoken.
                 yield self._analysis_trail_chunk(analysis)
 
-            # File browser surface (docs/proposals/file-browser-surface.md):
+            # File browser surface (docs/architecture/polaris-windowing-model.md):
             # a skill result carrying the reserved '_surface' field routes
             # to Polaris as a file_listing signal — a framework-rendered
             # listing in the document view, the consent-card pattern
@@ -2343,15 +2343,29 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                     candidate = json.loads(result)
                 except json.JSONDecodeError:
                     candidate = None
+                # The /run envelope wraps every capability return as
+                # {"result": <return>} — the reserved field lives one
+                # level deep. Unwrap it (mirroring
+                # _unwrap_skill_result) before looking.
+                inner = (
+                    candidate.get("result")
+                    if isinstance(candidate, dict)
+                    else None
+                )
+                target = inner if isinstance(inner, dict) else candidate
                 if (
-                    isinstance(candidate, dict)
-                    and candidate.pop("_surface", None) == "file_listing"
+                    isinstance(target, dict)
+                    and target.pop("_surface", None) == "file_listing"
                 ):
-                    result = json.dumps(candidate)
+                    if isinstance(inner, dict):
+                        candidate["result"] = target
+                        result = json.dumps(candidate)
+                    else:
+                        result = json.dumps(target)
                     yield {
                         "type": "file_listing",
-                        "data": candidate,
-                        "instance_key": candidate.get("instance_key"),
+                        "data": target,
+                        "instance_key": target.get("instance_key"),
                     }
 
             if (

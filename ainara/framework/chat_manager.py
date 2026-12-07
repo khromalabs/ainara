@@ -18,7 +18,6 @@
 
 
 import copy
-import datetime
 import json
 import logging
 import os
@@ -29,7 +28,6 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Literal, Optional, Union
@@ -43,6 +41,7 @@ from ainara.framework.config import config
 from ainara.framework.deep_recall import DeepRecallEngine
 from ainara.framework.green_memories import GREENMemories
 from ainara.framework.loading_animation import LoadingAnimation
+from ainara.framework.orakle_client import call_skill
 from ainara.framework.orakle_middleware import (OrakleCapabilityFetcher,
                                                 OrakleMiddleware)
 from ainara.framework.skills.register import register_service
@@ -1722,158 +1721,59 @@ class ChatManager:
         """Handles the /testconsent command for all stream types."""
         return self._handle_test_consent_stream(command, stream)
 
-    def _test_browser_listing(self) -> Dict[str, Any]:
-        """Real $HOME listing in the browse-skill result shape.
+    def _handle_browser_stream(self, command: str, stream: str):
+        """Handles streaming for the /browser command.
 
-        Test-command sample for /testbrowser: mirrors the
-        SystemFilescanner 'browse' conventions (directories first,
-        hidden entries excluded, mechanical size/mtime facts, 200-entry
-        cap) so the surface is exercised with real data — but the skill
-        stays the canonical implementation and this never substitutes
-        it in real turns.
-        """
-        max_entries = 200
-        root = Path.home()
-        try:
-            children = sorted(
-                root.iterdir(),
-                key=lambda p: (p.is_file(), p.name.lower()),
-            )
-        except OSError:
-            children = []
-
-        entries: List[Dict[str, Any]] = []
-        total = 0
-        for child in children:
-            name = child.name
-            if name.startswith("."):
-                continue
-            total += 1
-            if len(entries) >= max_entries:
-                continue
-            is_dir = child.is_dir()
-            entry: Dict[str, Any] = {
-                "name": name,
-                "path": str(child),
-                "is_dir": is_dir,
-            }
-            try:
-                st = child.stat()
-                if not is_dir:
-                    entry["size"] = st.st_size
-                entry["mtime"] = datetime.datetime.fromtimestamp(
-                    st.st_mtime, tz=datetime.timezone.utc
-                ).isoformat(timespec="seconds")
-            except OSError:
-                if not is_dir:
-                    entry["size"] = 0
-            if is_dir:
-                try:
-                    entry["n_children"] = sum(
-                        1 for c in child.iterdir()
-                        if not c.name.startswith(".")
-                    )
-                except OSError:
-                    entry["n_children"] = 0
-            entries.append(entry)
-
-        parent = root.parent
-
-        # Deep-match index: same conventions and caps as the skill's
-        # 'browse' action (directories only, at least one level below
-        # the listing, bounded breadth-first walk).
-        subdirs: List[str] = []
-        subdirs_truncated = False
-        visited = 0
-        max_subdirs, max_nodes, max_depth = 2000, 12000, 5
-        excluded = {
-            ".git", "__pycache__", "node_modules", ".venv", "venv",
-            "dist", "build", "target", ".mypy_cache",
-        }
-        queue = deque([(root, "")])
-        while queue:
-            current, rel = queue.popleft()
-            visited += 1
-            if visited > max_nodes:
-                subdirs_truncated = True
-                break
-            try:
-                children = sorted(current.iterdir())
-            except OSError:
-                continue
-            for child in children:
-                name = child.name
-                if name.startswith(".") or name in excluded:
-                    continue
-                try:
-                    if not child.is_dir():
-                        continue
-                except OSError:
-                    continue
-                child_rel = f"{rel}/{name}" if rel else name
-                if "/" in child_rel:
-                    subdirs.append(child_rel)
-                    if len(subdirs) >= max_subdirs:
-                        subdirs_truncated = True
-                        queue.clear()
-                        break
-                if child_rel.count("/") + 1 < max_depth:
-                    queue.append((child, child_rel))
-
-        return {
-            "success": True,
-            "cwd": str(root),
-            "parent": str(parent) if parent != root else None,
-            "entries": entries,
-            "count": len(entries),
-            "total_entries": total,
-            "truncated": total > len(entries),
-            "subdirs": subdirs,
-            "subdirs_truncated": subdirs_truncated,
-            "instance_key": "filebrowser",
-        }
-
-    def _handle_test_browser_stream(self, command: str, stream: str):
-        """Handles streaming for the /testbrowser command.
-
-        Emits the exact file_listing signal the middleware emits for a
-        '_surface' skill result (docs/proposals/file-browser-surface.md)
-        — with a real listing of $HOME, no skill execution. The listing
-        renders and the pick→turn loop is exercised end-to-end: row
-        activation injects real mechanical turns through the normal
-        pipeline, so navigation from the sample hits the real routing.
-        """
+        Mechanically opens the file browser surface at the home
+        directory: invokes the read-only 'browse' action of
+        SystemFilescanner through the shared Orakle /run seam — no LLM,
+        no synthesis, no history record (browsing is a UI activity; the
+        picked references land in the composer as part of the user's
+        own message, docs/architecture/polaris-windowing-model.md §file
+        browser)."""
         usage_msg = (
-            "Usage: /testbrowser — renders the file browser surface with"
-            " a real listing of the home directory (row clicks inject"
-            " real turns)."
+            "Usage: /browser — opens the file browser surface at the"
+            " home directory."
         )
         if stream != "json":
             print(usage_msg)
             return
 
         yield ndjson("signal", "loading", {"state": "start"})
-        listing_data = self._test_browser_listing()
+        result_str = call_skill(
+            self.orakle_servers,
+            "system_filescanner",
+            {"action": "browse", "path": str(Path.home())},
+            timeout=30,
+        )
+        try:
+            listing_data = json.loads(result_str)
+        except json.JSONDecodeError:
+            yield ndjson("signal", "error", {
+                "message": "Could not open the file browser"
+                           f" ({result_str[:200]})",
+            })
+            yield ndjson("signal", "loading", {"state": "stop"})
+            yield ndjson("signal", "completed", None)
+            return
+        if isinstance(listing_data, dict) and isinstance(
+            listing_data.get("result"), dict
+        ):
+            # Unwrap the /run envelope (capabilities/manager.py).
+            listing_data = listing_data["result"]
         listing = {
             "data": listing_data,
-            "instance_key": listing_data["instance_key"],
+            "instance_key": listing_data.get("instance_key"),
         }
-        # Mirror the real turn's history marker: the mechanical record
-        # of the exchange, rendered as a receipt pill by Polaris.
-        self.llm.add_msg(
-            f"\n_orakle_file_listing_|{json.dumps(listing)}\n",
-            self.chat_history,
-            "assistant",
-        )
         yield ndjson("signal", "file_listing", listing)
         yield ndjson("signal", "loading", {"state": "stop"})
         yield ndjson("signal", "completed", None)
 
-    def _handle_test_browser_command(
+    def _handle_browser_command(
         self, command: str, stream: Optional[Literal["cli", "json"]]
     ):
-        """Handles the /testbrowser command for all stream types."""
-        return self._handle_test_browser_stream(command, stream)
+        """Handles the /browser command for all stream types."""
+        return self._handle_browser_stream(command, stream)
 
     def _find_pending_consent_id(self) -> Optional[str]:
         """Latest consent-card marker in history whose decision is still
@@ -1924,8 +1824,8 @@ class ChatManager:
         if command.lower().startswith("/testconsent"):
             return self._handle_test_consent_command(command, stream)
 
-        if command.lower().startswith("/testbrowser"):
-            return self._handle_test_browser_command(command, stream)
+        if command.lower().startswith("/browser"):
+            return self._handle_browser_command(command, stream)
 
         if command.lower().startswith("/tts"):
             return self._handle_test_tts_command(command, stream)
@@ -2608,23 +2508,18 @@ class ChatManager:
                     isinstance(chunk, dict)
                     and chunk.get("type") == "file_listing"
                 ):
-                    # File browser surface (docs/proposals/
-                    # file-browser-surface.md): framework-rendered listing
-                    # in the document view, the consent-card pattern
-                    # applied to browsing. The signal carries the listing
-                    # payload to Polaris; the transcript keeps the
-                    # mechanical record (same doctrine as the nexus data
-                    # marker) so follow-up turns know what is shown — it
-                    # is never streamed live or spoken.
+                    # File browser surface (docs/architecture/
+                    # polaris-windowing-model.md §file browser):
+                    # framework-rendered listing in the document view.
+                    # The signal carries the listing payload to Polaris;
+                    # NO history record — browsing is a UI activity, and
+                    # the picked references land in the composer as part
+                    # of the user's own message. Never streamed live or
+                    # spoken.
                     listing_data = {
                         "data": chunk.get("data", {}),
                         "instance_key": chunk.get("instance_key"),
                     }
-                    history_message = (
-                        "_orakle_file_listing_|"
-                        f"{json.dumps(listing_data)}"
-                    )
-                    processed_answer += f"\n{history_message}\n"
                     yield ndjson("signal", "file_listing", listing_data)
                     continue
 
