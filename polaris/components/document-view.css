@@ -744,7 +744,7 @@ th[data-sort]:hover .tablesort__icon {
    controls from the paper without chrome. */
 .filebrowser-header {
     flex-shrink: 0;
-    padding: 14px 18px 12px;
+    padding: 14px 18px 0;
     background: #242424;
     background: linear-gradient(180deg, rgb(42 42 42) 0%, rgba(58 58 58) 49%, rgb(62 62 62) 100%);
 }
@@ -777,7 +777,7 @@ th[data-sort]:hover .tablesort__icon {
     border-radius: 10px;
     outline: none;
     font-family: inherit;
-    font-size: 19px;
+    font-size: 18px;
     width: 100%;
     box-sizing: border-box;
     margin-bottom: 18px;
@@ -816,7 +816,7 @@ th[data-sort]:hover .tablesort__icon {
     align-items: baseline;
     gap: 18px;
     width: 100%;
-    min-height: 40px; /* touch-friendly target */
+    min-height: 35px; /* touch-friendly target */
     padding: 10px 18px;
     border: none;
     border-radius: 10px;
