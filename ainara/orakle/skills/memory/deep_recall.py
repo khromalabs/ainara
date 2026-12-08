@@ -63,7 +63,11 @@ class MemoryDeepRecall(Skill):
     still recall requests when the requested source is the user's own
     recorded history; answering them with a web search is wrong. Use
     also to check the recorded history before stating anything about
-    past events. NOT for general knowledge, encyclopedic or world
+    past events. Use also when the user references past shared topics,
+    decisions or plans without explicit recall phrasing and the per-turn
+    contextual memories give insufficient context — proactive recall is the
+    default gap-filler before asking the user to re-explain. NOT for general
+    knowledge, encyclopedic or world
     facts, or current/real-time information.
     """
 
@@ -89,7 +93,10 @@ class MemoryDeepRecall(Skill):
         " matter. Also for compound recall  requests bundling several past"
         " topics or periods at once  ('what did we say about X last week and Y"
         " in March'): one  investigation covers all parts. Also for checking"
-        " the  recorded history before stating anything about past events. NOT"
+        " the  recorded history before stating anything about past events."
+        " Also when the user references past shared topics without explicit"
+        " recall phrasing and the per-turn contextual memories are"
+        " insufficient: recall proactively before asking the user. NOT"
         " for general knowledge, encyclopedic or historical facts about the"
         " world, web search, or current/real-time information.\n\nKeywords:"
         " recall, discussed, remember, memory, conversation, past dialog,"
