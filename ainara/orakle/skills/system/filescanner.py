@@ -684,6 +684,10 @@ class SystemFilescanner(Skill):
             "success": True,
             "cwd": str(root),
             "parent": str(parent) if parent != root else None,
+            # Home anchor for the browser surface's quick hop: the
+            # renderer never recomputes it (facts are framework-owned);
+            # it only compares cwd against it and shows the hop button.
+            "home": str(Path.home()),
             "entries": entries,
             "count": len(entries),
             "total_entries": total,

@@ -621,15 +621,43 @@ class DocumentView extends BaseComponent {
         header.appendChild(cwdChip);
 
         // Mechanical facts line (framework-computed in the payload):
-        // never silent about truncation, never a guess.
+        // never silent about truncation, never a guess. The home hop
+        // sits beside the count: quiet, like the '..' parent row — the
+        // payload's framework-computed 'home' fact decides visibility
+        // (no hop when already there); navigation reuses the directory
+        // pick path (expanduser-resolved mechanically by the skill).
         const meta = document.createElement('div');
         meta.className = 'filebrowser-meta';
         const shown = data.entries ? data.entries.length : 0;
         const total = (typeof data.total_entries === 'number')
             ? data.total_entries : shown;
-        meta.textContent = (data.truncated && total > shown)
+        const metaText = document.createElement('span');
+        metaText.className = 'filebrowser-meta-count';
+        metaText.textContent = (data.truncated && total > shown)
             ? `${shown} of ${total} items`
             : `${total} item${total === 1 ? '' : 's'}`;
+        meta.appendChild(metaText);
+        if (data.home && data.cwd && data.cwd !== data.home) {
+            // Dot separator — the same mechanical composition the
+            // shortcut hints use ('Click · Shift+Enter').
+            const sep = document.createElement('span');
+            sep.className = 'filebrowser-meta-sep';
+            sep.textContent = '·';
+            meta.appendChild(sep);
+            const homeBtn = document.createElement('button');
+            homeBtn.type = 'button';
+            homeBtn.className = 'filebrowser-home';
+            homeBtn.tabIndex = -1;
+            homeBtn.title = 'Go to home directory';
+            homeBtn.textContent = '⌂ home';
+            homeBtn.addEventListener('click', () => {
+                this.emitEvent('file-pick', {
+                    path: data.home,
+                    is_dir: true,
+                });
+            });
+            meta.appendChild(homeBtn);
+        }
         header.appendChild(meta);
 
         const list = document.createElement('div');
