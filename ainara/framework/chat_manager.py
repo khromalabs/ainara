@@ -825,7 +825,7 @@ class ChatManager:
                     # If no sentence boundary found, just cut at the character limit
                     summary = summary[:cutoff_point]
 
-            logger.info(f"Generated conversation summary: {summary[:50]}...")
+            logger.info(f"Generated conversation summary: {summary}...")
             return summary, session_topic
         except Exception as e:
             logger.error(f"Error generating conversation summary: {e}")
