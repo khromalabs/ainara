@@ -821,6 +821,103 @@ class GREENMemories:
         # return the original text.
         return text
 
+    def _expand_with_temporal_siblings(
+        self, existing_memories: List[Dict]
+    ) -> List[Dict]:
+        """Expands retrieval context with time-neighbors of the top hits.
+
+        Fragments of one thread are typically created minutes apart by
+        per-turn extraction, so the memories surrounding a retrieved hit
+        in creation time are likely its sibling shards. Adding them to
+        the extraction context lets the LLM consolidate previously split
+        memories into a single micro-story (organic healing of a store
+        built by earlier, more fragmented extraction).
+
+        Anchors are the top retrieved hits; neighbors are current-status
+        memories created within +/- the configured window of an anchor.
+        Conservative by design: bounded additions, no LLM involvement.
+        """
+        if not existing_memories:
+            return existing_memories
+
+        window_minutes = config.get(
+            "user_profile.green_memories"
+            ".temporal_siblings_window_minutes",
+            90,
+        )
+        max_additions = config.get(
+            "user_profile.green_memories.temporal_siblings_max", 15
+        )
+        if window_minutes <= 0 or max_additions <= 0:
+            return existing_memories
+
+        anchor_ids = [
+            mem.get("id")
+            for mem in existing_memories[:5]
+            if mem.get("id")
+        ]
+        if not anchor_ids:
+            return existing_memories
+
+        try:
+            placeholders = ",".join("?" * len(anchor_ids))
+            anchor_rows = self.storage.conn.execute(
+                "SELECT id, created_at FROM user_memories "
+                f"WHERE id IN ({placeholders}) AND status = 'current'",
+                anchor_ids,
+            ).fetchall()
+        except Exception:
+            logger.warning(
+                "Temporal sibling anchor lookup failed.", exc_info=True
+            )
+            return existing_memories
+
+        known_ids = {mem.get("id") for mem in existing_memories}
+        additions: Dict[str, Dict] = {}
+
+        for anchor_id, created_at in anchor_rows:
+            if len(additions) >= max_additions:
+                break
+            if not created_at:
+                continue
+            try:
+                anchor_dt = datetime.fromisoformat(created_at)
+            except ValueError:
+                continue
+            start = (
+                anchor_dt - timedelta(minutes=window_minutes)
+            ).isoformat(timespec="microseconds")
+            end = (
+                anchor_dt + timedelta(minutes=window_minutes)
+            ).isoformat(timespec="microseconds")
+            try:
+                rows = self.storage.conn.execute(
+                    "SELECT * FROM user_memories "
+                    "WHERE status = 'current' "
+                    "AND created_at BETWEEN ? AND ?",
+                    (start, end),
+                ).fetchall()
+            except Exception:
+                logger.warning(
+                    "Temporal sibling window query failed.", exc_info=True
+                )
+                continue
+            for row in rows:
+                mem = self._dict_from_row(row)
+                if mem.get("id") in known_ids or mem.get("id") in additions:
+                    continue
+                additions[mem["id"]] = mem
+                if len(additions) >= max_additions:
+                    break
+
+        if additions:
+            logger.info(
+                f"Added {len(additions)} temporal sibling memories"
+                f" (window +/-{window_minutes}m) for consolidation context."
+            )
+            return existing_memories + list(additions.values())
+        return existing_memories
+
     def _deduplicate_existing_memories(self):
         """
         One-time process to find and consolidate duplicate memories.
@@ -2864,6 +2961,16 @@ class GREENMemories:
                     logger.info(
                         f"Found {len(existing_memories)} related memories for"
                         " context."
+                    )
+
+                    # Temporal sibling expansion: fragments of one thread
+                    # are typically created minutes apart (per-turn
+                    # extraction), so retrieved hits act as anchors whose
+                    # time-neighbors are likely the remaining shards.
+                    # Surfacing them lets the LLM consolidate split
+                    # memories into a single micro-story.
+                    existing_memories = self._expand_with_temporal_siblings(
+                        existing_memories
                     )
 
             # Merge memories created/updated earlier in this same batch run.
