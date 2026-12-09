@@ -17,7 +17,6 @@ something to re-extract or reinforce; only the conversation decides actions.
 **User Profile:**
 {{user_profile}}
 {{/user_profile}}
-{{#recent_memories}}
 
 **Step 2: Compare with Existing Memories**
 Here are some existing memories from the user's profile that might be related.
