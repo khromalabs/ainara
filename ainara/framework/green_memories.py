@@ -822,7 +822,7 @@ class GREENMemories:
         return text
 
     def _expand_with_temporal_siblings(
-        self, existing_memories: List[Dict]
+        self, existing_memories: List[Dict], context_window: int = 0
     ) -> List[Dict]:
         """Expands retrieval context with time-neighbors of the top hits.
 
@@ -836,6 +836,8 @@ class GREENMemories:
         Anchors are the top retrieved hits; neighbors are current-status
         memories created within +/- the configured window of an anchor.
         Conservative by design: bounded additions, no LLM involvement.
+        The addition cap is scaled to the context window (mirroring the
+        search_limit tiers) so small-context models are not crowded.
         """
         if not existing_memories:
             return existing_memories
@@ -845,9 +847,18 @@ class GREENMemories:
             ".temporal_siblings_window_minutes",
             90,
         )
-        max_additions = config.get(
+        configured_max = config.get(
             "user_profile.green_memories.temporal_siblings_max", 15
         )
+        # Scale the cap to the budget so small-context models stay
+        # proportionate to their already-small search_limit.
+        if context_window and context_window <= 8192:
+            tier_cap = 5
+        elif context_window and context_window <= 32768:
+            tier_cap = 10
+        else:
+            tier_cap = 15
+        max_additions = min(configured_max, tier_cap)
         if window_minutes <= 0 or max_additions <= 0:
             return existing_memories
 
@@ -2970,7 +2981,7 @@ class GREENMemories:
                     # Surfacing them lets the LLM consolidate split
                     # memories into a single micro-story.
                     existing_memories = self._expand_with_temporal_siblings(
-                        existing_memories
+                        existing_memories, memory_context_window
                     )
 
             # Merge memories created/updated earlier in this same batch run.
