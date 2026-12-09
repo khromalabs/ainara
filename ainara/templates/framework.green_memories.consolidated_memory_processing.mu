@@ -34,9 +34,9 @@ Based on your analysis, choose one of the following actions:
 
 1.  **"ignore"**: If the conversation contains no new lasting information, or if the information is already perfectly captured by an existing memory.
 2.  **"create"**: If the conversation introduces a completely new piece of information that starts a subject the existing memories do not cover. Provide the new `memory_data`, a `target` section (`key_memories` or `extended_memories`), and a `past_memory_ids` list if this new memory makes others outdated. Synthesize the information in the most concise way possible while fully and completely maintaining its meaning.
-3.  **"reinforce"**: If the conversation adds to, evolves, or continues something an existing memory already captures. Prefer this over create whenever the new information belongs to a thread the store is already following — an ongoing deliberation, brainstorm, plan or project decision — even when the new detail is a fact on its own. The memory should grow into the story of that thread: fold each new development into `new_memory_text`, synthesizing the old text with what just happened. Reserve create for information that starts a genuinely new subject.
+3.  **"reinforce"**: If the conversation adds to, evolves, or continues something an existing memory already captures. Prefer this over create whenever the new information belongs to a thread the store is already following — an ongoing deliberation, brainstorm, subject — even when the new detail is an atomic fact on its own. The memory should grow into a micro-story of that thread: fold each new development into `new_memory_text`, synthesizing the old text with what just happened. Reserve create for information that starts a genuinely new subject.
     - Provide the `memory_id` of the memory to reinforce.
-    - **Updating Text**: If the memory text can be improved by incorporating new details, provide a `new_memory_text`. This new text should synthesize the old memory with the new information. Aim to keep the text concise (ideally under 60 words).
+    - **Updating Text**: If the memory text can be improved by incorporating new details, provide a `new_memory_text`. This new text should synthesize the old memory with the new information, within the word budget (see Memory Writing Style).
     - **Consolidating Duplicates**: If you find multiple memories covering the same fact, choose the most representative one to be reinforced (its ID goes in `memory_id`). List all other duplicate memories in a `duplicates` list so they can be deleted.
 
 4.  **"retract"**: If the conversation reveals that one or more existing memories are **factually wrong** — the user is explicitly correcting information that was never true (e.g., a hallucinated name, an invented preference, a fabricated detail). This is a HIGH BAR action:
@@ -52,7 +52,8 @@ When writing any memory text (`memory` in `create`, `new_memory_text` in `reinfo
 - Every word must carry semantic weight. Omit words a reader could infer.
 - Write in third-person but drop "The user" when the subject is obvious from context.
 - Prefer short factual statements: "Enjoys jazz, dislikes pop" over "The user has expressed that they enjoy jazz music and do not enjoy pop music."
-- Hard limit: 30 words for simple facts, 60 words for complex or composite memories.
+- Word budget: aim for 30 words (simple facts) or 60 (composite or thread memories); text over 80 words is mechanically cut from the end — the newest fact must never be the part cut.
+- Growing a thread memory has a finite budget: as it fills, compress older developments to their outcomes ("three name candidates rejected") to make room for the new one; recent detail stays rich, old detail collapses to results.
 
 **Topic Assignment**
 Every created memory carries a `topic` label used to group related
@@ -85,7 +86,7 @@ Examples:
 - For creation marking a previous memory as outdated: `{"action": "create", "target": "key_memories", "memory_data": {"topic": "Location", "memory": "Moved to New York."}, "past_memory_ids": ["uuid-of-old-location"]}`
 - For simple reinforcement: `{"action": "reinforce", "memory_id": "some-uuid-1234"}`
 - For reinforcement updating the memory content: `{"action": "reinforce", "memory_id": "some-uuid-4567", "new_memory_text": "Likes deep blue, especially navy."}`
-- For reinforcement extending an ongoing thread: `{"action": "reinforce", "memory_id": "uuid-of-naming-deliberation", "new_memory_text": "Nexus Market ticker deliberation: NXMK discarded, now evaluating 'replicant'."}`
+- For reinforcement extending an ongoing thread: `{"action": "reinforce", "memory_id": "uuid-of-renovation-thread", "new_memory_text": "Kitchen renovation: tiles chosen, painter booked for the 15th, next decide lighting."}`
 - For consolidating duplicates: `{"action": "reinforce", "memory_id": "uuid-of-primary-memory", "duplicates": ["uuid-of-duplicate-1", "uuid-of-duplicate-2"]}`
 - For consolidating duplicates AND updating text: `{"action": "reinforce", "memory_id": "uuid-of-primary-memory", "new_memory_text": "The new, consolidated fact.", "duplicates": ["uuid-of-duplicate-1", "uuid-of-duplicate-2"]}`
 - For retracting a single wrong memory: `{"action": "retract", "memory_ids": ["uuid-of-wrong-memory"], "reason": "User corrected: sister's name is Laura, not Ana"}`
