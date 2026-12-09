@@ -6,6 +6,22 @@ Review the following conversation snippet between the user and the assistant. Do
 **Conversation Snippet:**
 {{conversation_snippet}}
 
+**What We Already Know About the User**
+This is standing knowledge about the user, synthesized from their existing
+profile. Use it to interpret the conversation correctly — resolve who
+mentioned people are, what the user's projects, work and circumstances
+involve, and what is already known. Do NOT treat this section itself as
+something to re-extract or reinforce; only the conversation decides actions.
+
+{{#user_profile}}
+**User Profile:**
+{{user_profile}}
+{{/user_profile}}
+{{#recent_memories}}
+**Recent Events and Open Threads:**
+{{recent_memories}}
+{{/recent_memories}}
+
 **Step 2: Compare with Existing Memories**
 Here are some existing memories from the user's profile that might be related.
 

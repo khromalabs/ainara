@@ -804,6 +804,12 @@
                             "minimum": 1,
                             "default": 15,
                             "description": "Topic candidates fetched per extraction to anchor new memories to existing descriptive topics (prevents vocabulary degeneration into one-off titles)."
+                        },
+                        "persisted_recent_summary_max_age_hours": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": 12,
+                            "description": "Max age (hours) of the persisted recent memories timeline before it is regenerated on restart. The timeline embeds relative timestamps, so a restored summary drifts out of accuracy with wall-clock time even when no memory changed."
                         }
                     }
                 },

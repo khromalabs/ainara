@@ -26,7 +26,7 @@ import math
 import numpy as np
 # import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -196,6 +196,14 @@ class GREENMemories:
         self.chat_memory = chat_memory
         self._memory_llm_cache = {}
         self.storage = chat_memory.storage
+        # Summary caches (in-memory + persisted in storage metadata; see
+        # the "Standing profile summaries" block near the getters). Must
+        # exist before any init-time mutation runs, so those mutations can
+        # raise the dirty markers.
+        self._cached_user_profile_summary: Optional[str] = None
+        self._cached_recent_memories_summary: Optional[str] = None
+        self._user_profile_summary_cache_dirty: bool = False
+        self._recent_memories_summary_cache_dirty: bool = False
         self.template_manager = TemplateManager()
         self.context_window = llm.get_context_window() or 4096  # default 4k
         self.scoring_config = {
@@ -434,6 +442,11 @@ class GREENMemories:
                 f"Failed to initialize vector storage for profile: {e}"
             )
             self.vector_storage = None
+
+        # Seed the summary caches from disk. Runs last so every init-time
+        # mutation (truncation, dedup, migrations, rescan) has already had
+        # the chance to raise the dirty markers.
+        self._load_summary_caches()
 
     def update_llm(self, llm):
         self.llm = llm
@@ -741,6 +754,7 @@ class GREENMemories:
                     logger.info(
                         "Flagged vector DB for reset due to memory truncation."
                     )
+                    self._invalidate_summary_caches()
                 else:
                     logger.info("No long memories found that need truncation.")
 
@@ -911,6 +925,7 @@ class GREENMemories:
                 logger.info(
                     "Flagged vector DB for reset due to de-duplication."
                 )
+                self._invalidate_summary_caches()
             else:
                 logger.info("No duplicate memories found.")
 
@@ -1055,6 +1070,143 @@ class GREENMemories:
         logger.info("No substantive tokens found. Returning False.")
         return False
 
+    # ------------------------------------------------------------
+    # Standing profile summaries: cache + persistence.
+    #
+    # The narrative user profile (key memories) and the recent
+    # memories timeline are pure derivations of the store, so they are
+    # cached in memory AND persisted in storage metadata. Entries are
+    # invalidated by the mutation helpers (never by batch accounting,
+    # which misses bare reinforcements) and regenerated lazily on the
+    # next getter call — each store state is summarized at most once.
+    # The extraction pass (process_new_messages_for_update) reads the
+    # PRE-batch profiles; the post-batch regeneration happens in the
+    # callers' own getter calls (pybridge / ChatManager).
+    # ------------------------------------------------------------
+    _USER_PROFILE_SUMMARY_META_KEY = "green_user_profile_summary"
+    _RECENT_MEMORIES_SUMMARY_META_KEY = "green_recent_memories_summary"
+    _USER_PROFILE_SUMMARY_DIRTY_META_KEY = "green_user_profile_summary_dirty"
+    _RECENT_MEMORIES_SUMMARY_DIRTY_META_KEY = (
+        "green_recent_memories_summary_dirty"
+    )
+    _RECENT_MEMORIES_SUMMARY_TS_META_KEY = "green_recent_memories_summary_ts"
+
+    def _load_summary_caches(self):
+        """Seeds the summary caches from persisted metadata.
+
+        Called at the end of __init__, after every init-time mutation
+        (truncation, dedup, migrations, rescan) so dirty markers raised
+        by any of them are honored. The persisted dirty markers also
+        cover a crash between a mutation and the next regeneration.
+        """
+        try:
+            self._cached_user_profile_summary = self.storage.get_metadata(
+                self._USER_PROFILE_SUMMARY_META_KEY
+            )
+            self._cached_recent_memories_summary = self.storage.get_metadata(
+                self._RECENT_MEMORIES_SUMMARY_META_KEY
+            )
+            self._user_profile_summary_cache_dirty = (
+                self.storage.get_metadata(
+                    self._USER_PROFILE_SUMMARY_DIRTY_META_KEY
+                )
+                == "1"
+            )
+            self._recent_memories_summary_cache_dirty = (
+                self.storage.get_metadata(
+                    self._RECENT_MEMORIES_SUMMARY_DIRTY_META_KEY
+                )
+                == "1"
+            )
+            if self._user_profile_summary_cache_dirty:
+                logger.info(
+                    "Persisted user profile summary is dirty; it will be"
+                    " regenerated on next use."
+                )
+            if self._recent_memories_summary_cache_dirty:
+                logger.info(
+                    "Persisted recent memories summary is dirty; it will be"
+                    " regenerated on next use."
+                )
+        except Exception:
+            logger.warning(
+                "Failed to load persisted profile summaries; they will be"
+                " regenerated on demand.",
+                exc_info=True,
+            )
+
+    def _invalidate_summary_caches(
+        self, key_tier: bool = True, recent: bool = True
+    ) -> None:
+        """Marks the standing summaries dirty (in memory + persisted).
+
+        Args:
+            key_tier: a change affecting key-tier memories (creates,
+                relevance changes, retracts, deletes) invalidates the
+                narrative user profile summary, which ranks key memories
+                by relevance.
+            recent: a change affecting recency or content (creates, text
+                updates, last_updated bumps, retracts, deletes)
+                invalidates the recent memories timeline.
+        """
+        try:
+            if key_tier:
+                self._user_profile_summary_cache_dirty = True
+                self.storage.set_metadata(
+                    self._USER_PROFILE_SUMMARY_DIRTY_META_KEY, "1"
+                )
+            if recent:
+                self._recent_memories_summary_cache_dirty = True
+                self.storage.set_metadata(
+                    self._RECENT_MEMORIES_SUMMARY_DIRTY_META_KEY, "1"
+                )
+        except Exception:
+            logger.warning(
+                "Failed to persist summary cache dirty markers.",
+                exc_info=True,
+            )
+
+    def _memory_is_key(self, memory_id: str) -> bool:
+        """Returns True if the memory belongs to the key tier.
+
+        Conservative on lookup failure: returns True so the user profile
+        cache is invalidated anyway.
+        """
+        try:
+            cursor = self.storage.conn.execute(
+                "SELECT memory_type FROM user_memories WHERE id = ?",
+                (memory_id,),
+            )
+            row = cursor.fetchone()
+            return bool(row) and row[0] == "key_memories"
+        except Exception:
+            return True
+
+    def _recent_summary_is_stale(self) -> bool:
+        """True if the persisted timeline is older than the max age.
+
+        The timeline embeds RELATIVE timestamps ([2 days ago], ...), so
+        a restored summary drifts out of accuracy with wall-clock time
+        even when no memory changed. Bounding the age bounds the drift;
+        only restarts beyond the max age pay one regeneration.
+        """
+        max_age_hours = config.get(
+            "user_profile.green_memories"
+            ".persisted_recent_summary_max_age_hours",
+            12,
+        )
+        ts = self.storage.get_metadata(
+            self._RECENT_MEMORIES_SUMMARY_TS_META_KEY
+        )
+        if not ts:
+            return True
+        try:
+            generated_at = datetime.fromisoformat(ts)
+        except ValueError:
+            return True
+        age = datetime.now(timezone.utc) - generated_at
+        return age > timedelta(hours=max_age_hours)
+
     def generate_user_profile_summary(
         self, top_k: Optional[int] = None
     ) -> Optional[str]:
@@ -1075,6 +1227,13 @@ class GREENMemories:
         # TODO: Boot-time memory prep is split between pybridge.create_app()
         # (`generate_user_profile_summary`) and ChatManager.__init__()
         # (`generate_recent_memories_summary`). Consider centralising later.
+        if (
+            not self._user_profile_summary_cache_dirty
+            and self._cached_user_profile_summary is not None
+        ):
+            logger.debug("Serving cached user profile summary.")
+            return self._cached_user_profile_summary
+
         logger.info("Generating narrative user profile...")
 
         def _task(llm) -> Optional[str]:
@@ -1129,6 +1288,7 @@ class GREENMemories:
                 "User profile summary could not be generated with any"
                 " configured memory LLM."
             )
+            # Leave the dirty flag set so the next call retries.
             return "User profile couldn't be generated"
 
         if result is not None:
@@ -1137,6 +1297,24 @@ class GREENMemories:
                 provider_used,
                 result[:150],
             )
+            self._cached_user_profile_summary = result
+            self._user_profile_summary_cache_dirty = False
+            try:
+                self.storage.set_metadata(
+                    self._USER_PROFILE_SUMMARY_META_KEY, result
+                )
+                self.storage.set_metadata(
+                    self._USER_PROFILE_SUMMARY_DIRTY_META_KEY, "0"
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to persist user profile summary.",
+                    exc_info=True,
+                )
+        else:
+            # Empty key store: a valid state, nothing to regenerate until
+            # a mutation marks the cache dirty again.
+            self._user_profile_summary_cache_dirty = False
 
         return result
 
@@ -1158,6 +1336,14 @@ class GREENMemories:
         Returns:
             A string containing the timeline, or None if no memories exist.
         """
+        if (
+            not self._recent_memories_summary_cache_dirty
+            and self._cached_recent_memories_summary is not None
+            and not self._recent_summary_is_stale()
+        ):
+            logger.debug("Serving cached recent memories summary.")
+            return self._cached_recent_memories_summary
+
         logger.info("Generating recent memories summary...")
 
         def _task(llm) -> Optional[str]:
@@ -1238,6 +1424,7 @@ class GREENMemories:
                 "Recent memories summary could not be generated with any"
                 " configured memory LLM."
             )
+            # Leave the dirty flag set so the next call retries.
             return "Recent memories summary couldn't be generated"
 
         if result is not None:
@@ -1246,6 +1433,28 @@ class GREENMemories:
                 provider_used,
                 result[:150],
             )
+            self._cached_recent_memories_summary = result
+            self._recent_memories_summary_cache_dirty = False
+            try:
+                self.storage.set_metadata(
+                    self._RECENT_MEMORIES_SUMMARY_META_KEY, result
+                )
+                self.storage.set_metadata(
+                    self._RECENT_MEMORIES_SUMMARY_DIRTY_META_KEY, "0"
+                )
+                self.storage.set_metadata(
+                    self._RECENT_MEMORIES_SUMMARY_TS_META_KEY,
+                    datetime.now(timezone.utc).isoformat(),
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to persist recent memories summary.",
+                    exc_info=True,
+                )
+        else:
+            # Empty store: a valid state, nothing to regenerate until a
+            # mutation marks the cache dirty again.
+            self._recent_memories_summary_cache_dirty = False
 
         return result
 
@@ -1880,6 +2089,22 @@ class GREENMemories:
             f"Processing {len(conversation_turns)} new conversation turns."
         )
         total_turns = len(conversation_turns)
+
+        # Standing context about the user for the extraction LLM. The
+        # profiles are synthesized from the store as it stands BEFORE this
+        # batch (they are regenerated by the callers after processing), so
+        # there is no within-batch self-feedback. They let the extraction
+        # LLM interpret the conversation (pronouns, roles, ongoing
+        # projects) instead of judging each snippet cold.
+        user_profile_summary = self._safe_generate_profile(
+            self.generate_user_profile_summary,
+            "user profile summary",
+        )
+        recent_memories_summary = self._safe_generate_profile(
+            self.generate_recent_memories_summary,
+            "recent memories summary",
+        )
+
         newly_created_or_updated_memories_in_batch = []
         session_update_counts = {}  # Track updates per memory_id in this session
         blacklisted_providers = set()  # Track failed providers to skip them
@@ -1902,6 +2127,8 @@ class GREENMemories:
                     newly_created_or_updated_memories_in_batch,
                     session_update_counts,
                     llm=llm,
+                    user_profile_summary=user_profile_summary,
+                    recent_memories_summary=recent_memories_summary,
                 ),
                 blacklist=blacklisted_providers,
             )
@@ -1946,6 +2173,19 @@ class GREENMemories:
             "Profile update processing loop complete. Final timestamp is set"
             " to the last message processed or attempted."
         )
+
+    def _safe_generate_profile(self, generator, label: str) -> Optional[str]:
+        """Runs a profile summary generator, failing open to None."""
+        try:
+            return generator()
+        except Exception:
+            logger.warning(
+                "Failed to generate %s for extraction context; continuing"
+                " without it.",
+                label,
+                exc_info=True,
+            )
+            return None
 
     def decay_all_memories(self, decay_factor: float = 0.998):
         """Applies a decay factor to the relevance of all memories."""
@@ -2044,6 +2284,10 @@ class GREENMemories:
                     f" ({current_updated_count} current,"
                     f" {past_updated_count} past)."
                 )
+                # Decay shifts the relevance ranking (and can drop key
+                # memories below the threshold). The timeline is recency-
+                # and content-based, so it is unaffected.
+                self._invalidate_summary_caches(key_tier=True, recent=False)
         except Exception as e:
             logger.error(f"Failed to decay memory relevance: {e}")
 
@@ -2062,6 +2306,12 @@ class GREENMemories:
                         datetime.now(timezone.utc).isoformat(),
                         memory_id,
                     ),
+                )
+            if cursor.rowcount > 0:
+                # A relevance boost re-ranks the key profile and the
+                # last_updated bump shifts the timeline's recency stamps.
+                self._invalidate_summary_caches(
+                    key_tier=self._memory_is_key(memory_id), recent=True
                 )
             return cursor.rowcount > 0
         except Exception as e:
@@ -2178,6 +2428,12 @@ class GREENMemories:
                 return None  # Should not happen if row was found
 
             logger.info(f"Updated memory {memory_id} in SQLite.")
+            self._invalidate_summary_caches(
+                key_tier=(
+                    existing_memory.get("memory_type") == "key_memories"
+                ),
+                recent=True,
+            )
 
             # Update in vector store
             if self.vector_storage:
@@ -2274,6 +2530,9 @@ class GREENMemories:
             logger.info(
                 f"Added new memory to '{target_section}' under topic: {topic}"
             )
+            self._invalidate_summary_caches(
+                key_tier=(target_section == "key_memories"), recent=True
+            )
 
             full_memory_obj = None
             # Add to vector store regardless of type for de-duplication
@@ -2327,6 +2586,8 @@ class GREENMemories:
                 logger.info(
                     f"Marked {cursor.rowcount} memories as past in SQLite."
                 )
+                if cursor.rowcount > 0:
+                    self._invalidate_summary_caches()
 
             # Step 2: Update in vector store by re-adding (upserting) with new status
             if self.vector_storage:
@@ -2400,6 +2661,8 @@ class GREENMemories:
                 logger.info(
                     f"Marked {retracted_count} memories as 'wrong' in SQLite."
                 )
+                if retracted_count > 0:
+                    self._invalidate_summary_caches()
 
                 # Store retraction reason in metadata if provided
                 if reason:
@@ -2513,6 +2776,8 @@ class GREENMemories:
                 logger.info(
                     f"Deleted {deleted_count} memories from SQLite."
                 )
+                if deleted_count > 0:
+                    self._invalidate_summary_caches()
 
             if deleted_count > 0:
                 if self.vector_storage:
@@ -2532,10 +2797,19 @@ class GREENMemories:
         batch_context_memories: List[Dict] = None,
         session_update_counts: Dict[str, int] = None,
         llm: Optional[LLMBackend] = None,
+        user_profile_summary: Optional[str] = None,
+        recent_memories_summary: Optional[str] = None,
     ) -> Optional[Dict]:
         """
         Analyzes a conversation turn, compares it with existing memories, and
         decides whether to ignore, reinforce, update, or create a memory using an LLM.
+
+        Args:
+            user_profile_summary: Narrative profile from key memories, used
+                as standing context so the extraction LLM can interpret the
+                conversation with prior knowledge of the user.
+            recent_memories_summary: Recent timeline of events and open
+                threads, same purpose.
 
         Returns:
             Optional[Dict]: The created or updated memory object, or None if no
@@ -2634,6 +2908,8 @@ class GREENMemories:
                     "conversation_snippet": conversation_snippet,
                     "existing_memories": existing_memories,
                     "candidate_topics": candidate_topics,
+                    "user_profile": user_profile_summary,
+                    "recent_memories": recent_memories_summary,
                 },
             )
             system_prompt = self.template_manager.render(
