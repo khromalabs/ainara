@@ -594,6 +594,22 @@ class ComRing extends BaseComponent {
             this.circle.style.opacity = isTypingMode ? '0.3' : '1';
         });
 
+        // Composer state migration, document→ring half (stage 3): the
+        // floating bar's input state arrives here when the view enters
+        // document mode; the embedded composer adopts it.
+        ipcRenderer.on('composer-state:from-ring', (event, state) => {
+            this.documentView.composerImportState(state);
+        });
+
+        // Deferred-restore focus (stage 3): background work landed while
+        // the app was hidden and the user returned with typing mode
+        // pending — the document surface keeps the focus, and its own
+        // composer gets the caret (the floating-bar focus-pending-input
+        // path is ring-mode only).
+        ipcRenderer.on('focus-document-composer', () => {
+            this.documentView.composerFocus();
+        });
+
         // Listen for document-view becoming empty (all items closed)
         this.documentView.addEventListener('documentview-empty', () => {
             if (!this.onAnimation) {
@@ -649,29 +665,24 @@ class ComRing extends BaseComponent {
                 this.navigateFileBrowser(path);
                 return;
             }
-            // Terminal pick: stage, dissolve the view, and summon
-            // typing mode with focus — the user is done picking and
-            // will want to type around the reference.
-            ipcRenderer.send('composer-stage', {
-                text: `${path} `,
-                terminal: true,
-            });
-            this.switchToRingView();
+            // Terminal pick: stage into the embedded composer (stage 3
+            // of the document-view composer proposal — the composer lives
+            // in this surface now) and summon typing mode with focus; the
+            // user is done picking and will want to type around the
+            // reference. The view stays: the browser dissolves by the
+            // user's hand, not by the pick.
+            this.documentView.composerStageReference(`${path} `);
         });
 
         // Current-directory chip ('pick where I am'): the terminal
-        // action for directories — same staging and dissolution as a
-        // file pick.
+        // action for directories — same staging into the embedded
+        // composer as a file pick (stage 3).
         this.documentView.addEventListener('documentview-cwd-pick', (e) => {
             const { path } = e.detail || {};
             if (!path) {
                 return;
             }
-            ipcRenderer.send('composer-stage', {
-                text: `${path} `,
-                terminal: true,
-            });
-            this.switchToRingView();
+            this.documentView.composerStageReference(`${path} `);
         });
 
         // Escape-dismissal (#26): the offer is already dissolved client-
@@ -831,6 +842,18 @@ class ComRing extends BaseComponent {
                         event.stopPropagation();
                         return;
                     }
+                    // Embedded composer (stage 3): Esc while typing in the
+                    // surface's own composer closes it (abandoning the
+                    // draft, matching the floating bar's semantics) — the
+                    // view switch waits for a second Esc. An exchange in
+                    // flight never reaches here: the mute branch above
+                    // already consumed the key.
+                    if (this.documentView.composerTyping) {
+                        this.documentView.composerClose();
+                        event.preventDefault();
+                        event.stopPropagation();
+                        return;
+                    }
                     // File browser two-staged Esc (slice 3): while a
                     // filter holds text, Esc clears it instead of
                     // closing the view — the cancel (×) equivalence,
@@ -934,10 +957,9 @@ class ComRing extends BaseComponent {
                         event.key,
                         'target=', eventPath[0]?.tagName);
                     console.log('ComRing: Entering typing mode');
-                    await this.enterTypingMode();
-                    // Send first key and trigger focus change
-                    ipcRenderer.send('typing-key-pressed', event.key);
-                    ipcRenderer.send('focus-chat-display');
+                    // First key + focus change routed per view (stage 3):
+                    // the document surface keeps both inside its own window.
+                    await this.openComposerWithText(event.key);
                     // Prevent further key handling
                     event.preventDefault();
                 }
@@ -1357,9 +1379,7 @@ class ComRing extends BaseComponent {
 
             if (text) {
                 if (this.shouldReview(text, confidence)) {
-                    await this.enterTypingMode();
-                    ipcRenderer.send('typing-key-pressed', text);
-                    ipcRenderer.send('focus-chat-display');
+                    await this.openComposerWithText(text);
                 } else {
                     await this.queueOrProcessUserMessage(text);
                 }
@@ -1621,9 +1641,7 @@ class ComRing extends BaseComponent {
                     // Handle result via existing logic
                     if (text && text.trim()) {
                         if (this.shouldReview(text, confidence)) {
-                            await this.enterTypingMode();
-                            ipcRenderer.send('typing-key-pressed', text);
-                            ipcRenderer.send('focus-chat-display');
+                            await this.openComposerWithText(text);
                             // Reset awaiting state since we are now typing
                             this.state.isAwaitingResponse = false;
                             this.circle.classList.remove('awaiting');
@@ -1675,7 +1693,29 @@ class ComRing extends BaseComponent {
         await ipcRenderer.invoke('set-typing-mode-state', true);
         // Update UI
         this.circle.style.opacity = '0.4';
-        ipcRenderer.send('enter-typing-mode');
+        // Document-view composer proposal, stage 3: in document view the
+        // input UI is the embedded composer — the floating bar stays
+        // hidden (ChatDisplayWindow is ring-mode-only now).
+        if (this.currentView === 'document' && this.documentView) {
+            await this.documentView.composerOpen();
+        } else {
+            ipcRenderer.send('enter-typing-mode');
+        }
+    }
+
+    /**
+     * Open the input surface for a review/summons payload (stage 3):
+     * document view routes the text into the embedded composer; ring mode
+     * keeps the floating-bar relay (typing-key-pressed + focus grab).
+     */
+    async openComposerWithText(text) {
+        await this.enterTypingMode();
+        if (this.currentView === 'document' && this.documentView) {
+            this.documentView.composerReceiveText(text);
+        } else {
+            ipcRenderer.send('typing-key-pressed', text);
+            ipcRenderer.send('focus-chat-display');
+        }
     }
 
     async exitTypingMode() {
@@ -2428,6 +2468,21 @@ Visit our project site at: https://ainara.app
 
     switchToRingView() {
         console.log(`[ViewTrace] switchToRingView: document/${this.docFormat} -> ring, streaming=${this.isLLMStreaming}, muted=${this.playbackMuted}`);
+        // Composer state migration (stage 3): the embedded composer's
+        // draft and history mirror back into the floating bar before the
+        // view switches — the input surface follows the user across views.
+        // A stash born of an interrupted edit earns the recovery hint.
+        if (this.documentView.composerTyping) {
+            const state = this.documentView.composerExportState();
+            if (state) {
+                ipcRenderer.send('composer-state:to-chat-display', state);
+                if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
+                    this.hasStashedDraft = true;
+                    this.showDraftRecoveryHint();
+                }
+            }
+            this.documentView.composerClose(true);
+        }
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });

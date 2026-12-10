@@ -418,6 +418,36 @@ class ChatDisplay extends BaseComponent {
                     this.textInput.focus();
                 });
 
+                // Composer state migration (document-view composer proposal,
+                // stage 3): the floating bar exports its input state when the
+                // view enters document mode, and adopts the embedded
+                // composer's state when it comes back to ring mode.
+                ipcRenderer.on('composer-state:export', () => {
+                    ipcRenderer.send('composer-state:export', {
+                        messageHistory: this.messageHistory,
+                        historyIndex: this.historyIndex,
+                        stashedDraft: this.stashedDraft,
+                        draft: this.textInput.value,
+                    });
+                });
+
+                ipcRenderer.on('composer-state:import', (e, state) => {
+                    if (!state || typeof state !== 'object') return;
+                    if (Array.isArray(state.messageHistory)) {
+                        this.messageHistory = state.messageHistory;
+                    }
+                    this.historyIndex = typeof state.historyIndex === 'number'
+                        ? state.historyIndex
+                        : this.messageHistory.length;
+                    if (state.draft) {
+                        this.stashedDraft = state.draft;
+                        this.historyIndex = this.messageHistory.length;
+                    } else if (state.stashedDraft !== null &&
+                               state.stashedDraft !== undefined) {
+                        this.stashedDraft = state.stashedDraft;
+                    }
+                });
+
                 ipcRenderer.on('hide', () => {
                     console.log('ChatDisplay: Saving message in history');
                     const text = this.textInput.value.trim();

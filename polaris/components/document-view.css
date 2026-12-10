@@ -60,6 +60,57 @@
     white-space: normal;
 }
 
+/* Embedded composer (document-view composer proposal, stage 3): soft,
+   translucent, constrained-width bar at the bottom of the document
+   surface, aligned with the document column — "everything is soft" wins
+   over a full-width bar. */
+.composer {
+    /* :host carries a transform (scale), which makes it the containing
+       block for fixed descendants: the bar anchors to the document
+       surface's own box. */
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(720px, 86%);
+    padding: 10px 14px;
+    background-color: rgba(20, 20, 20, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    box-shadow: 0 8px 30px -12px rgba(0, 0, 0, 0.8);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+    z-index: 90;
+}
+
+.composer.active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+.composer-input {
+    width: 100%;
+    padding: 4px 8px;
+    border: none;
+    background-color: transparent;
+    color: rgba(255, 255, 255, 1);
+    font-family: 'Inter', sans-serif;
+    font-size: 1.05em;
+    line-height: 1.5;
+    outline: none;
+    display: none; /* initially hidden */
+    resize: none;
+    overflow-y: hidden;
+    box-sizing: border-box;
+}
+
+.composer-input::placeholder {
+    color: rgba(255, 255, 255, 0.4);
+}
+
 :host {
     /* Position absolutely to fit inside the com-ring frame */
     position: absolute;

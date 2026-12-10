@@ -330,13 +330,21 @@ class ComRingWindow extends BaseWindow {
             this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400);
             this.isDocumentView = true;
 
-            // Explicit z-order (#19 item 8): with the ring surface no
-            // longer always-on-top, the (still always-on-top) input bar
-            // stays above the document surface by default; the moveTop
-            // keeps it deterministic.
+            // Stage 3 (document-view composer proposal): the composer now
+            // lives at the bottom of the document surface — hide the float
+            // and mirror its input state (draft + history) into the
+            // embedded composer. The z-order moveTop (#19 item 8) is
+            // obsolete: a hidden window stacks with nobody.
             const chatDisplay = this.manager.getWindow('chatDisplay');
             if (chatDisplay) {
-                chatDisplay.window.moveTop();
+                chatDisplay.exportComposerState().then((state) => {
+                    if (state && this.isDocumentView) {
+                        this.window.webContents.send('composer-state:from-ring', state);
+                    }
+                }).catch((err) => {
+                    Logger.log('ComRingWindow: composer state export failed:', err);
+                });
+                chatDisplay.window.hide();
             }
 
         } else if (args.view === 'ring' && this.isDocumentView) {

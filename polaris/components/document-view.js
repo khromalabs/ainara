@@ -29,6 +29,20 @@ class DocumentView extends BaseComponent {
         this.streamChain = Promise.resolve();
         this.streamGeneration = 0;
         this.streamLayer = null;
+        // Embedded composer (document-view composer proposal, stage 3):
+        // the input surface lives at the bottom of the document surface;
+        // ChatDisplayWindow becomes ring-mode-only. State mirrors the
+        // floating bar's semantics (input history, draft stash, staged
+        // reference) so both surfaces stay interchangeable.
+        this.composerArea = null;
+        this.composerInput = null;
+        this.composerTyping = false;
+        this.messageHistory = [];
+        this.historyIndex = 0;
+        this.stashedDraft = null;
+        this.stagedSpan = null;
+        this.stagedRef = null;
+        this.composerKeydownHandler = null;
     }
 
     async connectedCallback() {
@@ -246,6 +260,8 @@ class DocumentView extends BaseComponent {
             this.shadowRoot.appendChild(style);
 
             this.container = this.shadowRoot.querySelector('.document-container');
+
+            this.initComposer();
 
             this.hide(); // Initially hidden
 
@@ -1704,6 +1720,289 @@ class DocumentView extends BaseComponent {
                 }
             }, 500);
         }, duration * 1000 + 1000);
+    }
+
+    /**
+     * Embedded composer (document-view composer proposal, stage 3):
+     * soft, translucent, constrained-width bar at the bottom of the
+     * document surface — the classic chatbot placement, aligned with the
+     * document column. Behavior is a port of the floating bar's typing
+     * FSM (chat-display.js): Enter sends via the same process-typed-
+     * message path, Escape abandons the draft, ArrowUp/Down walk the
+     * input history with a draft stash, and a staged file-browser
+     * reference lives in ONE replaceable span. The typing-mode STATE
+     * stays with ChatDisplayWindow (main-side focus logic reads it);
+     * only the input UI is embedded here.
+     */
+    initComposer() {
+        this.composerArea = this.shadowRoot.querySelector('.composer');
+        this.composerInput = this.shadowRoot.querySelector('.composer-input');
+        if (!this.composerArea || !this.composerInput) {
+            console.error('DocumentView: composer elements not found');
+            return;
+        }
+        // Keyboard focus recovery (same pattern as chat-display): a click
+        // on the surface blurs the textarea while the window keeps OS
+        // focus — keep the textarea focused unless the user is selecting
+        // rendered content.
+        this.shadowRoot.addEventListener('mousedown', (e) => {
+            if (!this.composerTyping) return;
+            if (e.target.closest && e.target.closest('.document-item')) return;
+            if (e.target !== this.composerInput) {
+                e.preventDefault();
+            }
+        });
+        // Always-on staged-span validation: the moment the user edits over
+        // the staged reference, staging yields (chat-display semantics).
+        this.composerInput.addEventListener('input', () => {
+            this.validateStagedSpan();
+            this.autoResizeComposer();
+        });
+        this.composerInput.addEventListener('paste', () => {
+            setTimeout(() => this.autoResizeComposer(), 1);
+        });
+    }
+
+    async composerOpen() {
+        if (this.composerTyping) return;
+        this.composerTyping = true;
+        this.composerArea.classList.add('active');
+        this.composerInput.style.display = 'block';
+        this.autoResizeComposer();
+        this.composerInput.focus();
+        this.composerKeydownHandler = (e) => this.composerOnKeydown(e);
+        this.composerInput.addEventListener('keydown', this.composerKeydownHandler);
+    }
+
+    /**
+     * Close the composer. Explicit send or Escape abandons the draft
+     * (floating-bar semantics); a view switch passes keepDraft to leave
+     * the box content in place — composerExportState() has already
+     * mirrored it into the other surface.
+     */
+    async composerClose(keepDraft = false) {
+        if (!this.composerTyping) return;
+        this.composerTyping = false;
+        if (this.composerKeydownHandler) {
+            this.composerInput.removeEventListener('keydown', this.composerKeydownHandler);
+            this.composerKeydownHandler = null;
+        }
+        await electronModule.ipcRenderer.invoke('set-typing-mode-state', false);
+        this.composerArea.classList.remove('active');
+        if (!keepDraft) {
+            this.composerInput.value = '';
+            this.stashedDraft = null;
+            this.autoResizeComposer();
+        }
+        this.invalidateStagedReference();
+    }
+
+    composerOnKeydown(e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            const text = this.composerInput.value.trim();
+            if (text) {
+                this.messageHistory.push(text);
+                this.historyIndex = this.messageHistory.length;
+                this.stashedDraft = null; // draft became a history entry
+                // The staged reference is now part of the message — the
+                // framework's span ends with the send.
+                this.invalidateStagedReference();
+                // Same path the floating bar uses: the main process relays
+                // it to the com-ring renderer, which owns the conversation
+                // pipeline (commands, queueing, the user-turn echo).
+                electronModule.ipcRenderer.send('process-typed-message', text);
+                this.composerClose();
+            } else {
+                this.composerClose();
+            }
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (this.historyIndex > 0) {
+                // Leaving the draft position (end of history): stash the
+                // message being edited so ArrowDown can restore it.
+                // Never overwrite the stash with the draft currently
+                // restored from it.
+                if (this.historyIndex === this.messageHistory.length &&
+                    this.composerInput.value &&
+                    this.composerInput.value !== this.stashedDraft) {
+                    this.stashedDraft = this.composerInput.value;
+                }
+                this.historyIndex--;
+                this.composerInput.value = this.messageHistory[this.historyIndex];
+                // History recall replaces the draft wholesale.
+                this.invalidateStagedReference();
+                this.composerInput.selectionStart = this.composerInput.selectionEnd = this.composerInput.value.length;
+                this.autoResizeComposer();
+            }
+        } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (this.historyIndex < this.messageHistory.length) {
+                this.historyIndex++;
+                if (this.historyIndex < this.messageHistory.length) {
+                    this.composerInput.value = this.messageHistory[this.historyIndex];
+                } else {
+                    // Back at the draft position: restore the message that
+                    // was being edited when ArrowUp was pressed.
+                    this.composerInput.value = this.stashedDraft !== null ? this.stashedDraft : '';
+                }
+                this.invalidateStagedReference();
+                this.composerInput.selectionStart = this.composerInput.selectionEnd = this.composerInput.value.length;
+                this.autoResizeComposer();
+            } else if (this.stashedDraft !== null && !this.composerInput.value) {
+                // Already at the draft position with an emptied box:
+                // ArrowDown brings the draft back.
+                this.composerInput.value = this.stashedDraft;
+                this.invalidateStagedReference();
+                this.composerInput.selectionStart = this.composerInput.selectionEnd = this.composerInput.value.length;
+                this.autoResizeComposer();
+            }
+        }
+        // Escape is deliberately NOT handled here: the com-ring document-
+        // Escape branch owns it (composer close outranks the view switch,
+        // but an exchange-in-flight Escape must still reach the mute
+        // gesture — com-ring knows which state is live).
+    }
+
+    /**
+     * Receive injected text (first keystroke of the any-letter summons,
+     * a transcription under review, ...) — port of the floating bar's
+     * typing-key-pressed handler.
+     */
+    composerReceiveText(keyOrText) {
+        if (!this.composerTyping) {
+            this.composerOpen();
+            if (keyOrText === 'ArrowUp' || keyOrText === 'ArrowDown') {
+                this.composerOnKeydown({
+                    key: keyOrText,
+                    preventDefault: () => {},
+                });
+            } else {
+                this.composerInput.value = keyOrText;
+                // Injected text (transcription or first keystroke) is a
+                // fresh draft at the end of the history.
+                this.historyIndex = this.messageHistory.length;
+            }
+        } else {
+            this.composerInput.value += keyOrText;
+            this.historyIndex = this.messageHistory.length;
+        }
+        this.autoResizeComposer();
+        this.composerInput.focus();
+    }
+
+    /**
+     * Stage a file-browser reference into the draft (terminal pick),
+     * summoning typing mode with focus — port of the floating bar's
+     * stageReference + enter-typing-mode pair. ONE span holds the
+     * reference: re-picking replaces it if the user left it intact;
+     * user-edited text is never touched.
+     */
+    composerStageReference(text) {
+        if (!text) {
+            return;
+        }
+        if (!this.composerTyping) {
+            this.composerOpen();
+        }
+        this.validateStagedSpan();
+        const value = this.composerInput.value;
+        let start;
+        let end;
+        if (this.stagedSpan) {
+            start = this.stagedSpan.start;
+            end = this.stagedSpan.end;
+        } else {
+            start = value.length;
+            end = value.length;
+        }
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        this.composerInput.value = before + lead + text + after;
+        this.stagedSpan = {
+            start: before.length + lead.length,
+            end: before.length + lead.length + text.length,
+        };
+        this.stagedRef = text;
+        this.autoResizeComposer();
+        this.composerInput.focus();
+    }
+
+    /**
+     * The staged span is the framework's, but the draft is the user's:
+     * the moment the span no longer holds the staged reference
+     * (hand-edited around or over it, history recall), staging yields.
+     */
+    validateStagedSpan() {
+        if (!this.stagedSpan || this.stagedRef === null) {
+            return;
+        }
+        const current = this.composerInput.value.slice(
+            this.stagedSpan.start,
+            this.stagedSpan.end
+        );
+        if (current !== this.stagedRef) {
+            this.invalidateStagedReference();
+        }
+    }
+
+    invalidateStagedReference() {
+        this.stagedSpan = null;
+        this.stagedRef = null;
+    }
+
+    autoResizeComposer() {
+        const maxHeight = 200; // px
+        this.composerInput.style.height = 'auto';
+        const finalScrollHeight = this.composerInput.scrollHeight;
+        if (finalScrollHeight > maxHeight) {
+            this.composerInput.style.height = `${maxHeight}px`;
+            this.composerInput.style.overflowY = 'auto';
+        } else {
+            this.composerInput.style.height = `${finalScrollHeight}px`;
+            this.composerInput.style.overflowY = 'hidden';
+        }
+    }
+
+    composerFocus() {
+        if (!this.composerTyping) {
+            this.composerOpen();
+        }
+        this.composerInput.focus();
+    }
+
+    /**
+     * Composer state migration across view switches (stage 3): FULL
+     * history mirror — both surfaces are the same conversational input,
+     * so ArrowUp recall and the draft stash follow the user in either
+     * direction. The box content travels as the draft; on the receiving
+     * side it sits in the stash (recoverable with ArrowDown) rather than
+     * claiming the box, which stays empty until the next summons.
+     */
+    composerExportState() {
+        return {
+            messageHistory: this.messageHistory,
+            historyIndex: this.historyIndex,
+            stashedDraft: this.stashedDraft,
+            draft: this.composerInput.value,
+        };
+    }
+
+    composerImportState(state) {
+        if (!state || typeof state !== 'object') return;
+        if (Array.isArray(state.messageHistory)) {
+            this.messageHistory = state.messageHistory;
+        }
+        this.historyIndex = typeof state.historyIndex === 'number'
+            ? state.historyIndex
+            : this.messageHistory.length;
+        if (state.draft) {
+            this.stashedDraft = state.draft;
+            this.historyIndex = this.messageHistory.length;
+        } else if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
+            this.stashedDraft = state.stashedDraft;
+        }
     }
 
     clearTransientEchoes() {

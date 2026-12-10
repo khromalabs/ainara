@@ -371,7 +371,8 @@ async function appFirstInitializationTasks() {
                     // edit. Refocusing the ring here would leave the app
                     // keyboard-dead on that surface.
                     const chatDisplay = windowManager.getWindow('chatDisplay');
-                    if (chatDisplay && chatDisplay.isTypingMode) {
+                    if (chatDisplay && chatDisplay.isTypingMode &&
+                        !comRing.isDocumentView) {
                         chatDisplay.window.focus();
                         return;
                     }
@@ -389,6 +390,13 @@ async function appFirstInitializationTasks() {
                         comRing.window.setAlwaysOnTop(true);
                     }
                     comRing.focus();
+                    // Stage 3 (document-view composer proposal): typing
+                    // pending in document view — the caret belongs to the
+                    // embedded composer, not to a hidden floating bar.
+                    if (comRing.isDocumentView && chatDisplay &&
+                        chatDisplay.isTypingMode) {
+                        comRing.window.webContents.send('focus-document-composer');
+                    }
                     Logger.log('visibility-changed (active): focused comRing');
                 }
             }, 300);

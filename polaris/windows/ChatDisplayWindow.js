@@ -114,6 +114,9 @@ class ChatDisplayWindow extends BaseWindow {
         this.setupEventHandlers();
         this.isTypingMode = false;
         this.pendingRestore = false;
+        // Composer state migration (stage 3): one-shot resolve for the
+        // pending input-state export pull.
+        this.composerStateResolve = null;
 
         // #19: background STT/LLM completion must not pop this window up
         // on its own while the application is hidden (user switched to
@@ -202,6 +205,32 @@ class ChatDisplayWindow extends BaseWindow {
             this.window.focus();
             this.send('focus-pending-input');
         }
+    }
+
+    /**
+     * Pull the floating bar's input state (history, draft stash, box
+     * content) for migration into the embedded document composer (stage 3
+     * of the document-view composer proposal). Round trip to the renderer:
+     * the state lives in the chat-display component. Resolves null on
+     * timeout — migration degrades to an empty composer, never blocks the
+     * view switch.
+     */
+    exportComposerState() {
+        this.send('composer-state:export');
+        return new Promise((resolve) => {
+            const timeout = setTimeout(() => {
+                if (this.composerStateResolve) {
+                    const pending = this.composerStateResolve;
+                    this.composerStateResolve = null;
+                    pending(null);
+                }
+            }, 750);
+            this.composerStateResolve = (state) => {
+                clearTimeout(timeout);
+                this.composerStateResolve = null;
+                resolve(state);
+            };
+        });
     }
 
     setupEventHandlers() {
@@ -314,6 +343,20 @@ class ChatDisplayWindow extends BaseWindow {
             if (comRing) {
                 comRing.window.webContents.send('draft-stashed');
             }
+        });
+
+        // Composer state migration (document-view composer proposal,
+        // stage 3): the renderer answers the export pull; an import from
+        // the document surface is forwarded into the floating bar's
+        // chat-display component.
+        ipcMain.on('composer-state:export', (event, state) => {
+            if (this.composerStateResolve) {
+                this.composerStateResolve(state);
+            }
+        });
+
+        ipcMain.on('composer-state:to-chat-display', (event, state) => {
+            this.send('composer-state:import', state);
         });
 
         ipcMain.on('focus-chat-display', () => {
