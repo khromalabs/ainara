@@ -70,18 +70,18 @@
        surface's own box. */
     position: fixed;
     bottom: 12px;
-    left: 50%;
+    left: 49.5%;
     transform: translateX(-50%);
-    width: min(720px, 86%);
+    width: 94%;
     padding: 10px 14px;
     background-color: rgba(20, 20, 20, 0.55);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
-    box-shadow: 0 8px 30px -12px rgba(0, 0, 0, 0.8);
+    box-shadow: rgba(0, 0, 0, 0.8) 0px 8px 30px -12px;
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transition: opacity 0.25s ease;
+    transition: opacity 0.35s;
     z-index: 90;
 }
 
@@ -94,14 +94,17 @@
 .composer-input {
     width: 100%;
     padding: 4px 8px;
-    border: none;
+    border-width: medium;
+    border-style: none;
+    border-color: currentcolor;
+    border-image: initial;
     background-color: transparent;
-    color: rgba(255, 255, 255, 1);
-    font-family: 'Inter', sans-serif;
-    font-size: 1.05em;
+    color: rgb(255, 255, 255);
+    font-family: Inter, sans-serif;
+    font-size: 1.55em;
     line-height: 1.5;
     outline: none;
-    display: none; /* initially hidden */
+    display: none;
     resize: none;
     overflow-y: hidden;
     box-sizing: border-box;
@@ -117,7 +120,7 @@
     top: 40px;
     left: 40px;
     right: 40px;
-    bottom: 170px; /* Leave space for the ring at the bottom */
+    bottom: 160px; /* Leave space for the ring at the bottom */
     /* background-color: rgba(30, 30, 30, 0.9); */
     color: #d4d4d4;
     font-family: 'Menlo', 'Consolas', monospace;
