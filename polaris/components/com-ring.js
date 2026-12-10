@@ -1169,6 +1169,23 @@ class ComRing extends BaseComponent {
         };
         // Watchdog: a lost animation-completed must not stall the stream.
         const watchdog = setTimeout(finish, fastDuration * 1000 + 2000);
+        // Document view (document-view composer proposal, stage 2): the
+        // fast reveal happens in-surface, same-renderer — no llm-stream
+        // round trip, and the reveal promise IS the backpressure signal.
+        if (this.currentView === 'document' && this.documentView) {
+            const text = this.sanitizeText(content);
+            if (text) {
+                this.documentView
+                    .showStreamReveal(text, fastDuration, messageId)
+                    .then(finish, finish);
+                this.mutedStreamActive = true;
+                this.mutedStreamRelease = finish;
+                return;
+            }
+            clearTimeout(watchdog);
+            finish();
+            return;
+        }
         ipcRenderer.on('animation-completed', onCompleted);
         this.mutedStreamActive = true;
         this.mutedStreamRelease = finish;
@@ -2671,8 +2688,38 @@ Visit our project site at: https://ainara.app
                     this.animationTimeouts.set(messageId, timeout);
                 });
 
-                // Send the message to chat display
-                ipcRenderer.send('llm-stream', event);
+                // Document view routes the reveal to the in-surface stream
+                // layer (document-view composer proposal, stage 2): the
+                // karaoke happens in the document window, same-renderer, and
+                // resolves the SAME animation promise when the reveal
+                // completes — no cross-window round trip. Ring mode keeps
+                // the floating ChatDisplay bar.
+                const streamText = (content && content.content &&
+                    typeof content.content.content === 'string')
+                    ? this.sanitizeText(content.content.content)
+                    : '';
+                if (this.currentView === 'document' && this.documentView &&
+                    streamText) {
+                    this.pendingAnimations.set(messageId, true);
+                    this.documentView
+                        .showStreamReveal(
+                            streamText,
+                            content.content.flags &&
+                                content.content.flags.duration,
+                            messageId
+                        )
+                        .then(() => {
+                            this.pendingAnimations.set(messageId, false);
+                            const resolver = this.animationResolvers.get(messageId);
+                            if (resolver) {
+                                this.animationResolvers.delete(messageId);
+                                resolver();
+                            }
+                        })
+                        .catch(() => {});
+                } else {
+                    ipcRenderer.send('llm-stream', event);
+                }
 
                 // Add animation promise to the list
                 promises.push(animationPromise);

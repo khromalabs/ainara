@@ -1,3 +1,65 @@
+/* Ephemeral karaoke stream layer (document-view composer proposal,
+   stage 2): floating lines over the document surface, in-window — same
+   reveal semantics as the ChatDisplay float, only the hosting changes. */
+.stream-overlay {
+    /* :host carries a transform (scale), which makes it the containing
+       block for fixed descendants: the overlay anchors to the document
+       surface's own box and does not scroll away with its content. */
+    position: fixed;
+    left: 56px;
+    right: 56px;
+    bottom: 188px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 100;
+}
+
+.stream-line {
+    font-family: 'Inter', sans-serif;
+    font-size: 1.1em;
+    line-height: 1.4;
+    padding: 6px 14px;
+    letter-spacing: 1px;
+    font-weight: 300;
+    background-color: rgba(0, 0, 0, 0.5);
+    border-radius: 10px;
+    color: rgba(120, 200, 255, 1);
+    text-shadow: 0 0 10px rgba(120, 200, 255, 0.5),
+                 0 0 20px rgba(120, 200, 255, 0.3),
+                 2px 2px 6px rgba(0, 0, 0, 1),
+                 1px 1px 4px rgba(0, 0, 0, 1);
+    display: inline-block;
+    white-space: normal;
+    box-sizing: border-box;
+    max-width: 100%;
+    transition: all 1s ease-out;
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.stream-line.fading {
+    opacity: 0;
+    transform: translateY(-30px);
+}
+
+.stream-line .character {
+    display: inline-block;
+    opacity: 0;
+    transition: opacity 0.1s ease-out;
+}
+
+.stream-line .character.visible {
+    opacity: 1;
+}
+
+.stream-line .word {
+    display: inline-block;
+    white-space: normal;
+}
+
 :host {
     /* Position absolutely to fit inside the com-ring frame */
     position: absolute;

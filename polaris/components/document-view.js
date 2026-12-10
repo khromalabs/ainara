@@ -19,6 +19,16 @@ class DocumentView extends BaseComponent {
         super();
         this.isVisible = false;
         this.selectedText = null;
+        // In-surface karaoke stream (document-view composer proposal,
+        // stage 2): ephemeral floating lines over the document surface,
+        // replacing the external ChatDisplay float as the answer's visual
+        // trace in document view. Serialized reveals (#19 item 3 pattern
+        // from chat-display): chunks arriving while playback is muted skip
+        // the com-ring TTS queue, so reveals are chained here to keep
+        // phrases appearing one after another instead of all at once.
+        this.streamChain = Promise.resolve();
+        this.streamGeneration = 0;
+        this.streamLayer = null;
     }
 
     async connectedCallback() {
@@ -1567,6 +1577,133 @@ class DocumentView extends BaseComponent {
         } else {
             contentArea.querySelector('.streaming-indicator')?.remove();
         }
+    }
+
+    /**
+     * Ephemeral karaoke stream layer (document-view composer proposal,
+     * stage 2). Same reveal semantics as the ChatDisplay float — words
+     * split into character spans, speed derived from flags.duration,
+     * lines dissolving as spoken — only the HOSTING changes: in-window,
+     * never interacting with focus, never leaving the document surface.
+     * Returns a promise that resolves when the reveal completes; com-ring
+     * uses it as backpressure (TTS sequencing and the muted fast-karaoke
+     * queue) instead of the cross-window animation-completed round trip.
+     */
+    showStreamReveal(text, duration, messageId) {
+        if (!text) {
+            return Promise.resolve();
+        }
+        const layer = this.ensureStreamLayer();
+        const generation = this.streamGeneration;
+        const run = this.streamChain.then(() => {
+            // A generation bump since this was queued supersedes it
+            if (generation !== this.streamGeneration) return;
+            // Chunks without a TTS duration (non-audio paths) fall back to
+            // reading-rate pacing instead of an immediately-fading NaN timer.
+            // Same constants as com-ring's fastStreamDuration() and
+            // chat-display's queueAIAnimation(): ~30 chars/s, 0.25s floor.
+            const safeDuration = (typeof duration === 'number' && duration > 0)
+                ? duration
+                : Math.min(5, Math.max(0.25, text.length / 30));
+            const line = this.buildStreamLine(text, messageId);
+            layer.appendChild(line);
+            return this.runStreamReveal(line, safeDuration);
+        });
+        this.streamChain = run.catch(() => {});
+        return run;
+    }
+
+    ensureStreamLayer() {
+        if (this.streamLayer && this.streamLayer.isConnected) {
+            return this.streamLayer;
+        }
+        this.streamLayer = document.createElement('div');
+        this.streamLayer.className = 'stream-overlay';
+        this.shadowRoot.appendChild(this.streamLayer);
+        return this.streamLayer;
+    }
+
+    // Port of chat-display's animated-message builder: markdown parsed,
+    // split into words, each word into character spans the reveal loop can
+    // light up one by one. HTML-bearing words (markdown formatting) keep
+    // their element structure so bold/italic reveal with their text.
+    buildStreamLine(text, messageId) {
+        const line = document.createElement('div');
+        line.className = 'stream-line';
+        if (messageId) {
+            line.dataset.messageId = messageId;
+        }
+        const parsedText = this.parseMarkdown(text);
+        const parts = parsedText.split(/(\s+)/);
+        parts.forEach(part => {
+            if (part.length === 0) return;
+            if (part.match(/\s+/)) {
+                line.appendChild(document.createTextNode(part));
+                return;
+            }
+            const wordSpan = document.createElement('span');
+            wordSpan.className = 'word';
+            if (/<[^>]*>/g.test(part)) {
+                const tempContainer = document.createElement('div');
+                tempContainer.innerHTML = part;
+                this.processNodesForAnimation(tempContainer, wordSpan);
+            } else {
+                [...part].forEach(char => {
+                    const span = document.createElement('span');
+                    span.className = 'character';
+                    span.textContent = char;
+                    wordSpan.appendChild(span);
+                });
+            }
+            line.appendChild(wordSpan);
+        });
+        return line;
+    }
+
+    // Port of chat-display's processNodesForAnimation: flatten parsed
+    // markdown nodes into the word span, preserving inline formatting
+    // elements while exposing every character for the karaoke reveal.
+    processNodesForAnimation(container, targetElement) {
+        Array.from(container.childNodes).forEach(node => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                [...node.textContent].forEach(char => {
+                    const span = document.createElement('span');
+                    span.className = 'character';
+                    span.textContent = char;
+                    targetElement.appendChild(span);
+                });
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                const wrapper = document.createElement(node.tagName);
+                Array.from(node.attributes).forEach(attr => {
+                    wrapper.setAttribute(attr.name, attr.value);
+                });
+                this.processNodesForAnimation(node, wrapper);
+                targetElement.appendChild(wrapper);
+            }
+        });
+    }
+
+    async runStreamReveal(line, duration) {
+        const characters = line.querySelectorAll('.character');
+        const charDelay = duration / Math.max(characters.length, 1);
+        for (const char of characters) {
+            const timeout = setTimeout(() => {
+                char.classList.add('visible');
+            }, charDelay * 1000);
+            await new Promise(resolve => setTimeout(resolve, charDelay * 1000));
+            clearTimeout(timeout);
+        }
+        // The reveal is complete (all characters visible) — this is where
+        // the floating bar's animation-completed used to fire. The line
+        // then dissolves on its own timer, exactly like the float's.
+        setTimeout(() => {
+            line.classList.add('fading');
+            setTimeout(() => {
+                if (line.parentNode) {
+                    line.remove();
+                }
+            }, 500);
+        }, duration * 1000 + 1000);
     }
 
     clearTransientEchoes() {
