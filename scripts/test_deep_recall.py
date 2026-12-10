@@ -295,6 +295,42 @@ def test_happy_path():
         for c in llm.calls for m in c))
 
 
+BATCHED_CALLS = TOOL_LOGS + TOOL_MEMS
+# Handles are one sequential registry counter in execution order: the
+# batched log hit registers first (L:1), the memory hit second (M:2).
+# Under the old keep-only-the-last behavior the log call never
+# executed, [L:1] was never registered and this digest was rejected
+# as fabricated — the test pins the faithful-execution fix.
+FINAL_BATCHED = (
+    "# Digest: solar panel installation\n"
+    "The roof needed reinforcement first [L:1]."
+    " User installed 6 solar panels in March 2024 [M:2].\n\n"
+    "Known gaps: no later maintenance records found."
+)
+
+
+def test_batched_tool_calls():
+    print("[run: batched tool calls all execute]")
+    script = [BATCHED_CALLS, f"<final>{FINAL_BATCHED}</final>"]
+    engine, llm, chat_mem = build_engine(
+        script, memories=[MEM1], entries=[LOG1],
+    )
+    result = engine.run("solar panel installation")
+    check("success in 2 turns",
+          bool(result) and result["success"] is True
+          and result["turns"] == 2)
+    check("first batched call executed (log search ran)",
+          "~solar" in chat_mem.queries)
+    check("second batched call executed (memory evidence returned)",
+          any("[M:2]" in m["content"] for m in llm.calls[1]))
+    check("one TOOL RESULT message per batched call",
+          sum(1 for m in llm.calls[1]
+              if m["content"].startswith("TOOL RESULT:")) == 2)
+    check("handles from both corpora accepted and expanded",
+          "[L:log-77 @ 2024-03-12T10:00:00]" in result["digest"]
+          and "[M:mem-001]" in result["digest"])
+
+
 def test_exact_mode_and_window_bounds():
     print("[run: exact mode + window bounds]")
     engine, llm, chat_mem = build_engine(
@@ -731,6 +767,7 @@ def test_evidence_budget_and_grace():
 def main():
     test_core_skill_adapter()
     test_happy_path()
+    test_batched_tool_calls()
     test_exact_mode_and_window_bounds()
     test_timeframe_passthrough()
     test_protocol_recovery_and_failures()

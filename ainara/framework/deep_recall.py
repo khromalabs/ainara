@@ -550,14 +550,22 @@ class DeepRecallEngine:
                 return {"success": True, "digest": attempt.expand(digest),
                         "turns": turn + 1}
 
-            match = None
-            for match in _TOOL_RE.finditer(text):
-                pass  # keep the LAST tool call if several appear
-            if match is not None:
-                call_payload = match.group(1)
-            else:
-                call_payload = _bare_tool_json(text)
-            if call_payload is None:
+            # Faithful execution, not salvage: a response may batch
+            # several <tool> calls (the atomic-split strategy — one
+            # search per fact). Execute ALL of them, in order, each
+            # with its own TOOL RESULT message. Keeping only the last
+            # call silently discarded real searches (2026-12-10:
+            # a batched search_memories was lost while the preceding
+            # window_overview executed), and forced the split strategy
+            # to cost one turn per element. All calls still pass the
+            # same budget gates; malformed JSON per call degrades to
+            # the unknown-tool error observation, as before.
+            call_payloads = [m.group(1) for m in _TOOL_RE.finditer(text)]
+            if not call_payloads:
+                salvaged = _bare_tool_json(text)
+                if salvaged is not None:
+                    call_payloads = [salvaged]
+            if not call_payloads:
                 nudges += 1
                 if nudges > 2:
                     logger.warning(
@@ -568,40 +576,42 @@ class DeepRecallEngine:
                 messages.append({"role": "user", "content": _NUDGE_NOTE})
                 continue
 
-            try:
-                call = json.loads(call_payload)
-                name = call.get("name")
-                args = call.get("args") or {}
-                if not isinstance(args, dict):
-                    args = {}
-            except json.JSONDecodeError:
-                name, args = None, {}
-            observation = self._execute_tool(
-                name, args, tool_calls, attempt,
-                budget_exhausted=evidence_exhausted,
-            )
-            evidence = _clip(observation, MAX_OBS_CHARS)
-            attempt.evidence_chars += len(evidence)
+            for call_payload in call_payloads:
+                try:
+                    call = json.loads(call_payload)
+                    name = call.get("name")
+                    args = call.get("args") or {}
+                    if not isinstance(args, dict):
+                        args = {}
+                except json.JSONDecodeError:
+                    name, args = None, {}
+                observation = self._execute_tool(
+                    name, args, tool_calls, attempt,
+                    budget_exhausted=evidence_exhausted,
+                )
+                evidence = _clip(observation, MAX_OBS_CHARS)
+                attempt.evidence_chars += len(evidence)
+                messages.append({
+                    "role": "user",
+                    "content": "TOOL RESULT:\n" + evidence,
+                })
+                tool_msg_indices.append(len(messages) - 1)
+                # Ledger trim: older evidence collapses to its header
+                # line so the resent transcript stays O(evidence
+                # budget), not O(breadth x turns). Citation handles
+                # remain valid — they live in the attempt registry,
+                # not in the messages.
+                while len(tool_msg_indices) > EVIDENCE_LEDGER_KEEP:
+                    idx = tool_msg_indices.pop(0)
+                    messages[idx]["content"] = (
+                        messages[idx]["content"].split("\n", 1)[0]
+                        + "\n[…collapsed to bound context; evidence"
+                        " gathered here remains cited and valid:"
+                        f" {attempt.handle_list()}]"
+                    )
             evidence_exhausted = (
                 attempt.evidence_chars >= MAX_EVIDENCE_CHARS
             )
-            messages.append({
-                "role": "user",
-                "content": "TOOL RESULT:\n" + evidence,
-            })
-            tool_msg_indices.append(len(messages) - 1)
-            # Ledger trim: older evidence collapses to its header line
-            # so the resent transcript stays O(evidence budget), not
-            # O(breadth x turns). Citation handles remain valid — they
-            # live in the attempt registry, not in the messages.
-            while len(tool_msg_indices) > EVIDENCE_LEDGER_KEEP:
-                idx = tool_msg_indices.pop(0)
-                messages[idx]["content"] = (
-                    messages[idx]["content"].split("\n", 1)[0]
-                    + "\n[…collapsed to bound context; evidence"
-                    " gathered here remains cited and valid:"
-                    f" {attempt.handle_list()}]"
-                )
 
         # Grace repair turn (once, bounded): a digest synthesized at
         # the budget boundary and rejected for citation handles or
