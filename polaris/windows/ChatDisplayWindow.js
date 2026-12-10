@@ -35,7 +35,13 @@ class ChatDisplayWindow extends BaseWindow {
                 // Defensive z-order (#19 item 8): if the ComRing is in
                 // document view, both windows are alwaysOnTop and relative
                 // stacking is OS-dependent — keep the input bar on top.
-                chatDisplay.window.moveTop();
+                // Document-view composer proposal, stage 1: in document
+                // view this float must not fight for stacking or focus —
+                // the guard keeps it passive there.
+                const comRing = manager.getWindow('comRing');
+                if (!(comRing && comRing.isDocumentView)) {
+                    chatDisplay.window.moveTop();
+                }
                 if (chatDisplay) {
                     chatDisplay.send('ready-for-transcription');
                     if (chatDisplay.isTypingMode) {
@@ -144,12 +150,31 @@ class ChatDisplayWindow extends BaseWindow {
     }
 
     /**
+     * True while the ComRing is in document view. In that mode the
+     * floating bar is a guest, not a surface: it must never pop up, grab
+     * focus or fight the z-order (document-view composer proposal,
+     * stage 1). Ring mode keeps the current behavior untouched.
+     */
+    isDocumentViewActive() {
+        const comRing = this.manager && this.manager.getWindow('comRing');
+        return !!(comRing && comRing.isDocumentView);
+    }
+
+    /**
      * Show the window only if the application is visible; otherwise defer.
      * (#19) STT/LLM completion while the user has abandoned the application
      * must not surface this window alone, without the ComRing. The next
      * visibility restore handles the deferred reveal.
+     *
+     * Stage 1 of the document-view composer proposal: in document view this
+     * window is never summoned by streaming or typing relays at all — the
+     * known temporary cost is that streaming has no visible text trace in
+     * document view until the in-surface stream layer (stage 2) exists.
      */
     showOrDefer() {
+        if (this.isDocumentViewActive()) {
+            return;
+        }
         if (this.manager && !this.manager.isAnyVisible()) {
             this.pendingRestore = true;
             return;
@@ -165,6 +190,13 @@ class ChatDisplayWindow extends BaseWindow {
      * next question ready) applies — matching the uninterrupted flow.
      */
     restoreAfterBackgroundWork() {
+        // Stage 1 (document-view composer proposal): the deferred reveal
+        // surfaces the floating bar only in ring mode; in document view the
+        // content stays in the hidden renderer and the ComRing's own
+        // visibility restore brings the document surface back.
+        if (this.isDocumentViewActive()) {
+            return;
+        }
         this.show();
         if (this.isTypingMode) {
             this.window.focus();
@@ -285,6 +317,12 @@ class ChatDisplayWindow extends BaseWindow {
         });
 
         ipcMain.on('focus-chat-display', () => {
+            // Stage 1 (document-view composer proposal): no focus grab from
+            // the float while a document surface is up — the peer window
+            // keeps the focus it has.
+            if (this.isDocumentViewActive()) {
+                return;
+            }
             Logger.log('ChatDisplayWindow: Focusing window');
             this.showOrDefer();
             if (this.window.isVisible()) {
