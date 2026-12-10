@@ -1002,13 +1002,8 @@ class ComRing extends BaseComponent {
             }
             const isTypingMode = await ipcRenderer.invoke('get-typing-mode-state');
             if (!isTypingMode) {
-                await this.enterTypingMode();
-                let clipboardText = electron.clipboard.readText();
-                ipcRenderer.send(
-                    'typing-key-pressed',
-                    clipboardText
-                );
-                ipcRenderer.send('focus-chat-display');
+                const clipboardText = electron.clipboard.readText();
+                await this.openComposerWithText(clipboardText);
                 event.preventDefault();
             }
         });

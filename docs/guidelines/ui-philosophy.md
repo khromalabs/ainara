@@ -59,12 +59,19 @@ When there is something to exchange — a question, a response, a document — t
 surface appears on demand and dissolves when the exchange is over.
 
 - **Summoning input is zero-cost**: pressing any letter or number key brings
-  up the text input bar immediately, with a generously sized typeface. There
-  is no button to find, no field to click. Typing intent is enough.
+  up the text input immediately, with a generously sized typeface. There
+  is no button to find, no field to click. Typing intent is enough. In ring
+  mode the input is the floating bar; in document view it is the composer
+  embedded at the bottom of the surface itself — one view mode, one window.
 - **Chat history** (Tab from the ring) brings the recent conversation into
   view, styled as the same soft surface.
 - **Document view** renders longer content (including Nexus skill results) as
-  a readable, shareable-looking document.
+  a readable, shareable-looking document. It is a peer, app-like surface, not
+  an overlay: once open it survives blur, and its composer and its karaoke
+  stream live inside its own window — nothing always-on-top hovers over the
+  app the user deliberately switched to. The input state (draft stash,
+  history) follows the user across view switches, so the two surfaces are
+  interchangeable as conversation input.
 
 ## Design principles
 
@@ -126,9 +133,11 @@ looks at the screen should still be able to have a complete exchange.
 
 When the assistant's speech *is* visualized, it appears as karaoke-style text
 that flows upward and disappears as soon as the spoken expression ends. This
-is the voice's only visual trace — **in every view mode**: the chat history
-window shows the same floating lines over its "Answering" badge rather than
-a second, persistent rendering of the answer, because the log is a record of
+is the voice's only visual trace — **in every view mode**: in ring mode the
+floating chat surface shows the lines; in document view they render inside
+the document surface itself (over the content, above the composer), never as
+a second window and never as a persistent rendering of the answer, because
+the log is a record of
 the conversation, not a parallel chat surface. The trace's ephemerality is
 deliberate: speech in a real conversation leaves no residue, so neither
 should its visualization. The spoken words are not log entries to be scrolled
@@ -178,8 +187,9 @@ mechanisms.
 
 | Input | Effect |
 | --- | --- |
-| Any letter / number key | Enters typing mode; input bar appears with generous font |
-| Escape (in typing mode) | Closes the input bar |
+| Any letter / number key | Enters typing mode; the input surface appears with generous font — the floating bar in ring mode, the embedded composer in document view |
+| Escape (in typing mode) | Closes the input surface (draft abandoned) |
+| Escape (document view, composer open, idle) | Closes the composer; the view switch waits for a second Escape |
 | Escape (ring or document view, response in flight) — press | Mutes reproduction: TTS stops, the answer keeps streaming as fast karaoke, and lands complete in the chat history when generation ends |
 | Escape (ring or document view, response in flight) — hold | Stops message reproduction: TTS and karaoke both stop; the answer still completes into the chat history, unmarked |
 | Escape (ring, idle) | Hides all windows |

@@ -11,8 +11,8 @@ defense actually work, and the non-obvious traps found while debugging them
 
 | Window | Role | Notes |
 | --- | --- | --- |
-| `ComRingWindow` | Ambient presence, PTT, keyboard router | Owns the global keydown handling when focused; forwards text/keys to ChatDisplay |
-| `ChatDisplayWindow` | Conversation surface + review input bar | Transparent, always-on-top, click-through except while typing mode is active |
+| `ComRingWindow` | Ambient presence, PTT, keyboard router, document surface host | Owns the global keydown handling when focused; routes text/keys per view mode (floating bar in ring, embedded composer in document view). Hosts the `<document-view>` element |
+| `ChatDisplayWindow` | Ring-mode conversation float + review input bar | Transparent, always-on-top, click-through except while typing mode is active. **Ring-mode-only**: hidden whenever the ComRing is in document view |
 | `SentinelWindow`, `SplashWindow`, ... | Auxiliary | Standard lifecycle |
 
 All application windows plug into `WindowManager` (`showAll`/`hideAll`,
@@ -67,9 +67,14 @@ Rules:
 
 ## Typing mode
 
-Typing mode = the ChatDisplay input bar is the active editing surface (STT
-review, typed input). Known state of the world (evidence for the #20 Phase 3
-FSM refactor — do not build on these quirks):
+Typing mode = an input surface is the active editing surface (STT review,
+typed input). Which surface depends on the view mode: the floating bar
+(`ChatDisplayWindow`) in ring mode, the composer embedded at the bottom of
+the document surface (`<document-view>`) in document view. Both drive the
+SAME main-side state (`set-typing-mode-state`), so the main-process focus
+logic (`chatDisplay.isTypingMode`) works unchanged across views. Known state
+of the world (evidence for the #20 Phase 3 FSM refactor — do not build on
+these quirks):
 
 - There are **two sources of truth**: main-side `ChatDisplayWindow.isTypingMode`
   and the renderers' own state. They can (and do) diverge.
@@ -83,9 +88,10 @@ FSM refactor — do not build on these quirks):
 - `exit-typing-mode` has multiple handlers across windows with unclear
   ownership.
 
-## Input history (ChatDisplay input bar)
+## Input history (ChatDisplay input bar / document composer)
 
-The history (`messageHistory` / `historyIndex`) behaves like a shell:
+Both input surfaces behave like a shell, with identical semantics
+(`messageHistory` / `historyIndex`):
 
 - **The in-progress draft is an implicit slot at the end of the history.**
   `ArrowUp` leaving the draft position stashes the edited text
@@ -107,6 +113,57 @@ The history (`messageHistory` / `historyIndex`) behaves like a shell:
 - Blur does not lose the draft: hide pushes it to history, and the ring
   flashes the transient `↑ recover previous text` hint (gated by
   `ui.educationalHints`).
+- **State migrates across view switches** (full history mirror): entering
+  document view exports the floating bar's state (history, index, draft
+  stash, box content) into the embedded composer before the bar hides;
+  returning to ring mode reverses the migration. The box content travels as
+  the draft and sits in the receiving side's stash (recoverable with
+  ArrowDown) rather than claiming the box. The export is a renderer round
+  trip through the main process with a timeout — migration degrades to an
+  empty composer, never blocks the view switch.
+
+## Document view: a self-contained surface
+
+**One view mode = one window.** The floating two-window model is designed
+for ring mode and stays there; document view is a peer, app-like surface
+(blur-surviving, not always-on-top), and a second always-on-top float
+hovering over it — or over the app the user deliberately switched to — is
+architecturally incoherent. Consequences, all inside the ComRing renderer
+(`com-ring.js` hosts the `<document-view>` element; stream events already
+terminate there, so no new windows and no new IPC paths exist):
+
+- **The composer is embedded** at the bottom of the document surface — soft,
+  translucent, constrained-width bar aligned with the document column
+  ("everything is soft" wins over a full-width bar). `ChatDisplayWindow`
+  hides on entering document view (`ComRingWindow.applyViewMode`) and its
+  stage-1-era defensive gates are gone: every stream/typing sender is
+  view-gated in the com-ring renderer.
+- **The karaoke stream renders in-window** (`.stream-overlay` ephemeral
+  layer in `document-view.js`): same reveal semantics and speed derivation
+  (`flags.duration`, reading-rate fallback) as the float, lines dissolving
+  as spoken — the record-vs-speech philosophy is unchanged, only the
+  hosting. Streaming inline into the chat-history log was rejected: the log
+  is a record, not a parallel chat surface.
+- **Routing is per-view, in `com-ring.js`**: the normal TTS-sequenced path
+  resolves the same animation promise from the in-surface reveal (no
+  cross-window round trip); the muted fast-karaoke queue
+  (`streamChunkFast`) uses the reveal promise itself as backpressure.
+  Ring mode keeps the float.
+- **Typing relays reroute per view** (`openComposerWithText`): the
+  any-letter summons, paste summons, transcription review and staged file
+  references all feed the embedded composer in document view, and the float
+  relay (`typing-key-pressed` + `focus-chat-display`) in ring mode. The
+  "type anywhere" magic stays an ambient ring behavior: in document view
+  the surface must be focused to capture typing — it is a peer window the
+  user summons with F1.
+- **Escape in document view** resolves by context, in order: exchange in
+  flight → the mute gesture; pending consent card → dismissal; composer
+  open → close the composer (the view switch waits); browser filters with
+  text → clear them; otherwise → back to the ring.
+- **Background completion** never grabs focus: streamed text lands in the
+  possibly-unfocused document surface with no summons (the float's
+  focus-grab paths are ring-mode only); the `pendingRestore` deferral stays
+  only for the whole-app-hidden case.
 
 ## Push-to-talk release defense (#19 item 5)
 
@@ -163,7 +220,10 @@ history. Navigation runs out-of-band; the current directory is staged
 in a chip below the filter (click, or Shift+Enter) and file rows are
 the terminal actions that write a plain-path reference into the
 composer draft (one replaceable span — re-picking supersedes it, the
-user's own text is never touched) and dissolve the view. **Esc =
+user's own text is never touched) and summon typing mode with focus.
+Since the composer is embedded in the document surface, a terminal
+pick keeps the view up — the browser dissolves by the user's hand
+(its own × or Escape), not by the pick. **Esc =
 cancel**: surface-wide, while either filter holds text the first Esc
 clears them (the × equivalence) and only a second Esc closes the view.
 Two tier-owned filters: directories on top (fuzzy over the current
