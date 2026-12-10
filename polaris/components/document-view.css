@@ -74,7 +74,7 @@
     transform: translateX(-50%);
     width: 94%;
     padding: 10px 14px;
-    background-color: rgba(20, 20, 20, 0.55);
+    background-color: rgba(20, 20, 20, 0.7);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     box-shadow: rgba(0, 0, 0, 0.8) 0px 8px 30px -12px;
@@ -101,7 +101,7 @@
     background-color: transparent;
     color: rgb(255, 255, 255);
     font-family: Inter, sans-serif;
-    font-size: 1.55em;
+    font-size: 1.45em;
     line-height: 1.5;
     outline: none;
     display: none;
@@ -120,7 +120,7 @@
     top: 40px;
     left: 40px;
     right: 40px;
-    bottom: 160px; /* Leave space for the ring at the bottom */
+    bottom: 165px; /* Leave space for the ring at the bottom */
     /* background-color: rgba(30, 30, 30, 0.9); */
     color: #d4d4d4;
     font-family: 'Menlo', 'Consolas', monospace;
