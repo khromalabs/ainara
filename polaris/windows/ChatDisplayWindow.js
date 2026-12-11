@@ -159,11 +159,33 @@ class ChatDisplayWindow extends BaseWindow {
      * senders are view-gated in the com-ring renderer.
      */
     showOrDefer() {
+        if (this.isDocumentViewActive()) {
+            // Authoritative main-side gate (document-view composer proposal,
+            // stage 3): this window is ring-mode-only and the embedded
+            // composer owns the input surface in document view. The senders
+            // gate by the renderer's currentView, but the view switch is
+            // asynchronous (IPC + resize animation) — an event that crossed
+            // the switch must never pop the float over the document surface.
+            return;
+        }
         if (this.manager && !this.manager.isAnyVisible()) {
             this.pendingRestore = true;
             return;
         }
         this.show();
+    }
+
+    /**
+     * True while the ring window is expanded as a document view: the
+     * floating bar must stay hidden and every surface interaction routes
+     * to the embedded composer.
+     */
+    isDocumentViewActive() {
+        if (!this.manager) {
+            return false;
+        }
+        const comRing = this.manager.getWindow('comRing');
+        return !!(comRing && comRing.isDocumentView);
     }
 
     /**
@@ -174,6 +196,14 @@ class ChatDisplayWindow extends BaseWindow {
      * next question ready) applies — matching the uninterrupted flow.
      */
     restoreAfterBackgroundWork() {
+        if (this.isDocumentViewActive()) {
+            // Document view: the float stays hidden (ring-mode-only). The
+            // transcript already lives in this hidden renderer and the
+            // shared 'active' handler routes a pending review focus to the
+            // embedded composer (focus-document-composer); surfacing it
+            // again belongs to the next ring-mode restore.
+            return;
+        }
         this.show();
         if (this.isTypingMode) {
             this.window.focus();
@@ -266,6 +296,22 @@ class ChatDisplayWindow extends BaseWindow {
 
         ipcMain.on('llm-stream', (event, text) => {
             Logger.log('ChatDisplayWindow: Chat response received:', JSON.stringify(text));
+            if (this.isDocumentViewActive()) {
+                // The sender's view gate lives in the com-ring renderer and
+                // can lose to the async view switch: a chunk routed while
+                // the ring was still current arrives here after the
+                // document surface took over. Reroute it to the in-surface
+                // karaoke layer instead of revealing it in this hidden
+                // window — the answer's visual trace follows the view, and
+                // the float never pops over the document surface.
+                const comRing = this.manager.getWindow('comRing');
+                if (comRing) {
+                    comRing.window.webContents.send(
+                        'llm-stream:document-relay', text
+                    );
+                }
+                return;
+            }
             // Ensure window is visible (deferred if the app is hidden)
             this.showOrDefer();
             this.window.webContents.send('add-ai-message', text);

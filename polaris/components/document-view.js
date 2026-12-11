@@ -87,6 +87,81 @@ class DocumentView extends BaseComponent {
                     key === 'd' ? 'directory filter' : 'file filter');
             });
 
+            // Chat-history navigation shortcuts (Ctrl+F search focus,
+            // Ctrl+Left/Right day hop, Ctrl+Up/Down content scroll).
+            // Registered ONCE here, not per addDocument: every history
+            // re-open used to stack a duplicate document-level listener.
+            // The embedded composer and the search input live across
+            // shadow roots, so keys typed into an in-surface editable are
+            // TEXT EDITING, not surface navigation: Ctrl+Left/Right keep
+            // their caret semantics (word jump) instead of also flipping
+            // the history day underneath the user's hands.
+            document.addEventListener('keydown', (e) => {
+                const inner = e.composedPath ? e.composedPath()[0] : e.target;
+                if (
+                    inner &&
+                    ((inner.tagName &&
+                        /^(INPUT|TEXTAREA)$/i.test(inner.tagName)) ||
+                        inner.isContentEditable)
+                ) {
+                    return;
+                }
+                const historyItem = this.container?.querySelector(
+                    '.document-item[data-format="chat-history"]'
+                );
+                if (!historyItem) {
+                    return;
+                }
+                if (e.key === 'f' && e.ctrlKey) {
+                    // The file browser owns Ctrl+F while its surface is
+                    // open (its accelerator is bound at startup) — the
+                    // history search must not steal the focus back.
+                    if (
+                        this.container.querySelector(
+                            '.document-item[data-format="filebrowser"]'
+                        )
+                    ) {
+                        return;
+                    }
+                    const searchInput = this.shadowRoot.querySelector(
+                        '.search-input'
+                    );
+                    if (searchInput) {
+                        searchInput.focus();
+                    }
+                    return;
+                }
+                if (e.key === 'ArrowLeft' && e.ctrlKey) {
+                    this.emitEvent('history-prev-clicked');
+                    return;
+                }
+                if (e.key === 'ArrowRight' && e.ctrlKey) {
+                    const nextButton = this.shadowRoot.querySelector(
+                        '.nav-button.next'
+                    );
+                    if (nextButton && !nextButton.disabled) {
+                        this.emitEvent('history-next-clicked');
+                    }
+                    return;
+                }
+                if (e.key === 'ArrowUp' && e.ctrlKey) {
+                    const contentArea = historyItem.querySelector(
+                        '.document-content'
+                    );
+                    contentArea?.scrollTo({ top: 0, behavior: 'auto' });
+                    return;
+                }
+                if (e.key === 'ArrowDown' && e.ctrlKey) {
+                    const contentArea = historyItem.querySelector(
+                        '.document-content'
+                    );
+                    contentArea?.scrollTo({
+                        top: contentArea.scrollHeight,
+                        behavior: 'auto',
+                    });
+                }
+            });
+
             // Inject styles for search popup
             const style = document.createElement('style');
             style.textContent = `
@@ -1246,45 +1321,13 @@ class DocumentView extends BaseComponent {
                 }
             });
 
-            document.addEventListener('keydown', (e) => {
-                if (e.key === 'f' && e.ctrlKey) {
-                    // The file browser owns Ctrl+F while its surface is
-                    // open (its accelerator is bound at startup) — the
-                    // history search must not steal the focus back.
-                    if (
-                        this.container.querySelector(
-                            '.document-item[data-format="filebrowser"]'
-                        )
-                    ) {
-                        return;
-                    }
-                    const searchInput = this.shadowRoot.querySelector('.search-input');
-                    if (searchInput) {
-                        searchInput.focus();
-                    }
-                }
-                if (e.key === 'ArrowLeft' && e.ctrlKey) {
-                    this.emitEvent('history-prev-clicked');
-                    return;
-                }
-                if (e.key === 'ArrowRight' && e.ctrlKey) {
-                    const nextButton = this.shadowRoot.querySelector('.nav-button.next');
-                    if (!nextButton.disabled) {
-                        this.emitEvent('history-next-clicked');
-                    }
-                    return;
-                }
-                if (e.key === 'ArrowUp' && e.ctrlKey) {
-                    const contentArea = documentElement.querySelector('.document-content');
-                    contentArea?.scrollTo({ top: 0, behavior: 'auto' });
-                    return;
-                }
-                if (e.key === 'ArrowDown' && e.ctrlKey) {
-                    const contentArea = documentElement.querySelector('.document-content');
-                    contentArea.scrollTo({ top: contentArea.scrollHeight, behavior: 'auto' });
-                    return;
-                }
-            });
+            // History navigation shortcuts (Ctrl+F, Ctrl+Left/Right,
+            // Ctrl+Up/Down) are registered ONCE in connectedCallback —
+            // never per item: the document-level listener used to be
+            // stacked on every history re-open and fired once per
+            // duplicate. That singleton registration also owns the
+            // in-surface-editable guard (typing in the embedded composer
+            // must keep the caret semantics of Ctrl+Left/Right).
 
 
             // // Add scroll to top button
@@ -1605,13 +1648,12 @@ class DocumentView extends BaseComponent {
      * uses it as backpressure (TTS sequencing and the muted fast-karaoke
      * queue) instead of the cross-window animation-completed round trip.
      */
-    showStreamReveal(text, duration, messageId) {
+    async showStreamReveal(text, duration, messageId) {
         if (!text) {
             return Promise.resolve();
         }
-        const layer = this.ensureStreamLayer();
         const generation = this.streamGeneration;
-        const run = this.streamChain.then(() => {
+        const run = this.streamChain.then(async () => {
             // A generation bump since this was queued supersedes it
             if (generation !== this.streamGeneration) return;
             // Chunks without a TTS duration (non-audio paths) fall back to
@@ -1621,22 +1663,70 @@ class DocumentView extends BaseComponent {
             const safeDuration = (typeof duration === 'number' && duration > 0)
                 ? duration
                 : Math.min(5, Math.max(0.25, text.length / 30));
+            const layer = await this.ensureStreamLayer();
             const line = this.buildStreamLine(text, messageId);
+            console.log(`[StreamTrace] reveal queued: len=${text.length} duration=${safeDuration}`);
             layer.appendChild(line);
+            // Fade timer armed at append time — the exact rhythm of the
+            // floating bar's addMessage (duration from add, +1s grace):
+            // the line starts dissolving ~1s after its own reveal ends,
+            // which is the moment the next phrase lands. That is what
+            // makes the float's "previous scrolls up and fades" cadence;
+            // arming the timer after the reveal loop (the old behavior)
+            // delayed every fade by a full extra duration.
+            setTimeout(() => {
+                line.classList.add('fading');
+                setTimeout(() => {
+                    if (line.parentNode) {
+                        line.remove();
+                    }
+                }, 500);
+            }, safeDuration * 1000 + 1000);
             return this.runStreamReveal(line, safeDuration);
         });
         this.streamChain = run.catch(() => {});
         return run;
     }
 
-    ensureStreamLayer() {
+    async ensureStreamLayer() {
         if (this.streamLayer && this.streamLayer.isConnected) {
             return this.streamLayer;
         }
+        // Window-hosted layer (see document-view-stream.css): the overlay
+        // lives in the main document so position:fixed anchors to the app
+        // window — the phrases occupy the bottom band where the ring sits.
+        // A shadow-rooted overlay would be both contained and clipped by
+        // the transformed :host. The stylesheet is injected once per page.
+        if (!document.getElementById('document-view-stream-styles')) {
+            try {
+                const response = await this.requireFetch(
+                    './document-view-stream.css'
+                );
+                const style = document.createElement('style');
+                style.id = 'document-view-stream-styles';
+                style.textContent = await response.text();
+                document.head.appendChild(style);
+            } catch (err) {
+                console.warn(
+                    'DocumentView: stream stylesheet injection failed', err
+                );
+            }
+        }
         this.streamLayer = document.createElement('div');
         this.streamLayer.className = 'stream-overlay';
-        this.shadowRoot.appendChild(this.streamLayer);
+        document.body.appendChild(this.streamLayer);
         return this.streamLayer;
+    }
+
+    // The window-hosted stream layer outlives the component's visibility
+    // (it is not inside the shadow root): drop it whenever the document
+    // surface goes away or is reset, so phrases never linger over the
+    // ring after a view switch.
+    teardownStreamLayer() {
+        if (this.streamLayer && this.streamLayer.parentNode) {
+            this.streamLayer.remove();
+        }
+        this.streamLayer = null;
     }
 
     // Port of chat-display's animated-message builder: markdown parsed,
@@ -1710,16 +1800,9 @@ class DocumentView extends BaseComponent {
             clearTimeout(timeout);
         }
         // The reveal is complete (all characters visible) — this is where
-        // the floating bar's animation-completed used to fire. The line
-        // then dissolves on its own timer, exactly like the float's.
-        setTimeout(() => {
-            line.classList.add('fading');
-            setTimeout(() => {
-                if (line.parentNode) {
-                    line.remove();
-                }
-            }, 500);
-        }, duration * 1000 + 1000);
+        // the floating bar's animation-completed used to fire. The fade
+        // itself is armed at append time (see showStreamReveal) so the
+        // line dissolves on the float's exact rhythm.
     }
 
     /**
@@ -2092,6 +2175,9 @@ class DocumentView extends BaseComponent {
         this.classList.remove('visible');
         this.isVisible = false;
         this.blur();
+        // Window-hosted stream layer: phrases must not linger over the
+        // ring once the document surface goes away.
+        this.teardownStreamLayer();
     }
 
     formatRelativeDate(dateStr) {
@@ -2418,6 +2504,9 @@ class DocumentView extends BaseComponent {
             }
             this.container.removeChild(child);
         }
+        // Window-hosted stream layer: a surface reset must not leave
+        // phrases from the previous session floating over the new one.
+        this.teardownStreamLayer();
     }
 }
 

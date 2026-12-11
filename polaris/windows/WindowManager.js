@@ -210,6 +210,19 @@ class WindowManager extends EventEmitter {
             me.applyBackgroundThrottling(false);
             this.lastShowTimestamp = Date.now();  // Update timestamp on show
             me.windows.forEach(window => {
+                // Document view is ring-mode-only for the floating bar
+                // (document-view composer proposal, stage 3): the composer
+                // lives in the document surface, so a global show (tray,
+                // shortcuts, show-window IPC) must never resurrect the
+                // ChatDisplay float on top of an open document view.
+                if (window.prefix === 'chatDisplay') {
+                    const comRing = me.getWindow('comRing');
+                    if (comRing && comRing.isDocumentView) {
+                        Logger.log('showAll: skipping chatDisplay '
+                            + '(document view active)');
+                        return;
+                    }
+                }
                 window.show();
                 Logger.log("showAll: Shown window: " + window.prefix)
             });

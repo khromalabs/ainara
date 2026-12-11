@@ -610,6 +610,48 @@ class ComRing extends BaseComponent {
             this.documentView.composerFocus();
         });
 
+        // Late stream chunks that crossed the view switch (document-view
+        // composer proposal): the sender's view gate in this renderer can
+        // lose to the async applyViewMode, so the main process reroutes
+        // them here from the hidden float — the in-surface karaoke layer
+        // stays the answer's visual trace no matter which window the
+        // chunk was first addressed to.
+        ipcRenderer.on('llm-stream:document-relay', (e, streamEvent) => {
+            const content = streamEvent && streamEvent.content &&
+                streamEvent.content.content;
+            const text = (content && typeof content.content === 'string')
+                ? this.sanitizeText(content.content)
+                : '';
+            if (!text || !this.documentView) {
+                return;
+            }
+            console.log(`[StreamTrace] rerouted chunk reaching document layer: len=${text.length} messageId=${content.messageId}`);
+            this.documentView
+                .showStreamReveal(
+                    text,
+                    content.flags && content.flags.duration,
+                    content.messageId
+                )
+                .then(() => {
+                    this.pendingAnimations.set(content.messageId, false);
+                })
+                .catch(() => {})
+                .finally(() => {
+                    // Full backpressure parity with the float: re-emit the
+                    // same animation-completed event the float's renderer
+                    // would have sent for this chunk. Every consumer
+                    // releases on it — the queue's animationResolvers AND
+                    // the muted fast queue's onCompleted — so rerouted
+                    // chunks (unmuted or muted) advance the streams at
+                    // reveal pace instead of stalling on watchdogs.
+                    if (content.messageId) {
+                        ipcRenderer.send('animation-completed', {
+                            messageId: content.messageId,
+                        });
+                    }
+                });
+        });
+
         // Listen for document-view becoming empty (all items closed)
         this.documentView.addEventListener('documentview-empty', () => {
             if (!this.onAnimation) {
@@ -1145,7 +1187,9 @@ class ComRing extends BaseComponent {
     // bounded to keep tiny chunks from
     // strobing and huge ones from outstaying their welcome.
     fastStreamDuration(content) {
-        const text = (content && content.content) || '';
+        const text = (content && typeof content.content === 'string')
+            ? content.content
+            : '';
         const original = content && content.flags && content.flags.duration;
         const byReading = Math.min(5, Math.max(0.25, text.length / 30));
         return Math.min(typeof original === 'number' ? original : Infinity, byReading);
@@ -1190,7 +1234,13 @@ class ComRing extends BaseComponent {
         // fast reveal happens in-surface, same-renderer — no llm-stream
         // round trip, and the reveal promise IS the backpressure signal.
         if (this.currentView === 'document' && this.documentView) {
-            const text = this.sanitizeText(content);
+            // Extract the TEXT, not the chunk object: sanitizeText on the
+            // object stringifies to "[object Object]" and the karaoke line
+            // renders that garbage. Same shape guard as the relay and the
+            // unmuted doc branch.
+            const text = (content && typeof content.content === 'string')
+                ? this.sanitizeText(content.content)
+                : '';
             if (text) {
                 this.documentView
                     .showStreamReveal(text, fastDuration, messageId)
@@ -2748,6 +2798,7 @@ Visit our project site at: https://ainara.app
                     typeof content.content.content === 'string')
                     ? this.sanitizeText(content.content.content)
                     : '';
+                console.log(`[StreamTrace] chunk: view=${this.currentView}/${this.docFormat} docView=${!!this.documentView} textLen=${streamText.length} muted=${this.playbackMuted}`);
                 if (this.currentView === 'document' && this.documentView &&
                     streamText) {
                     this.pendingAnimations.set(messageId, true);
