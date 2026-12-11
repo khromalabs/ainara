@@ -106,6 +106,9 @@ class ComRing extends BaseComponent {
             console.log('ComRing: Config manager initialized');
             this.currentView = 'ring';
             this.docFormat = 'text';
+            // Document view pin (#19 follow-up): renderer mirror of the
+            // main-process authoritative state.
+            this.documentPinned = false;
             this.navigatingHistory = false;
             this.isLLMStreaming = false;
             // #19 item 3: TTS playback muted by abort (Escape or implicit
@@ -507,6 +510,28 @@ class ComRing extends BaseComponent {
         ipcRenderer.on('window-hide', () => {
             console.log('ComRing: Received window-hide event');
             this.isWindowVisible = false;
+            // Un-pinned document view hides like the ring (#19
+            // follow-up): revert to ring mode so the next summon is the
+            // minimal surface. The voice keeps flowing in the
+            // background and the surfaces return on the next summon.
+            // Pinned surfaces never reach here (blur does not hide
+            // them). switchToRingView flips currentView synchronously,
+            // so a duplicate window-hide is a no-op.
+            //
+            // Skipped while a resize animation is running: the
+            // post-animation fixMouse hide/show trick (animateBounds)
+            // fires this same 'window-hide' echo as a side effect of a
+            // view switch in progress — reverting on it would cancel
+            // every Tab/summon into document view. Real hides still
+            // revert: hideAll's beforeHide sends 'window-hide'
+            // regardless of animation state.
+            if (
+                this.currentView === 'document'
+                && !this.documentPinned
+                && !this.onAnimation
+            ) {
+                this.switchToRingView();
+            }
             console.log('window-hide: isWindowVisible false');
             if (this.state.isRecording) {
                 console.log('Window hidden while recording - stopping recording');
@@ -733,6 +758,20 @@ class ComRing extends BaseComponent {
         // history is honest about what the user did (put it away vs
         // rejected the analysis). Fire-and-forget: if the POST fails,
         // the TTL retires the offer.
+        // Pin toggle from the document surface (#19 follow-up): main
+        // owns the authoritative state (blur decisions happen there);
+        // the echo returns via 'document-pin:state'.
+        this.documentView.addEventListener('documentview-pin-toggled', (e) => {
+            ipcRenderer.send('document-pin:set', { pinned: e.detail.pinned });
+        });
+
+        // Pin state echo: every pin button in the document surface
+        // mirrors the main-process value.
+        ipcRenderer.on('document-pin:state', (event, pinned) => {
+            this.documentPinned = !!pinned;
+            this.documentView?.setPinned(this.documentPinned);
+        });
+
         this.documentView.addEventListener('documentview-consent-dismissed', (e) => {
             const { decisionId, token } = e.detail;
             fetch(`${this.pybridgeEndpoint}/consent/${decisionId}`, {
@@ -2513,6 +2552,15 @@ Visit our project site at: https://ainara.app
 
     switchToRingView() {
         console.log(`[ViewTrace] switchToRingView: document/${this.docFormat} -> ring, streaming=${this.isLLMStreaming}, muted=${this.playbackMuted}`);
+        // Leaving document view always drops the pin (#19 follow-up):
+        // re-entering starts unpinned, conversation-first. Reset the
+        // local mirror and inform main (no echo loop: main only
+        // echoes, the renderer value just got set here).
+        if (this.documentPinned) {
+            this.documentPinned = false;
+            this.documentView.setPinned(false);
+            ipcRenderer.send('document-pin:set', { pinned: false });
+        }
         // Composer state migration (stage 3): the embedded composer's
         // draft and history mirror back into the floating bar before the
         // view switches — the input surface follows the user across views.

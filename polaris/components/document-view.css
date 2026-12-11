@@ -272,6 +272,41 @@ a:hover {
     border: 2px solid #f0f000;
 }
 
+/* Pin button (#19 follow-up): mirrors the close button's grammar —
+   including its hover (red) and pressed (yellow border) feedback so
+   the two read as siblings; pinned state takes the framework accent
+   at rest. */
+.pin-button {
+    background: transparent;
+    border: 2px solid transparent;
+    color: #ccc;
+    padding: 0 4px;
+    border-radius: 4px;
+    cursor: pointer;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+}
+
+.pin-button svg {
+    width: 14px;
+    height: 14px;
+}
+
+.pin-button:hover {
+    background-color: rgb(80, 214, 219);
+    color: #333;
+}
+
+.pin-button:active {
+    border: 2px solid #f0f000;
+}
+
+.pin-button.pinned {
+    background-color: rgb(80, 214, 219);
+    color: #333;
+}
+
 pre {
     margin: 0;
     flex-grow: 1;

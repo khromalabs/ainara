@@ -101,16 +101,18 @@ class WindowManager extends EventEmitter {
                 // Add delay to allow focus to settle on another window
                 setTimeout(() => {
                     if (!this.isAnyApplicationWindowFocused()) {
-                        // Document view (#19 item 1): yield-on-blur is a
-                        // ring-mode behavior. When the ring is in document
-                        // view the surfaces stay up on focus loss — the user
-                        // may be comparing against another app (DevTools,
-                        // reference material) and an auto-dissolve here is
-                        // hostile. An in-flight capture is stopped without
-                        // dissolving, matching ComRingWindow.onBlur's
-                        // document-view branch.
+                        // Document view yield-on-blur (#19 item 1) is now
+                        // opt-in: only a PINNED document surface stays up on
+                        // focus loss (the user may be comparing against
+                        // another app). Unpinned document view behaves like
+                        // the ring — hide all; the renderer reverts the view
+                        // to ring mode on window-hide, so the next summon is
+                        // the minimal surface. An in-flight capture is
+                        // stopped without dissolving in the pinned branch,
+                        // matching ComRingWindow.onBlur.
                         const comRing = this.getWindow('comRing');
-                        if (comRing && comRing.isDocumentView) {
+                        if (comRing && comRing.isDocumentView
+                            && comRing.documentPinned) {
                             Logger.log('WindowManager: blur in document view' +
                                 ' - staying up (yield-on-blur is ring-mode' +
                                 ' only)');

@@ -19,6 +19,11 @@ class DocumentView extends BaseComponent {
         super();
         this.isVisible = false;
         this.selectedText = null;
+        // Document view pin (#19 follow-up): renderer mirror of the
+        // main-process state (main is authoritative — blur decisions
+        // happen there). Every document item's pin button reflects it;
+        // unpinned, the surface auto-hides on blur like the ring.
+        this.documentPinned = false;
         // In-surface karaoke stream (document-view composer proposal,
         // stage 2): ephemeral floating lines over the document surface,
         // replacing the external ChatDisplay float as the answer's visual
@@ -1201,6 +1206,17 @@ class DocumentView extends BaseComponent {
         }
     }
 
+    /**
+     * Mirror the main-process pin state (#19 follow-up). Window-level
+     * property: every document item's pin button reflects it.
+     */
+    setPinned(pinned) {
+        this.documentPinned = !!pinned;
+        this.container?.querySelectorAll('.pin-button').forEach((b) => {
+            b.classList.toggle('pinned', this.documentPinned);
+        });
+    }
+
     formatFileBrowserMeta(entry) {
         const parts = [];
         if (entry.is_dir) {
@@ -1482,11 +1498,34 @@ class DocumentView extends BaseComponent {
         }
 
         const helpElement = document.createElement('span');
-        helpElement.textContent = " | Press Escape to exit document view";
+        helpElement.textContent = " | Press Escape to exit document view — Pin button to make it persistent";
         helpElement.title = helpElement.textContent;
         helpElement.className = 'help-element';
         docInfo.appendChild(helpElement);
 
+
+        // Pin button (#19 follow-up): a window/mode-level property
+        // surfaced next to the close button on every document item —
+        // all instances mirror the same main-process state. Pinned, the
+        // surface keeps the old yield-on-blur persistence (stays up on
+        // focus loss, e.g. comparing against another app); unpinned, it
+        // hides on blur like the ring and the view reverts to ring
+        // mode. Tab/Escape back to ring always drops the pin.
+        const pinButton = document.createElement('button');
+        pinButton.className = 'pin-button'
+            + (this.documentPinned ? ' pinned' : '');
+        pinButton.innerHTML = `
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 17v5"></path>
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"></path>
+          </svg>
+        `;
+        pinButton.title = 'Pin — keep this view up when focus moves away';
+        pinButton.addEventListener('click', () => {
+            this.setPinned(!this.documentPinned);
+            this.emitEvent('pin-toggled', { pinned: this.documentPinned });
+        });
+        controls.appendChild(pinButton);
 
         const closeButton = document.createElement('button');
         closeButton.className = 'close-button';

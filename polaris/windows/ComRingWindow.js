@@ -50,12 +50,14 @@ class ComRingWindow extends BaseWindow {
                     !window.isVisible() || chatDisplay.isTypingMode) {
                     return;
                 }
-                // Document view (#19 item 1): yield-on-blur is a ring-mode
-                // behavior. In document view the window stays up (the user may
-                // be comparing against another app), but an in-flight capture
-                // must not survive focus loss (#19 item 5) — do explicitly
-                // what beforeHide would have done, without dissolving.
-                if (window.isDocumentView) {
+                // Yield-on-blur stays a ring-mode default. In document
+                // view the window only stays up when the user PINNED it
+                // (pin button next to the document close button):
+                // persistence is opt-in per surface visit. Unpinned
+                // document view falls through to the ring-mode hide.
+                // Either way, an in-flight capture must not survive
+                // focus loss (#19 item 5).
+                if (window.isDocumentView && window.documentPinned) {
                     window.window.webContents.send('stopRecording');
                     window.stopPTTKeyWatch();
                     return;
@@ -92,6 +94,10 @@ class ComRingWindow extends BaseWindow {
         this.originalSize = [windowWidth, windowHeight];
         this.originalPosition = [options.x, options.y];
         this.isDocumentView = false;
+        // Document view pin (#19 follow-up): session-level, reset on
+        // construction; toggled from the document surface's pin button
+        // and cleared whenever the view returns to ring mode.
+        this.documentPinned = false;
         this.originalVolume = null;
         this.onAnimation = false;
         // Latest view switch requested while a resize animation was running
@@ -114,6 +120,17 @@ class ComRingWindow extends BaseWindow {
             if (this.manager && !this.isVisible()) {
                 this.manager.showAll(true);
             }
+        });
+
+        // Pin state for the document view (#19 follow-up): unpinned,
+        // the expanded surface hides on blur exactly like the ring;
+        // pinned, it keeps the old yield-on-blur persistence. Main owns
+        // the authoritative state (blur decisions happen here) and
+        // echoes it back so every renderer-side pin button mirrors it.
+        ipcMain.on('document-pin:set', (event, args) => {
+            this.documentPinned = !!(args && args.pinned);
+            this.window.webContents.send('document-pin:state', this.documentPinned);
+            Logger.log(`ComRingWindow: document view pin -> ${this.documentPinned}`);
         });
 
         ipcMain.on('ptt-start', async () => {
