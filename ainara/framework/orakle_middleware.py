@@ -2138,11 +2138,13 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             yield "\n_orakle_loading_signal_|spawn_agent\n"
             yield f"\n_orakle_command_trace_|spawn_agent|{_one_line(query)}\n"
 
-            # Spawn ephemeral agent via Bureau
+            # Spawn ephemeral agent via Bureau (orakle_data rides along:
+            # the agent goal needs the concrete subjects of the intent)
             agent_result = yield from self._spawn_ephemeral_agent(
                 query=query,
                 chat_history=chat_history,
                 reasoning_level=final_reasoning_level,
+                orakle_data=orakle_data,
             )
 
             if agent_result == self.AGENT_CANCELLED:
@@ -3605,6 +3607,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         query: str,
         chat_history: Optional[List[Dict]] = None,
         reasoning_level: float = 0.0,
+        orakle_data: Optional[str] = None,
     ) -> Generator[str, None, Optional[str]]:
         """
         Spawn an ephemeral agent via Bureau to handle multi-step queries.
@@ -3654,11 +3657,23 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 )
                 user_context["recent_conversation"] = context_summary
 
+            # The goal MUST carry the orakle data payload: the query
+            # attribute is intent-only ("read the skill file") — the
+            # concrete subjects (paths, ids, urls) live in the tag
+            # content. Dropping it strands the agent with a goal of pure
+            # intent, forcing it to guess the subject from its own CWD
+            # (2026-12-12 forensics: goal "read the skill file..." made
+            # the agent read ainara/framework/skills/register.py instead
+            # of the user-named hello.py).
+            goal = query
+            if orakle_data:
+                goal = f"{query}\n\nData the intent acts upon: {orakle_data}"
+
             # Create agent via Bureau API (shared helper: 429 backoff
             # + one retry, issue #26 P1.5)
             create_response = self._create_bureau_agent(
                 bureau_url,
-                goal=query,
+                goal=goal,
                 blueprint=blueprint,
                 user_context=user_context,
                 # No turn budget here: the agent derives one from the
