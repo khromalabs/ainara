@@ -264,7 +264,7 @@ This will:
 
 ## The Nexus platform
 
-The in-app Nexus Apps mechanism described above is the foundation of a coming up distributed app store platform. The Ainara Project will use the Solana $AINARA utility token in that platform, for a new type of applications called Nexus as described in: https://ainara.app/AINARA_NEXUS_APPS_PLATFORM_V1_1.pdf
+The in-app Nexus Apps mechanism described above is the foundation of a coming up distributed app store platform. The Ainara Project will use the Solana $AINARA utility token in that platform, for a new type of applications called Nexus as described in: https://docs.ainara.app/nexus_market
 
 The token is meant for application publishers it will *NEVER* be in any way a requirement for platform users.
 
