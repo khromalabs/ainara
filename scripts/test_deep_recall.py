@@ -87,6 +87,7 @@ MEM1 = {
     "id": "mem-001", "topic": "solar panels", "memory":
     "User installed 6 solar panels in March 2024.",
     "relevance": 0.9, "status": "current",
+    "created_at": "2024-03-10",
     "last_updated": "2024-03-10",
 }
 LOG1 = {
@@ -286,7 +287,7 @@ def test_happy_path():
     check("log citation in prompt", any(
         "[L:2]" in m["content"] for c in llm.calls for m in c))
     check("handles expanded to real ids in digest",
-          "[M:mem-001]" in result["digest"]
+          "[M:mem-001 @ 2024-03-10]" in result["digest"]
           and "[L:log-77 @ 2024-03-12T10:00:00]" in result["digest"])
     check("semantic is the default log route", "~solar"
           in chat_mem.queries)
@@ -328,7 +329,7 @@ def test_batched_tool_calls():
               if m["content"].startswith("TOOL RESULT:")) == 2)
     check("handles from both corpora accepted and expanded",
           "[L:log-77 @ 2024-03-12T10:00:00]" in result["digest"]
-          and "[M:mem-001]" in result["digest"])
+          and "[M:mem-001 @ 2024-03-10]" in result["digest"])
 
 
 def test_exact_mode_and_window_bounds():

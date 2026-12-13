@@ -40,7 +40,7 @@ Deliver the answer following these guidelines:
 
 - Answer the user's current conversational need using the digest as the authoritative record of past events. Weave it naturally into the conversation; never recite the digest.
 - NEVER invent or extrapolate past events. If the digest and its Known gaps section do not cover something, say so honestly — gaps stay gaps.
-- The digest's citations ([M:...] / [L:...]) belong to the digest record only: never speak citation ids or timestamps in your answer.
+- The digest's citation markers ([M:...] / [L:...]) belong to the digest record only: never read citation ids aloud. Their dates are data: every recalled fact carries WHEN it happened — convey it naturally ('back in March', 'a couple of years ago'), and never let a fact from months or years ago read as recent.
 - If the sources contradict each other, present it as honest uncertainty instead of silently picking a side.
 - Don't greet the user, don't mention investigations, digests, records, recall or the ORAKLE system — just continue the conversation naturally, matching its tone.
 - Give priority to weaving points into flowing sentences instead of lists.

@@ -106,8 +106,14 @@ EVIDENCE_LEDGER_KEEP = 3
 
 _TOOL_RE = re.compile(r"<tool>\s*(\{.*?\})\s*</tool>", re.DOTALL)
 _FINAL_RE = re.compile(r"<final>(.*)</final>", re.DOTALL)
-# Citations in a digest: [M:<handle>] / [L:<handle> @ <timestamp>],
-# with comma-separated lists inside one bracket tolerated ([L:4, L:5]).
+# Citations in a digest: [M:<handle> @ <date>] / [L:<handle> @
+# <timestamp>] — BOTH kinds carry their source's date after expansion
+# (memory hits anchor to their created_at origin date, not
+# last_updated: GREEN consolidation bumps the latter and would
+# misplace old facts; log excerpts carry their timestamp), so a
+# digest that leaves the engine can always place each fact on a
+# timeline. With comma-separated lists inside one bracket tolerated
+# ([L:4, L:5]).
 # Production incident 2026-11-30: gemini-3.8-flash writes citation
 # lists; the old per-handle regex ([^\]\s@]+) parsed the trailing
 # comma into the handle ("4,") and every valid digest was rejected as
@@ -241,12 +247,13 @@ class _Attempt:
                     parts.append(f"{kind}:{handle}")
                     continue
                 _, real_id, ts = entry
-                if kind == "L":
-                    parts.append(
-                        f"[L:{real_id} @ {ts}]" if ts else f"[L:{real_id}]"
-                    )
+                # Both kinds carry their date when one exists: the
+                # digest is the interpretation pass's only view of the
+                # past, and an undated fact reads as recent.
+                if ts:
+                    parts.append(f"[{kind}:{real_id} @ {ts}]")
                 else:
-                    parts.append(f"[M:{real_id}]")
+                    parts.append(f"[{kind}:{real_id}]")
             return " ".join(parts) if parts else match.group(0)
         return _CITATION_RE.sub(_repl, digest)
 
@@ -798,7 +805,9 @@ class DeepRecallEngine:
             return "\n".join(lines)
         clip = MEMORY_CLIP_WINDOWED if windowed else MEMORY_CLIP_UNWINDOWED
         for m in hits:
-            handle = attempt.register("M", m.get("id"))
+            # created_at, not last_updated: the origin date is the
+            # timeline anchor (see the citation-format comment above).
+            handle = attempt.register("M", m.get("id"), m.get("created_at"))
             lines.append(
                 f"[M:{handle}] (topic={m.get('topic')},"
                 f" relevance={m.get('relevance')},"
