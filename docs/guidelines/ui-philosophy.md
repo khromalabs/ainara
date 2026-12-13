@@ -220,7 +220,7 @@ lifecycle rather than managing their own visibility rules.
 The mechanics behind these interactions — mouse-event gating, shadow-DOM
 event retargeting, input history semantics, the PTT release defense, and the
 debugging workflow — are documented in
-[polaris-windowing-model.md](polaris-windowing-model.md).
+[polaris-windowing-model.md](../architecture/polaris-windowing-model.md).
 
 ## Guidance for contributors (skills, Nexus apps, panels)
 

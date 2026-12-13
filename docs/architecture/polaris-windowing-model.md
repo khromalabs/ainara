@@ -1,6 +1,6 @@
 # Polaris Windowing & Input Model — Technical Reference
 
-Companion to [ui-philosophy.md](ui-philosophy.md), which describes the design
+Companion to [ui-philosophy.md](../guidelines/ui-philosophy.md), which describes the design
 *intent*. This document describes the *mechanics*: how the two-window system,
 focus, typing mode, mouse events, input history, and the push-to-talk release
 defense actually work, and the non-obvious traps found while debugging them
@@ -254,7 +254,7 @@ Pending items (possible future work):
 
 ## Related
 
-- Design intent: [ui-philosophy.md](ui-philosophy.md)
-- STT/review future (per-turn accumulator, FSM): 
-  [../proposals/stt-pipeline-rework.md](../proposals/stt-pipeline-rework.md)
+- Design intent: [ui-philosophy.md](../guidelines/ui-philosophy.md)
+- STT/review future (per-turn accumulator, FSM): tracked in
+  [issue #20](https://github.com/khromalabs/ainara/issues/20)
 - GitHub issues: #19 (lifecycle/PTT), #20 (STT rework), #21 (stray clicks)
