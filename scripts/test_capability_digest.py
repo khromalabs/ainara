@@ -320,7 +320,8 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "capability_digest.json"
             primary = StubLLM(["not json at all"])
-            secondary = StubLLM([json_response(covering_response(capabilities))])
+            secondary = StubLLM(
+                [json_response(covering_response(capabilities))])
             pf.get_provider_llm = (
                 lambda name, primary_llm:
                 secondary if name is not None else primary_llm
