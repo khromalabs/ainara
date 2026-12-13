@@ -82,17 +82,27 @@ When writing any memory text (`memory` in `create`, `new_memory_text` in `reinfo
 
 **Topic Assignment**
 Every created memory carries a `topic` label used to group related
-memories and boost them during retrieval. Choose it as follows:
+memories and boost them during retrieval. The topic vocabulary is SMALL
+and subject-named — keep it that way:
+- Reuse is the rule, creation the exception: choose the candidate below
+  that names this memory's subject. Create a new topic only when no
+  candidate plausibly covers the subject — not merely when none matches
+  perfectly.
+- Name the subject, never its state: no "status", "update", "pending",
+  "agenda", "progress" or "notes" in topic names. The state of things
+  lives in the memory text and its lifecycle, not in the label.
+- One subject per memory: if the exchange mixed several (e.g. pending
+  tasks + personal status), assign the dominant one — never a compound
+  label describing the mixture.
+- 1-3 words, noun phrase, plain words (no underscores or camelCase), no
+  dates, no verbs — the way a newspaper section would name it:
+  "Employment", "Family", "Turing.com", "Nexus Market". Follow the
+  capitalization style of the candidate topics.
+- Never mint a variant of an existing topic: if "Employment" exists,
+  "Employment and financial status" is not a new topic. The framework
+  mechanically snaps near-duplicate labels onto the canonical one, but
+  rely on choosing well, not on the snap.
 - A reinforced memory keeps its existing topic; never relabel it.
-- For a created memory, prefer reusing one of the candidate topics below
-  when it fits the new memory (reuse keeps the vocabulary small and
-  retrieval precise).
-- Otherwise create a new topic naming a broad, reusable category (2-5
-  words, e.g. "Trading Strategy", "Family Schedule") — never a one-off
-  description of this specific exchange (e.g. avoid labels like
-  "Askable demo task contact July message").
-- Plain words only; no underscores or camelCase; follow the capitalization
-  style of the candidate topics.
 
 Candidate existing topics (most similar to this conversation):
 {{#candidate_topics}}

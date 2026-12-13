@@ -403,6 +403,20 @@ class GREENMemories:
 
             self._deduplicate_existing_memories()
 
+            # One-time mechanical consolidation of the topic vocabulary
+            # (near-duplicate labels snap onto canonical ones). Runs in a
+            # background thread: on large stores the migration embeds
+            # thousands of labels and can take minutes, and it must never
+            # gate service startup — blocking here once pushed boot past
+            # the splash health timeout. Flag-guarded and idempotent, so
+            # a shutdown mid-run simply resumes on the next boot.
+            consolidation_thread = threading.Thread(
+                target=self._consolidate_topic_vocabulary,
+                name="topic-vocabulary-consolidation",
+                daemon=True,
+            )
+            consolidation_thread.start()
+
             # Sync profile to vector store on startup if needed.
             # First, check the explicit flag.
             needs_reset = self.storage.get_metadata("vector_db_needs_reset")
@@ -1034,6 +1048,225 @@ class GREENMemories:
             )
             return existing_memories + list(additions.values())
         return existing_memories
+
+    def _snap_topic(self, topic: str) -> str:
+        """Snaps a proposed topic label onto the canonical vocabulary.
+
+        Enforcement of the topic naming rules: the extraction LLM judges
+        meaning, but label IDENTITY is framework-owned. When a proposed
+        label is near-identical to an existing topic (embedding
+        similarity >= topic_snap_min_similarity), the memory is stored
+        under the existing exact string — keeping clusters whole for
+        topic-sibling expansion and topic boosting, which match on exact
+        label equality. Genuinely new subjects are admitted below the
+        threshold.
+        """
+        if not topic or not self.topic_matcher_model:
+            return topic
+        try:
+            all_topics, topic_vecs = self._get_topic_embeddings()
+            if not all_topics or topic_vecs is None:
+                return topic
+            if topic in all_topics:
+                return topic  # already canonical
+            threshold = config.get(
+                "user_profile.green_memories.topic_snap_min_similarity",
+                0.8,
+            )
+            vec = next(self.topic_matcher_model.embed([topic]))
+            sims = self._cosine_similarities(
+                np.asarray(vec), topic_vecs
+            )
+            best_idx = int(np.argmax(sims))
+            if sims[best_idx] >= threshold:
+                canonical = all_topics[best_idx]
+                logger.info(
+                    "[GREEN] Topic '%s' snapped to canonical '%s'"
+                    " (sim=%.2f)",
+                    topic,
+                    canonical,
+                    sims[best_idx],
+                )
+                return canonical
+        except Exception:
+            logger.warning(
+                "Topic snap lookup failed; keeping proposed label.",
+                exc_info=True,
+            )
+        return topic
+
+    def _consolidate_topic_vocabulary(self):
+        """One-time mechanical consolidation of the topic vocabulary.
+
+        Years of per-event extraction minted near-duplicate labels
+        ("Interests"/"Interest", "Family Situation"/"Family"),
+        fragmenting the exact-label clusters that topic-sibling expansion
+        and topic boosting match on. This migration snaps every label
+        onto the highest-count near-identical label (embedding similarity
+        >= topic_snap_min_similarity) in SQLite and the vector store.
+        Label identity only — memory text, status and relevance are never
+        touched. Idempotent via a metadata flag; the runtime _snap_topic()
+        keeps the vocabulary converged going forward, and the residual
+        one-off tail ages out via relevance decay.
+        """
+        migration_flag = "topic_vocabulary_consolidated_v1"
+        if self.storage.get_metadata(migration_flag) == "true":
+            return
+        if not self.topic_matcher_model:
+            logger.info(
+                "Topic vocabulary consolidation skipped: no topic matcher"
+                " model available."
+            )
+            return
+
+        try:
+            rows = self.storage.conn.execute(
+                "SELECT topic, COUNT(*) AS c FROM user_memories"
+                " GROUP BY topic ORDER BY c DESC"
+            ).fetchall()
+        except Exception:
+            logger.warning(
+                "Topic vocabulary consolidation: label fetch failed.",
+                exc_info=True,
+            )
+            return
+
+        topics = [row[0] for row in rows]
+        counts = {row[0]: row[1] for row in rows}
+        if len(topics) < 2:
+            self.storage.set_metadata(migration_flag, "true")
+            return
+
+        logger.info(
+            f"Consolidating topic vocabulary: {len(topics)} distinct"
+            " labels."
+        )
+        try:
+            vectors = np.array(
+                list(self.topic_matcher_model.embed(topics))
+            )
+            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+            vectors = vectors / (norms + 1e-9)
+            sim = vectors @ vectors.T
+
+            threshold = config.get(
+                "user_profile.green_memories.topic_snap_min_similarity",
+                0.8,
+            )
+            # Greedy union-find: labels processed in a deterministic
+            # canonical-preference order (more memories first, then
+            # alphabetical); each snaps onto the most-similar label
+            # EARLIER in that order above the threshold. Higher-count
+            # labels win the role of canonical representative; equal
+            # counts are broken alphabetically so the result is
+            # reproducible across runs.
+            order = sorted(
+                range(len(topics)),
+                key=lambda i: (-counts[topics[i]], topics[i]),
+            )
+            position = {idx: pos for pos, idx in enumerate(order)}
+            parent = list(range(len(topics)))
+
+            def find(i: int) -> int:
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+
+            for i in order:
+                best, best_sim = None, threshold
+                for j in order:
+                    if j == i or position[j] >= position[i]:
+                        continue
+                    s = float(sim[i, j])
+                    if s >= best_sim:
+                        best, best_sim = j, s
+                if best is not None:
+                    parent[find(i)] = find(best)
+
+            # Label -> canonical root label (chains compressed).
+            remap = {
+                topics[i]: topics[find(i)]
+                for i in range(len(topics))
+                if find(i) != i
+            }
+            if not remap:
+                logger.info(
+                    "Topic vocabulary consolidation: no near-duplicate"
+                    " labels found."
+                )
+                self.storage.set_metadata(migration_flag, "true")
+                return
+
+            source_labels = list(remap.keys())
+            placeholders = ",".join("?" * len(source_labels))
+            with self.storage.conn:
+                affected = self.storage.conn.execute(
+                    "SELECT id, topic FROM user_memories"
+                    f" WHERE topic IN ({placeholders})",
+                    source_labels,
+                ).fetchall()
+                for src, dst in remap.items():
+                    self.storage.conn.execute(
+                        "UPDATE user_memories SET topic = ?"
+                        " WHERE topic = ?",
+                        (dst, src),
+                    )
+
+            affected_ids = [row[0] for row in affected]
+            logger.info(
+                "[GREEN] Topic vocabulary consolidated: %d labels snapped"
+                " onto %d canonical ones; %d memories remapped. Examples:",
+                len(remap),
+                len(set(remap.values())),
+                len(affected_ids),
+            )
+            for src, dst in list(remap.items())[:5]:
+                logger.info(f"[GREEN]   '{src}' -> '{dst}'")
+
+            # Mirror the new labels into the vector store.
+            if self.vector_storage and affected_ids:
+                id_placeholders = ",".join("?" * len(affected_ids))
+                with self.storage.conn:
+                    mem_rows = self.storage.conn.execute(
+                        "SELECT * FROM user_memories"
+                        f" WHERE id IN ({id_placeholders})",
+                        affected_ids,
+                    ).fetchall()
+                documents = [
+                    {
+                        "page_content": self._normalize_memory_text(
+                            mem["memory"]
+                        ),
+                        "metadata": self._with_ts_mirrors(
+                            dict(self._dict_from_row(mem))
+                        ),
+                    }
+                    for mem in mem_rows
+                ]
+                # Batch to keep chroma upserts bounded.
+                batch = 200
+                for start in range(0, len(documents), batch):
+                    self.vector_storage.add_documents(
+                        documents[start:start + batch]
+                    )
+                logger.info(
+                    f"[GREEN] Re-indexed {len(documents)} memories in the"
+                    " vector store with canonical topics."
+                )
+
+            self.storage.set_metadata(migration_flag, "true")
+
+            # Invalidate the topic cache and reload the vocabulary.
+            with self._topic_cache_lock:
+                self._topic_cache = None
+            self._refresh_topic_list()
+        except Exception:
+            logger.warning(
+                "Topic vocabulary consolidation failed; will retry on next"
+                " startup.",
+                exc_info=True,
+            )
 
     def _deduplicate_existing_memories(self):
         """
@@ -2684,7 +2917,7 @@ class GREENMemories:
         """Adds a new memory to the profile and vector store."""
         target_section = memory_data.get("target", "extended_memories")
         new_memory = memory_data.get("memory_data", {})
-        topic = new_memory.get("topic", "general")
+        topic = self._snap_topic(new_memory.get("topic", "general"))
         # Use the raw, unnormalized memory text for storage and display.
         memory_text = new_memory.get("memory", "").strip()
 
