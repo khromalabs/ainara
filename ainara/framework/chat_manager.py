@@ -2553,7 +2553,7 @@ class ChatManager:
                         )
 
                     # Panel identity (#30, docs/architecture/
-                    # skill-ui-surfaces.md): computed here once,
+                    # orakle-skills.md): computed here once,
                     # vendor-agnostic — the frontend
                     # never re-derives it by path-splitting. Panels are
                     # singletons (component_path); views get one instance per

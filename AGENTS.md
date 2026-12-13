@@ -87,7 +87,7 @@ Nexus market model; the separate curated-skills repo was discarded)
   species of artifact designed towards AI on purpose — pills of logic
   whose consumer is a model (annotations are the form fields, the
   semantic docstring is the manual, structured returns are the
-  response surface). Full statement: `docs/architecture/skills-doctrine.md`.
+  response surface). Full statement: `docs/architecture/orakle-skills.md`.
 - The structural consequence: a skill's `run()` is deterministic and
   mechanical — same inputs, same execution, facts framework-computed —
   and NEVER embeds an LLM loop. Agentic sequencing is agent-tier
@@ -156,7 +156,7 @@ Nexus market model; the separate curated-skills repo was discarded)
   `asyncio.to_thread` inside `async run()`.
 - Skills with a UI component declare their surface mode with the
   `ui_mode` class attribute (`"view"` default, or `"panel"` for a
-  singleton living surface — see `docs/architecture/skill-ui-surfaces.md`).
+  singleton living surface — see `docs/architecture/orakle-skills.md`).
   View-mode skills may set the reserved `instance_key` field in their
   result to control when a re-invocation updates an existing panel;
   panel-mode skills may set `close_panel: true` to ask the framework to
@@ -199,7 +199,7 @@ Nexus market model; the separate curated-skills repo was discarded)
   `console.log` lines are captured (with `file:line`) into
   `/tmp/electron.log`; instrument state transitions with a `[Tag]` prefix,
   reproduce, read the trace. Details:
-  `docs/design/polaris-windowing-model.md`.
+  `docs/architecture/polaris-windowing-model.md`.
 
 ### Repo conventions
 - `docs/` holds tracked, shareable documentation and proposals; `notes/` is

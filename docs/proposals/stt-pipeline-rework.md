@@ -285,7 +285,7 @@ phrase immediately:
   reliable PTT-release edge. The FSM is a standalone module (see §5.6);
   com-ring consumes it instead of owning it.
 - Known landmines in the current typing-mode web (all verified while
-  fixing #19 — see `docs/design/polaris-windowing-model.md`): two sources
+  fixing #19 — see `docs/architecture/polaris-windowing-model.md`): two sources
   of truth for typing mode (main-side flag vs renderer state) that
   diverge; the renderer component's own `isTypingMode` is never assigned
   (always `undefined`, so `typing-key-pressed` always re-enters typing
