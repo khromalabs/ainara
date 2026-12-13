@@ -20,6 +20,7 @@ from ainara.framework.capability_digest import (  # noqa: E402
     payload_hash,
     _HEADER,
     _parse_entries,
+    _salvage_entries,
     _validate_entries,
 )
 
@@ -160,7 +161,8 @@ def main():
     req_tweaked = [dict(c) for c in capabilities]
     req_params = [dict(p) for p in req_tweaked[0]["parameters"]]
     if req_params:
-        req_params[0] = dict(req_params[0], required=True)
+        req_params[0] = dict(req_params[0],
+                             required=not req_params[0].get("required"))
         req_tweaked[0] = dict(req_tweaked[0], parameters=req_params)
         if payload_hash(req_tweaked) == h1:
             failures.append("payload_hash ignores required-flag changes")
@@ -276,6 +278,37 @@ def main():
         failures.append("parser accepted non-JSON response")
     print("[ok] validation gates reject ellipsis/id-leak/mechanism/coverage")
 
+    # --- 5b. per-entry salvage: one breach degrades only its own
+    # capability; too little clean coverage still fails the compile ---
+    one_breach = [dict(e) for e in all_covered]
+    one_breach[1] = {"text": "query the calculator API",
+                     "covers": [one_breach[1]["covers"][0]]}
+    breached_id = one_breach[1]["covers"][0]
+    lines, rejections = _salvage_entries(one_breach, syn_caps)
+    if lines is None:
+        failures.append("salvage discarded a compile with one bad entry")
+    else:
+        if "- ability 0" not in lines or "- ability 2" not in lines:
+            failures.append("salvage dropped clean entries")
+        if any("API" in line for line in lines):
+            failures.append("salvage kept the breaching entry text")
+        if len(lines) != len(syn_caps):
+            failures.append(
+                f"salvage rendered {len(lines)} lines for"
+                f" {len(syn_caps)} capabilities"
+            )
+        if not any(breached_id in r and "mechanism" in r for r in rejections):
+            failures.append("salvage did not report the breach reason")
+    mostly_bad = [{"text": "use the API", "covers": [c["name"]]}
+                  for c in syn_caps]
+    if _salvage_entries(mostly_bad, syn_caps)[0] is not None:
+        failures.append("salvage accepted a compile with no clean entries")
+    dup = all_covered + [{"text": "again", "covers": [syn_caps[0]["name"]]}]
+    dup_lines, dup_rej = _salvage_entries(dup, syn_caps)
+    if dup_lines is None or "- again" in dup_lines:
+        failures.append("salvage mishandled a duplicate cover")
+    print("[ok] per-entry salvage keeps clean entries, mechanical for breaches")
+
     # --- 6. provider fallback: a failing memories provider is skipped
     # and the next provider in the chain compiles; the primary LLM is
     # the LAST fallback; total failure → mechanical, no crash ---
@@ -317,6 +350,32 @@ def main():
                     "digest is not the fallback provider's compiled menu"
                 )
             print("[ok] failing provider skipped, next provider compiles")
+
+        # One breaching entry: the first provider's compile is salvaged,
+        # the next provider is never asked.
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "capability_digest.json"
+            primary = StubLLM([])
+            bad_entries = covering_response(capabilities)
+            bad_entries[0] = dict(bad_entries[0],
+                                  text="look things up with the search tool")
+            first = StubLLM([json_response(bad_entries)])
+            pf.get_provider_llm = (
+                lambda name, primary_llm:
+                first if name is not None else primary_llm
+            )
+            digest = build_capability_digest(
+                capabilities, primary, cache_path=cache
+            )
+            if first.calls != 1 or primary.calls != 0:
+                failures.append(
+                    "salvageable compile still walked the provider chain"
+                )
+            if "search tool" in digest:
+                failures.append("salvaged digest kept the breaching text")
+            if len(digest.splitlines()) - 1 != len(capabilities):
+                failures.append("salvaged digest lost capabilities")
+            print("[ok] one bad entry is salvaged on the first provider")
 
         # No memories providers at all: primary is the single attempt,
         # mechanical menu saves the boot.

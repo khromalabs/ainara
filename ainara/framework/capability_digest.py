@@ -35,6 +35,9 @@ This module compiles the capability payload into a compact ability menu:
 - **Mechanical fallback.** Without the LLM (or on validation failure) a
   deterministic projection is built from first docstring sentences plus
   required parameters and the fixed enumerations. Degraded, never broken.
+  Validation is per entry: a compile whose clean entries cover at least
+  half of the payload is kept, and only the capabilities of breaching or
+  missing entries get mechanical lines (logged with the reason).
 
 Cache location: ``<data dir>/capability_digest.json``, a multi-entry map
 (hash → digest) shared by PyBridge (chat) and Bureau; concurrent writers
@@ -46,7 +49,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from ainara.framework.config import get_data_dir
 from ainara.framework.llm.provider_fallback import (
@@ -235,20 +238,43 @@ def _parse_entries(raw: str) -> Optional[List[dict]]:
     return entries
 
 
+def _entry_breach(text: str, id_token_re) -> Optional[str]:
+    """Why a rendered entry text breaks the menu rules, or None if clean."""
+    if not text:
+        return "empty text"
+    if len(text) > MAX_ENTRY_CHARS:
+        return f"too long ({len(text)} > {MAX_ENTRY_CHARS} chars)"
+    if _ELLIPSIS_RE.search(text):
+        return "ellipsis"
+    if re.search(r"\betc\.?\b", text, re.IGNORECASE):
+        return "'etc.'"
+    match = _MECHANISM_TALK_RE.search(text)
+    if match:
+        return f"mechanism word {match.group(0)!r}"
+    if id_token_re:
+        match = id_token_re.search(text)
+        if match:
+            return f"capability id {match.group(0)!r}"
+    return None
+
+
+def _id_token_re(id_set):
+    # Longest-first alternation so overlapping ids can't shadow each other.
+    if not id_set:
+        return None
+    return re.compile(
+        "|".join(map(re.escape, sorted(id_set, key=len, reverse=True)))
+    )
+
+
 def _validate_entries(
     entries: List[dict], capabilities: List[dict]
 ) -> Optional[List[str]]:
-    """Mechanical validation gate. Returns rendered lines or None."""
+    """Strict mechanical gate: rendered lines if EVERY entry is clean and
+    coverage is complete, else None."""
     ids = [s.get("name") for s in capabilities]
     id_set = set(ids)
-    # Longest-first alternation so overlapping ids can't shadow each other.
-    id_token_re = (
-        re.compile(
-            "|".join(map(re.escape, sorted(id_set, key=len, reverse=True)))
-        )
-        if id_set
-        else None
-    )
+    id_token_re = _id_token_re(id_set)
 
     covered: set = set()
     lines: List[str] = []
@@ -259,15 +285,7 @@ def _validate_entries(
         covers = entry.get("covers", [])
         if not text or not isinstance(covers, list) or not covers:
             return None
-        if len(text) > MAX_ENTRY_CHARS:
-            return None
-        if _ELLIPSIS_RE.search(text):
-            return None
-        if re.search(r"\betc\.?\b", text, re.IGNORECASE):
-            return None
-        if _MECHANISM_TALK_RE.search(text):
-            return None
-        if id_token_re and id_token_re.search(text):
+        if _entry_breach(text, id_token_re):
             return None
         entry_ids = [c for c in covers if c in id_set]
         if not entry_ids:
@@ -279,6 +297,68 @@ def _validate_entries(
     if covered != id_set:
         return None  # incomplete coverage
     return lines
+
+
+# A compile is salvaged only when the model's clean entries cover at least
+# this share of the capabilities; below it the output is too broken to
+# trust and the next provider is tried.
+MIN_SALVAGE_COVERAGE = 0.5
+
+
+def _salvage_entries(
+    entries: List[dict], capabilities: List[dict]
+) -> Tuple[Optional[List[str]], List[str]]:
+    """Per-entry gate: keep every clean entry, render the capabilities of
+    rejected (or missing) entries with the mechanical projection.
+
+    One breach among dozens of entries used to discard the whole compile
+    (and cost a slow trip down the provider chain); the same rules now
+    apply per entry, so a breach degrades only the capabilities it covers.
+    Returns ``(lines, rejections)``; ``lines`` is None when the clean
+    entries cover less than ``MIN_SALVAGE_COVERAGE`` of the payload.
+    """
+    id_set = {s.get("name") for s in capabilities}
+    id_token_re = _id_token_re(id_set)
+
+    covered: set = set()
+    lines: List[str] = []
+    rejections: List[str] = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            rejections.append(f"entry {index}: not an object")
+            continue
+        text = str(entry.get("text", "")).strip()
+        covers = entry.get("covers", [])
+        if not isinstance(covers, list):
+            covers = []
+        entry_ids = [c for c in covers if c in id_set]
+        label = f"entry {index} {entry_ids or covers}"
+        if not entry_ids:
+            rejections.append(f"{label}: covers no known capability")
+            continue
+        if covered.intersection(entry_ids):
+            rejections.append(
+                f"{label}: covers"
+                f" {sorted(covered.intersection(entry_ids))} twice"
+            )
+            continue
+        breach = _entry_breach(text, id_token_re)
+        if breach:
+            rejections.append(f"{label}: {breach}")
+            continue
+        covered.update(entry_ids)
+        lines.append(f"- {text}")
+
+    if len(covered) < MIN_SALVAGE_COVERAGE * len(id_set):
+        return None, rejections
+    missing = [s for s in capabilities if s.get("name") not in covered]
+    if missing:
+        rejections.append(
+            "mechanical lines for: "
+            + ", ".join(sorted(s.get("name") for s in missing))
+        )
+        lines.extend(_mechanical_menu(missing))
+    return lines, rejections
 
 
 def _mechanical_menu(capabilities: List[dict]) -> List[str]:
@@ -429,12 +509,21 @@ def build_capability_digest(
                 # provider instead.
                 raise ValueError("unparseable compiler response")
             compiled = _validate_entries(entries, capabilities)
+            if compiled:
+                return compiled
+            compiled, rejections = _salvage_entries(entries, capabilities)
             if not compiled:
                 logger.warning(
-                    "Capability digest validation failed"
-                    " (coverage/ellipsis/id/mechanism rule breach)."
+                    "Capability digest validation failed: clean entries"
+                    " cover too little of the payload. Rejected: %s",
+                    "; ".join(rejections),
                 )
                 raise ValueError("digest validation failed")
+            logger.warning(
+                "Capability digest: kept the clean entries, rendered the"
+                " rest mechanically. %s",
+                "; ".join(rejections),
+            )
             return compiled
 
         # Compile against the memories providers first (configured for
