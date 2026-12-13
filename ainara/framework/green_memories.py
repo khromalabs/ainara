@@ -59,6 +59,36 @@ from ainara.framework.utils import format_relative_time_terse, load_spacy_model
 
 logger = logging.getLogger(__name__)
 
+
+class _GreenTagFilter(logging.Filter):
+    r"""Prefixes every record from this module with a grep-able tag.
+
+    One short filter word (`[GREEN]`) covering the whole memory-lifecycle
+    surface — assimilation decisions, raw extraction LLM responses, status
+    transitions, topic/temporal sibling expansions and the CONTEXTUAL
+    INJECTION trace — so memory evolution can be inspected with a single
+    grep across the service logs:
+
+        grep '\[GREEN\]' ~/.local/share/ainara/logs/pybridge.log
+        tail -f ~/.local/share/ainara/logs/pybridge.log \
+            | grep --line-buffered '\[GREEN\]'
+
+    LiteLLM transport lines and other modules stay untagged by design:
+    the tag marks exactly the decision/effect surface, nothing else.
+    """
+
+    TAG = "[GREEN]"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and not record.msg.startswith(
+            self.TAG
+        ):
+            record.msg = f"{self.TAG} {record.msg}"
+        return True
+
+
+logger.addFilter(_GreenTagFilter())
+
 # The minimum relevance score a memory must have to be retrieved for live conversation.
 # This acts as a low-pass filter to prune irrelevant memories from active recall.
 MIN_RELEVANCE_THRESHOLD = 0.2
@@ -925,6 +955,82 @@ class GREENMemories:
             logger.info(
                 f"Added {len(additions)} temporal sibling memories"
                 f" (window +/-{window_minutes}m) for consolidation context."
+            )
+            return existing_memories + list(additions.values())
+        return existing_memories
+
+    def _expand_with_topic_siblings(
+        self, existing_memories: List[Dict], context_window: int = 0
+    ) -> List[Dict]:
+        """Expands retrieval context with same-topic siblings of the hits.
+
+        A subject's shards live under one topic label, and semantic
+        search rarely surfaces all of them. Status lifecycle decisions
+        (closing or canceling a subject) need cluster-wide visibility:
+        the LLM can only judge memories it can see, so same-topic
+        siblings — past and wrong included, deliberately — join the
+        consolidation context. This expansion widens visibility only;
+        every individual status change still goes through the LLM's
+        reading of the actual text, plus the fail-closed validator.
+
+        Conservative by design: bounded additions, no LLM involvement.
+        The cap is scaled to the context window (mirroring the
+        search_limit tiers) so small-context models are not crowded.
+        """
+        if not existing_memories:
+            return existing_memories
+
+        configured_max = config.get(
+            "user_profile.green_memories.topic_siblings_max", 15
+        )
+        if context_window and context_window <= 8192:
+            tier_cap = 5
+        elif context_window and context_window <= 32768:
+            tier_cap = 10
+        else:
+            tier_cap = 15
+        max_additions = min(configured_max, tier_cap)
+        if max_additions <= 0:
+            return existing_memories
+
+        # Topics from the hits, most relevant first (hits arrive ranked).
+        topics: List[str] = []
+        for mem in existing_memories:
+            topic = mem.get("topic")
+            if topic and topic not in topics:
+                topics.append(topic)
+        topics = topics[:6]
+        if not topics:
+            return existing_memories
+
+        known_ids = {mem.get("id") for mem in existing_memories}
+        additions: Dict[str, Dict] = {}
+        try:
+            placeholders = ",".join("?" * len(topics))
+            rows = self.storage.conn.execute(
+                "SELECT * FROM user_memories "
+                f"WHERE topic IN ({placeholders}) "
+                "ORDER BY relevance DESC",
+                topics,
+            ).fetchall()
+        except Exception:
+            logger.warning(
+                "Topic sibling lookup failed.", exc_info=True
+            )
+            return existing_memories
+
+        for row in rows:
+            if len(additions) >= max_additions:
+                break
+            mem = self._dict_from_row(row)
+            if mem.get("id") in known_ids or mem.get("id") in additions:
+                continue
+            additions[mem["id"]] = mem
+
+        if additions:
+            logger.info(
+                f"Added {len(additions)} topic sibling memories"
+                f" (topics: {topics[:3]}...) for consolidation context."
             )
             return existing_memories + list(additions.values())
         return existing_memories
@@ -2544,8 +2650,13 @@ class GREENMemories:
                 updated_memory_obj["memory"] = new_text
                 updated_memory_obj["last_updated"] = new_last_updated
                 updated_memory_obj["source_message_ids"] = source_ids
-                # Fetch new relevance to keep vector store metadata in sync
-                updated_memory_obj["status"] = "current"
+                # Preserve the stored status — a reinforce must never
+                # silently resurrect a past/wrong memory in the vector
+                # store (the SQLite UPDATE above doesn't touch status;
+                # vector metadata must mirror it).
+                updated_memory_obj["status"] = existing_memory.get(
+                    "status", "current"
+                )
                 cursor.execute(
                     "SELECT relevance FROM user_memories WHERE id = ?",
                     (memory_id,),
@@ -2671,23 +2782,100 @@ class GREENMemories:
             logger.error(f"Failed to create new memory in database: {e}")
             return None
 
-    def _mark_memories_as_past(self, memory_ids: List[str]):
-        """Marks memories as 'past' in SQLite and updates them in the vector store."""
+    def _filter_transition_ids(
+        self,
+        raw_ids: Any,
+        context_memory_ids: set,
+        required_status: Optional[str] = None,
+    ) -> List[str]:
+        """Validates LLM-proposed status-transition memory IDs (fail-closed).
+
+        Same anti-fabrication contract as agent digest citations: a
+        proposal is only honored for memories the LLM actually saw in the
+        consolidation context. When `required_status` is set, the stored
+        status must match too (marking past requires 'current'; re-opening
+        requires 'past').
+
+        Returns the validated ID list; dropped proposals are logged.
+        """
+        if not raw_ids or not isinstance(raw_ids, list):
+            return []
+        proposed = [
+            mid for mid in raw_ids if isinstance(mid, str) and mid.strip()
+        ]
+        if not proposed:
+            return []
+
+        unknown = [mid for mid in proposed if mid not in context_memory_ids]
+        if unknown:
+            logger.warning(
+                "Dropped %d status-transition proposal(s) for memories NOT"
+                " present in the consolidation context: %s",
+                len(unknown),
+                unknown[:5],
+            )
+        candidates = [mid for mid in proposed if mid in context_memory_ids]
+        if not candidates:
+            return []
+        if required_status is None:
+            return candidates
+
+        placeholders = ",".join("?" * len(candidates))
+        try:
+            rows = self.storage.conn.execute(
+                "SELECT id, status FROM user_memories"
+                f" WHERE id IN ({placeholders})",
+                candidates,
+            ).fetchall()
+        except Exception:
+            logger.warning(
+                "Status check for transition proposals failed; dropping"
+                " all proposals.",
+                exc_info=True,
+            )
+            return []
+        status_map = {row[0]: row[1] for row in rows}
+        validated = [
+            mid
+            for mid in candidates
+            if status_map.get(mid) == required_status
+        ]
+        dropped = [mid for mid in candidates if mid not in validated]
+        if dropped:
+            logger.warning(
+                "Dropped %d status-transition proposal(s): stored status"
+                " is not '%s': %s",
+                len(dropped),
+                required_status,
+                dropped[:5],
+            )
+        return validated
+
+    def _set_memories_status(self, memory_ids: List[str], status: str):
+        """Sets the status of memories in SQLite and the vector store.
+
+        Shared machinery for the status lifecycle: 'past' (outdated or a
+        closed subject) and 'current' (re-opened). Status transitions are
+        always framework-executed from validated LLM proposals — the LLM
+        names memory IDs it actually saw in the consolidation context and
+        the framework applies the flip consistently to both stores.
+        """
         if not memory_ids:
             return
 
-        logger.info(f"Marking {len(memory_ids)} memories as past.")
+        logger.info(f"Marking {len(memory_ids)} memories as '{status}'.")
         try:
             placeholders = ",".join("?" for _ in memory_ids)
             # Step 1: Update status in SQLite
             with self.storage.conn:
                 cursor = self.storage.conn.execute(
-                    "UPDATE user_memories SET status = 'past' WHERE id IN"
+                    "UPDATE user_memories SET status = ? WHERE id IN"
                     f" ({placeholders})",
-                    memory_ids,
+                    [status] + memory_ids,
                 )
                 logger.info(
-                    f"Marked {cursor.rowcount} memories as past in SQLite."
+                    f"Marked {cursor.rowcount} memories as '{status}' in"
+                    " SQLite."
                 )
                 if cursor.rowcount > 0:
                     self._invalidate_summary_caches()
@@ -2718,10 +2906,10 @@ class GREENMemories:
                     self.vector_storage.add_documents(documents_to_update)
                     logger.info(
                         f"Updated {len(updated_memories)} memories in vector"
-                        " store to 'past' status."
+                        f" store to '{status}' status."
                     )
         except Exception as e:
-            logger.error(f"Failed to mark memories as past: {e}")
+            logger.error(f"Failed to set memories status to '{status}': {e}")
 
     def _retract_memory(
         self, memory_ids: List[str], reason: Optional[str] = None
@@ -2984,6 +3172,17 @@ class GREENMemories:
                         existing_memories, memory_context_window
                     )
 
+                    # Topic-cluster expansion: a subject's shards live
+                    # under one topic label and semantic search rarely
+                    # surfaces all of them. Status lifecycle decisions
+                    # (close/cancel a subject) need cluster-wide
+                    # visibility, so same-topic siblings — past included
+                    # — join the context. Visibility only: the LLM still
+                    # judges each memory individually.
+                    existing_memories = self._expand_with_topic_siblings(
+                        existing_memories, memory_context_window
+                    )
+
             # Merge memories created/updated earlier in this same batch run.
             # This gives the LLM immediate context to prevent duplicates.
             if batch_context_memories:
@@ -2995,6 +3194,14 @@ class GREENMemories:
                     f"Added {len(batch_context_memories)} memories from"
                     " current batch to LLM context."
                 )
+
+            # IDs actually shown to the LLM for this decision. The
+            # fail-closed validator allows status transitions only
+            # against this set — same anti-fabrication contract as
+            # agent digest citations.
+            context_memory_ids = {
+                mem.get("id") for mem in existing_memories if mem.get("id")
+            }
 
             # Candidate topics for reuse: the nearest existing topic labels
             # to this exchange, via the cached topic embeddings. Without
@@ -3010,6 +3217,12 @@ class GREENMemories:
                 ),
                 min_similarity=0.0,
             )
+
+            # Old vector entries may predate the status column; render a
+            # sane default instead of an empty Status field.
+            for mem in existing_memories:
+                if not mem.get("status"):
+                    mem["status"] = "current"
 
             # Step 3: Use the LLM to decide on the action
             processing_prompt = self.template_manager.render(
@@ -3041,10 +3254,55 @@ class GREENMemories:
             decision = json.loads(llm_response_str)
             action = decision.get("action")
 
-            # Check for memories to mark as past, regardless of action (except ignore)
-            past_ids = decision.get("past_memory_ids", [])
-            if past_ids:
-                self._mark_memories_as_past(past_ids)
+            # Status transitions proposed by the LLM. Skipped on
+            # "ignore": deciding not to store anything must not mutate
+            # the store's status either. Every proposal is validated
+            # fail-closed against the context actually shown; the
+            # framework executes the flips mechanically.
+            if action != "ignore":
+                # Mark as past: the conversation closed, canceled or
+                # contradicted a followed subject. The template teaches
+                # this on both create and reinforce. Requires stored
+                # status 'current' (already-past/wrong proposals are
+                # dropped harmlessly).
+                validated_past_ids = self._filter_transition_ids(
+                    decision.get("past_memory_ids"),
+                    context_memory_ids,
+                    required_status="current",
+                )
+
+                # Re-open: the user explicitly resumed a subject whose
+                # memories were marked past. Requires stored status
+                # 'past' so a hallucinated re-open can't do anything.
+                validated_reopen_ids = self._filter_transition_ids(
+                    decision.get("reopened_memory_ids"),
+                    context_memory_ids,
+                    required_status="past",
+                )
+
+                # Never mark past a memory this same decision re-opened.
+                validated_past_ids = [
+                    mid
+                    for mid in validated_past_ids
+                    if mid not in validated_reopen_ids
+                ]
+
+                if validated_reopen_ids:
+                    logger.info(
+                        "Re-opening %d memories to current: %s",
+                        len(validated_reopen_ids),
+                        validated_reopen_ids[:5],
+                    )
+                    self._set_memories_status(
+                        validated_reopen_ids, "current"
+                    )
+                if validated_past_ids:
+                    logger.info(
+                        "Marking %d memories as past: %s",
+                        len(validated_past_ids),
+                        validated_past_ids[:5],
+                    )
+                    self._set_memories_status(validated_past_ids, "past")
 
             # Step 4: Execute the decided action
             if action == "ignore":
@@ -3111,6 +3369,23 @@ class GREENMemories:
                             " none were found in the database."
                         )
                         duplicates_to_delete = []  # Reset to avoid errors
+
+                # Status guard: a PAST memory must never be silently
+                # resurrected by a reinforce. If the decision explicitly
+                # re-opened it (reopened_memory_ids, applied above), its
+                # status is already 'current' again and this passes.
+                cursor = self.storage.conn.cursor()
+                cursor.execute(
+                    "SELECT status FROM user_memories WHERE id = ?",
+                    (memory_id_to_keep,),
+                )
+                status_row = cursor.fetchone()
+                if status_row and status_row[0] == "past":
+                    logger.warning(
+                        "Blocked reinforce of past memory"
+                        f" {memory_id_to_keep} (subject not re-opened)."
+                    )
+                    return None
 
                 # Calculate decayed relevance increment for this session
                 if session_update_counts is None:
