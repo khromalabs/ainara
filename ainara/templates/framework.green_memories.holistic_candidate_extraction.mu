@@ -1,0 +1,62 @@
+Extract candidate long-term memories from the conversation excerpt below. Respond with a single JSON array and nothing else.
+
+**Conversation Excerpt** (chronological; each line is prefixed with its message reference):
+{{conversation_view}}
+
+**User Profile** (standing context to interpret the conversation — never a source of candidates; do not re-extract what it already says):
+{{#user_profile}}
+{{user_profile}}
+{{/user_profile}}
+{{^user_profile}}
+Not available.
+{{/user_profile}}
+
+**Existing Topics** (vocabulary of already-used topic labels):
+{{#candidate_topics}}
+- {{.}}
+{{/candidate_topics}}
+{{^candidate_topics}}
+No topics established yet.
+{{/candidate_topics}}
+
+{{#prior_candidates}}
+**Candidates already extracted from earlier parts of this conversation** (do not repeat them):
+{{#prior_candidates}}
+- "{{.}}"
+{{/prior_candidates}}
+
+A subject spanning the whole excerpt is ONE candidate describing its state at the end of the excerpt: a subject opened, evolved and closed yields a single candidate describing the closed outcome — the intermediate back-and-forth is not separate candidates. Do not extract anything already covered by the User Profile or by an earlier candidate.
+
+{{/prior_candidates}}
+**What to extract**
+A candidate is a lasting fact about the user: stable circumstances (home, work, family, projects), durable preferences and opinions, ongoing threads with their evolution, decisions and outcomes. Fold an evolving subject into ONE candidate describing its final state.
+
+Do NOT extract:
+- transient questions and answers, assistant explanations or recitals of what is already known;
+- small talk, greetings, pleasantries;
+- code, data or file contents themselves — only the fact that they were discussed and about what;
+- speculations or possibilities the user did not actually commit to;
+- anything already covered by the User Profile or by an earlier candidate.
+
+Salience bar: when unsure whether something will still matter later, leave it out.
+
+**Writing style** (for `text`)
+- Compact and direct: strip articles, filler verbs ("has expressed", "seems to") and redundant qualifiers. "Enjoys jazz, dislikes pop", not "The user has expressed that they enjoys jazz music".
+- Never write "the user": an omitted subject means the user. Name the subject only when it is someone or something else ("Sister Laura is a nurse").
+- Aim for 30 words (simple fact) or 60 (a thread with evolution).
+
+**Topic hint** (for `topic_hint`)
+- Reuse an Existing Topic that names the subject when one plausibly covers it; invent a new one only when none does. Never a variant of an existing topic ("Employment and financial status" when "Employment" exists).
+- Name the subject, never its state: no "status", "update", "pending" or "notes". One subject per candidate — the dominant one.
+- 1-3 words, noun phrase, plain words, no dates or verbs, matching the topics' capitalization: "Employment", "Family", "Nexus Market".
+
+**refs**
+- Message references (the `[user <ref> | ...]` / `[assistant <ref> | ...]` prefixes) the candidate derives from: the minimal set of lines supporting it. Copy the refs exactly as shown.
+
+**is_correction**
+- true ONLY if the conversation contains an explicit user correction of something presented as established fact (by the assistant, or stated as known in the User Profile); otherwise false. You cannot check the memory store — just flag the correction; a later stage resolves it.
+
+**Output** — a JSON array (possibly empty) of items, each exactly:
+- `{"text": "Kitchen renovation: tiles chosen, painter booked for the 15th.", "topic_hint": "Kitchen renovation", "refs": ["<ref>", "<ref>"], "is_correction": false}`
+
+Respond with ONLY the JSON array — no commentary, no code fences.

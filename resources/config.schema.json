@@ -798,7 +798,30 @@
                 "green_memories": {
                     "type": "object",
                     "properties": {
-                        "extraction_context_turns": {"type": "integer", "minimum": 1, "default": 2},
+                        "max_extraction_chars": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0,
+                            "description": "Optional hard cap (characters) on the pruned conversation view per holistic extraction call. 0 derives the budget from the memory LLM's own context window (holistic-first, chunked fallback), so low-context local setups chunk automatically. Legacy extraction_context_turns is retired and ignored (logged)."
+                        },
+                        "extraction_pruning": {
+                            "type": "object",
+                            "description": "Presentation-only pruning of non-memorable bulk from the extraction view (the store keeps full content).",
+                            "properties": {
+                                "code_block_min_lines": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 6,
+                                    "description": "Fenced code blocks with at least this many lines are collapsed to a descriptor line in the extraction view."
+                                },
+                                "max_line_chars": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 400,
+                                    "description": "Single lines longer than this (pasted JSON dumps, logs, tables) are collapsed to a descriptor line in the extraction view."
+                                }
+                            }
+                        },
                         "extraction_topic_candidates": {
                             "type": "integer",
                             "minimum": 1,

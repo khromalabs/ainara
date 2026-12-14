@@ -24,7 +24,7 @@ import logging
 import os
 import math
 import numpy as np
-# import re
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 import threading
@@ -146,6 +146,181 @@ def group_extraction_turns(new_messages):
                     continue
                 conversation_turns.append((prev_message, message))
     return conversation_turns, skipped_trail_turns
+
+
+# --- Two-phase consolidation (holistic extraction, per-candidate
+# assimilation) -------------------------------------------------------
+#
+# Extraction no longer judges the conversation through a per-turn
+# keyhole (thread fragmentation — see
+# docs/proposals/green-memories-two-phase-consolidation.md). Phase A
+# renders the whole new-message batch as ONE pruned conversation view
+# and extracts candidate memories holistically in a single LLM call
+# (intra-batch supersession resolves at extraction time); Phase B
+# pushes each staged candidate through the existing store-safe
+# decision path (_extract_and_assimilate_memory). All store-safety
+# logic stays in Phase B, deliberately.
+
+# Budget derivation: the extraction view is plain prose; ~3.5 chars
+# per token is a safe estimate, and half the context window leaves
+# room for the template scaffold and the candidate-list output.
+_EXTRACTION_CHARS_PER_TOKEN = 3.5
+_EXTRACTION_WINDOW_SHARE = 0.5
+# Floor so a tiny configured cap can never produce a chunk that cannot
+# even hold a few turns.
+_EXTRACTION_MIN_BUDGET_CHARS = 2000
+# Over-extraction safety valve (holistic view makes everything look
+# story-worthy): max candidates accepted per chunk. The salience bar
+# in the Phase A template and Phase B's `ignore` gate are the primary
+# defenses; this is the mechanical backstop.
+_EXTRACTION_MAX_CANDIDATES_PER_CHUNK = 30
+# Forward-carried prior candidates shown to the next chunk's Phase A
+# call for cross-chunk dedup.
+_EXTRACTION_MAX_PRIOR_CANDIDATES = 40
+
+
+def _prune_extraction_text(
+    text: str,
+    code_block_min_lines: int = 6,
+    max_line_chars: int = 400,
+) -> str:
+    """Presentation-only pruning of non-memorable bulk from a chat
+    message for the Phase A extraction view.
+
+    Fenced code blocks above ``code_block_min_lines`` become a compact
+    descriptor (the fact that code was discussed and about what is
+    memorable; the code itself is not), and single lines longer than
+    ``max_line_chars`` (pasted JSON dumps, logs, tables, file
+    contents) collapse to a descriptor line. The store and every other
+    consumer keep full content — this only shrinks what the extraction
+    LLM reads, so even moderately-sized context windows can run the
+    holistic path.
+    """
+    if not text:
+        return text
+
+    # Fenced code blocks (```lang\n...```), closed or run to the end of
+    # the message. Non-greedy first, then an unterminated-tail match.
+    fenced = re.compile(
+        r"```([\w+.-]*)\n(.*?)```", re.DOTALL
+    )
+    tail = re.compile(r"```([\w+.-]*)\n(.*)\Z", re.DOTALL)
+
+    def _descriptor(lang: str, body: str) -> str:
+        n_lines = body.rstrip("\n").count("\n") + 1
+        tag = f", {lang}" if lang else ""
+        return f"[code block: ~{n_lines} lines{tag}]"
+
+    text = fenced.sub(
+        lambda m: (
+            _descriptor(m.group(1), m.group(2))
+            if m.group(2).rstrip("\n").count("\n") + 1
+            >= code_block_min_lines
+            else m.group(0)
+        ),
+        text,
+    )
+    text = tail.sub(
+        lambda m: (
+            _descriptor(m.group(1), m.group(2))
+            if m.group(2).rstrip("\n").count("\n") + 1
+            >= code_block_min_lines
+            else m.group(0)
+        ),
+        text,
+    )
+
+    # Long single lines: raw data pasted without a fence (JSON dumps,
+    # logs, tables, file contents). Prose rarely exceeds the threshold.
+    pruned_lines = []
+    for line in text.split("\n"):
+        if len(line) > max_line_chars:
+            pruned_lines.append(f"[long line truncated: ~{len(line)} chars]")
+        else:
+            pruned_lines.append(line)
+    return "\n".join(pruned_lines)
+
+
+def _parse_extraction_candidates(raw_response: str, allowed_ref_ids: set):
+    """Mechanically parse + validate the Phase A candidate list.
+
+    Strict per-item validation (risk: JSON list fragility): malformed
+    entries are rejected individually with a logged count, never
+    tolerated half-parsed. Refs are fail-closed: a ref is kept only if
+    it names a message actually shown in the view — source attribution
+    can only ever point at lines the LLM read (same anti-fabrication
+    stance as the digest citation contract).
+
+    Returns (candidates, rejected_count).
+
+    Raises ValueError if no JSON array can be recovered at all (the
+    provider-fallback runner treats that as a provider failure).
+    """
+    if not raw_response or not raw_response.strip():
+        raise ValueError("empty Phase A response")
+
+    raw = raw_response.strip()
+    # Tolerate a fenced / prose-wrapped payload: recover the outermost
+    # JSON array by bracket scan.
+    start, end = raw.find("["), raw.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError("no JSON array in Phase A response")
+    try:
+        items = json.loads(raw[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise ValueError(f"invalid JSON array in Phase A response: {e}")
+    if not isinstance(items, list):
+        raise ValueError("Phase A payload is not a JSON array")
+
+    candidates = []
+    rejected = 0
+    seen_texts = set()
+    for item in items:
+        if not isinstance(item, dict):
+            rejected += 1
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            rejected += 1
+            continue
+        text = text.strip()[:600]
+        norm = text.lower()
+        if norm in seen_texts:
+            # Duplicate candidate (within-chunk) — drop silently as
+            # malformed, it carries no additional information.
+            rejected += 1
+            continue
+        seen_texts.add(norm)
+        raw_refs = item.get("refs")
+        refs = []
+        if isinstance(raw_refs, list):
+            refs = [r for r in raw_refs if r in allowed_ref_ids]
+        is_correction = bool(item.get("is_correction", False))
+        topic_hint = item.get("topic_hint")
+        if not isinstance(topic_hint, str):
+            topic_hint = ""
+        candidates.append(
+            {
+                "text": text,
+                "topic_hint": topic_hint.strip(),
+                "refs": refs,
+                "is_correction": is_correction,
+            }
+        )
+    if len(candidates) > _EXTRACTION_MAX_CANDIDATES_PER_CHUNK:
+        logger.warning(
+            "Phase A returned %d candidates for one chunk; keeping the"
+            " first %d (over-extraction backstop).",
+            len(candidates),
+            _EXTRACTION_MAX_CANDIDATES_PER_CHUNK,
+        )
+        candidates = candidates[:_EXTRACTION_MAX_CANDIDATES_PER_CHUNK]
+    if rejected:
+        logger.warning(
+            "Phase A: %d malformed candidate(s) rejected mechanically.",
+            rejected,
+        )
+    return candidates, rejected
 
 
 # Define a set of stopwords for normalization.
@@ -313,9 +488,18 @@ class GREENMemories:
         }
         self.nlp = load_spacy_model()
         self._db_lock = threading.Lock()
-        self.extraction_context_turns = config.get(
-            "user_profile.green_memories.extraction_context_turns", 2
-        )
+        if config.get(
+            "user_profile.green_memories.extraction_context_turns"
+        ) is not None:
+            logger.warning(
+                "Config key user_profile.green_memories."
+                "extraction_context_turns is retired: extraction is now"
+                " holistic over the whole batch, budgeted from the memory"
+                " LLM's context window (chunked fallback when it does not"
+                " fit). Set user_profile.green_memories."
+                "max_extraction_chars for an optional hard cap. The legacy"
+                " value is ignored."
+            )
         if not self.nlp:
             # spaCy is a critical dependency for substantive query analysis.
             raise RuntimeError(
@@ -596,6 +780,24 @@ class GREENMemories:
                 self.storage.conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_memories_type ON"
                     " user_memories(memory_type);"
+                )
+                # Two-phase consolidation staging: candidates extracted
+                # holistically (Phase A) are persisted here BEFORE the
+                # processed timestamp advances, so a crash between the
+                # phases neither loses extraction work nor double-extracts
+                # (Phase B resumes staged candidates on the next run).
+                # Rows are deleted one by one as their Phase B attempt
+                # completes, so anything left over is unattempted work.
+                self.storage.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS candidate_staging (
+                        id TEXT PRIMARY KEY,
+                        batch_id TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
+                        payload TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
                 )
             logger.debug("user_memories table checked/created successfully.")
         except Exception as e:
@@ -2489,8 +2691,23 @@ class GREENMemories:
     def process_new_messages_for_update(
             self, progress_callback=None, max_progress=100):
         """
-        Fetches all new messages since the last update, processes them in
-        conversation turns, and updates the user profile.
+        Fetches all new messages since the last update and consolidates
+        them into persistent memories via two-phase processing:
+
+        Phase A — holistic candidate extraction: the whole batch is
+        rendered as one pruned conversation view and extracted in a
+        single LLM call (budget-bound chunked fallback when the batch
+        exceeds the memory LLM's context budget). Intra-batch
+        supersession resolves at extraction time.
+
+        Phase B — per-candidate assimilation: every staged candidate
+        goes through the store-safe decision path
+        (_extract_and_assimilate_memory).
+
+        Candidates are staged durably BEFORE the processed timestamp
+        advances, so a crash between the phases neither loses
+        extraction work nor double-extracts; staged-but-unattempted
+        candidates are resumed at the start of the next run.
         """
         last_timestamp = self.storage.get_metadata(
             "profile_last_processed_timestamp"
@@ -2540,7 +2757,6 @@ class GREENMemories:
         logger.info(
             f"Processing {len(conversation_turns)} new conversation turns."
         )
-        total_turns = len(conversation_turns)
 
         # Standing context about the user for the extraction LLM. The
         # profile is synthesized from the store as it stands BEFORE this
@@ -2553,72 +2769,157 @@ class GREENMemories:
             "user profile summary",
         )
 
-        newly_created_or_updated_memories_in_batch = []
         session_update_counts = {}  # Track updates per memory_id in this session
         blacklisted_providers = set()  # Track failed providers to skip them
-        for i, (user_msg, assistant_msg) in enumerate(conversation_turns):
-            # Move timestamp forward BEFORE processing to avoid getting stuck.
-            # If processing fails, this message will be skipped on the next run.
-            current_timestamp = assistant_msg.get("timestamp")
-            if current_timestamp:
-                self.storage.set_metadata(
-                    "profile_last_processed_timestamp", current_timestamp
+
+        # Resume Phase B for candidates staged by an interrupted run.
+        # Their chunk's timestamp already advanced, so they would never
+        # be re-extracted; staging rows only ever hold unattempted
+        # candidates (each row is deleted right after its attempt).
+        staged = self._load_staged_candidates()
+        if staged:
+            logger.info(
+                "Resuming %d staged candidate(s) from an interrupted run.",
+                len(staged),
+            )
+        units_done = 0
+        total_estimate = len(staged)
+
+        def _report_progress():
+            nonlocal units_done
+            units_done += 1
+            if progress_callback:
+                progress = int(
+                    min(units_done / max(total_estimate, 1), 1.0)
+                    * max_progress
                 )
+                progress_callback(progress, units_done, total_estimate)
 
-            # Create a sliding window of context. A value of 0 means no extra context.
-            start_index = max(0, i - self.extraction_context_turns)
-            context_turns = conversation_turns[start_index: i + 1]
-
-            processed_memory, _provider_used = self._run_with_memory_llm(
-                lambda llm: self._extract_and_assimilate_memory(
-                    context_turns,
-                    newly_created_or_updated_memories_in_batch,
-                    session_update_counts,
+        for item in staged:
+            cand = item["candidate"]
+            if cand is None:
+                self._delete_staged_candidate(item["staging_row_id"])
+                _report_progress()
+                continue
+            result, _provider_used = self._run_with_memory_llm(
+                lambda llm, c=cand: self._extract_and_assimilate_memory(
+                    c,
+                    session_update_counts=session_update_counts,
                     llm=llm,
                     user_profile_summary=user_profile_summary,
                 ),
                 blacklist=blacklisted_providers,
             )
-
-            if processed_memory is self._ALL_MEMORY_PROVIDERS_FAILED:
+            # Delete after the attempt: a crash mid-attempt leaves the
+            # row behind (at worst a double-assimilation, which Phase
+            # B's duplicate machinery absorbs), never a silent loss.
+            self._delete_staged_candidate(item["staging_row_id"])
+            _report_progress()
+            if result is self._ALL_MEMORY_PROVIDERS_FAILED:
                 logger.error(
-                    "All providers failed to process memory for turn ending"
-                    " with message at timestamp %s. This turn will be"
-                    " skipped.",
-                    current_timestamp,
+                    "All providers failed while resuming staged candidate"
+                    " '%s'. Remaining staged work is retried on the next"
+                    " run.",
+                    cand.get("text", "")[:60],
                 )
-                continue
+                return
 
-            if processed_memory:
-                # If a memory was created or updated, update our batch context list
-                existing_index = next(
-                    (
-                        idx
-                        for idx, mem in enumerate(
-                            newly_created_or_updated_memories_in_batch
-                        )
-                        if mem["id"] == processed_memory["id"]
-                    ),
-                    -1,
+        # Budget-bound chunking: the ONLY seam is the context budget —
+        # the batch is extracted as one holistic view whenever it fits.
+        # Budget derived from the primary memories provider; a fallback
+        # provider with a smaller window may still receive an oversized
+        # chunk (Phase A failure then skips the chunk, retried next run
+        # — same poison-pill shape as the legacy per-turn path).
+        first_provider = (config.get("llm.memories_processors") or [None])[0]
+        budget = self._extraction_budget_chars(
+            self._get_memory_llm(first_provider)
+        )
+        chunks = self._chunk_extraction_turns(conversation_turns, budget)
+        logger.info(
+            "Two-phase consolidation: %d chunk(s) for %d turns"
+            " (extraction budget: %d chars).",
+            len(chunks),
+            len(conversation_turns),
+            budget,
+        )
+        total_estimate += len(chunks)
+
+        prior_candidates: List[str] = []
+        for chunk_idx, chunk in enumerate(chunks):
+            # Phase A: holistic extraction over the chunk view.
+            candidates, _provider_used = self._run_with_memory_llm(
+                lambda llm, ch=chunk, prior=list(prior_candidates): (
+                    self._extract_candidates_holistically(
+                        llm,
+                        ch,
+                        prior,
+                        user_profile_summary,
+                    )
+                ),
+                blacklist=blacklisted_providers,
+            )
+            _report_progress()
+            if candidates is self._ALL_MEMORY_PROVIDERS_FAILED:
+                logger.error(
+                    "All providers failed Phase A for chunk %d/%d;"
+                    " stopping BEFORE the timestamp advance so the"
+                    " remaining turns are re-extracted on the next run.",
+                    chunk_idx + 1,
+                    len(chunks),
                 )
-                if existing_index != -1:
-                    # It was an update, replace the old version
-                    newly_created_or_updated_memories_in_batch[
-                        existing_index
-                    ] = processed_memory
-                else:
-                    # It was a creation, add it
-                    newly_created_or_updated_memories_in_batch.append(
-                        processed_memory
+                return
+            candidates = candidates or []
+            total_estimate += len(candidates)
+
+            # Stage durably first; only then may the timestamp advance.
+            batch_id = str(uuid.uuid4())
+            if candidates:
+                self._stage_candidates(batch_id, candidates)
+            if chunk["end_timestamp"]:
+                self.storage.set_metadata(
+                    "profile_last_processed_timestamp",
+                    chunk["end_timestamp"],
+                )
+
+            # Phase B: per-candidate assimilation. Remaining (not yet
+            # assimilated) candidates of this batch join the decision
+            # context so candidate-vs-candidate conflicts resolve
+            # regardless of Phase B ordering.
+            for k, cand in enumerate(candidates):
+                remaining = [c2["text"] for c2 in candidates[k + 1:]]
+                row_id = self._stage_row_id(batch_id, k)
+                result, _provider_used = self._run_with_memory_llm(
+                    lambda llm, c=cand, rem=remaining: (
+                        self._extract_and_assimilate_memory(
+                            c,
+                            session_update_counts=session_update_counts,
+                            llm=llm,
+                            user_profile_summary=user_profile_summary,
+                            staged_candidates=rem,
+                        )
+                    ),
+                    blacklist=blacklisted_providers,
+                )
+                # The row is gone after its attempt whatever the
+                # outcome: Phase B failures skip ONE candidate, not the
+                # batch.
+                self._delete_staged_candidate(row_id)
+                _report_progress()
+                if result is self._ALL_MEMORY_PROVIDERS_FAILED:
+                    logger.error(
+                        "All providers failed Phase B for candidate '%s'."
+                        " This candidate is skipped.",
+                        cand.get("text", "")[:60],
                     )
 
-            if progress_callback:
-                progress = int(((i + 1) / total_turns) * max_progress)
-                progress_callback(progress, i + 1, total_turns)
+            # Cross-chunk dedup context for the next Phase A call.
+            prior_candidates = (
+                prior_candidates + [c["text"] for c in candidates]
+            )[-_EXTRACTION_MAX_PRIOR_CANDIDATES:]
 
         logger.info(
-            "Profile update processing loop complete. Final timestamp is set"
-            " to the last message processed or attempted."
+            "Two-phase consolidation complete. Final timestamp is set to"
+            " the last staged chunk."
         )
 
     def _safe_generate_profile(self, generator, label: str) -> Optional[str]:
@@ -2643,8 +2944,7 @@ class GREENMemories:
     def _find_and_handle_duplicate(
         self,
         memory_text: str,
-        user_message: Dict,
-        assistant_message: Dict,
+        source_ids: List[str] = None,
     ) -> Optional[Dict]:
         """
         Checks for a duplicate memory before creation and reinforces it if found.
@@ -2699,8 +2999,7 @@ class GREENMemories:
                 return self._update_memory(
                     candidate["id"],
                     candidate["memory"],  # use existing text
-                    user_message,
-                    assistant_message,
+                    source_ids=source_ids,
                     increment=1.0,
                 )
 
@@ -2769,8 +3068,7 @@ class GREENMemories:
         self,
         memory_id: str,
         new_text: str,
-        user_message: Dict,
-        assistant_message: Dict,
+        source_ids: List[str] = None,
         increment: float = 1.0,
     ) -> Optional[Dict]:
         """Updates an existing memory's text and boosts its relevance."""
@@ -2816,8 +3114,7 @@ class GREENMemories:
                         return self._update_memory(
                             candidate["id"],
                             candidate["memory"],  # use its own text
-                            user_message,
-                            assistant_message,
+                            source_ids=source_ids,
                             increment=increment + relevance_to_transfer,
                         )
 
@@ -2836,21 +3133,17 @@ class GREENMemories:
             existing_memory = self._dict_from_row(row)
             new_last_updated = datetime.now(timezone.utc).isoformat()
 
-            # Handle source_message_ids
-            source_ids = existing_memory.get("source_message_ids") or []
-            new_ids = [
-                uid
-                for uid in [
-                    user_message.get("id"),
-                    assistant_message.get("id"),
-                ]
-                if uid
-            ]
+            # Handle source_message_ids: merge the candidate's refs
+            # into the memory's existing attribution.
+            existing_source_ids = (
+                existing_memory.get("source_message_ids") or []
+            )
+            new_ids = [uid for uid in (source_ids or []) if uid]
             # Avoid duplicates
             for new_id in new_ids:
-                if new_id not in source_ids:
-                    source_ids.append(new_id)
-            updated_source_ids_json = json.dumps(source_ids)
+                if new_id not in existing_source_ids:
+                    existing_source_ids.append(new_id)
+            updated_source_ids_json = json.dumps(existing_source_ids)
 
             new_text = self._truncate_memory_text(new_text)
 
@@ -2887,7 +3180,9 @@ class GREENMemories:
                 updated_memory_obj = existing_memory.copy()
                 updated_memory_obj["memory"] = new_text
                 updated_memory_obj["last_updated"] = new_last_updated
-                updated_memory_obj["source_message_ids"] = source_ids
+                updated_memory_obj["source_message_ids"] = (
+                    existing_source_ids
+                )
                 # Preserve the stored status — a reinforce must never
                 # silently resurrect a past/wrong memory in the vector
                 # store (the SQLite UPDATE above doesn't touch status;
@@ -2917,7 +3212,7 @@ class GREENMemories:
             return None
 
     def _create_new_memory(
-        self, memory_data: Dict, user_message: Dict, assistant_message: Dict
+        self, memory_data: Dict, source_ids: List[str] = None
     ) -> Optional[Dict]:
         """Adds a new memory to the profile and vector store."""
         target_section = memory_data.get("target", "extended_memories")
@@ -2934,7 +3229,7 @@ class GREENMemories:
 
         # Check for duplicates before proceeding
         existing_duplicate = self._find_and_handle_duplicate(
-            memory_text, user_message, assistant_message
+            memory_text, source_ids=source_ids
         )
         if existing_duplicate:
             return existing_duplicate
@@ -2950,15 +3245,8 @@ class GREENMemories:
 
         memory_id = str(uuid.uuid4())
         now_timestamp = datetime.now(timezone.utc).isoformat()
-        source_ids = json.dumps(
-            [
-                uid
-                for uid in [
-                    user_message.get("id"),
-                    assistant_message.get("id"),
-                ]
-                if uid
-            ]
+        source_ids_json = json.dumps(
+            [uid for uid in (source_ids or []) if uid]
         )
 
         try:
@@ -2976,7 +3264,7 @@ class GREENMemories:
                         1.0,
                         now_timestamp,
                         now_timestamp,
-                        source_ids,
+                        source_ids_json,
                     ),
                 )
             logger.info(
@@ -2998,7 +3286,7 @@ class GREENMemories:
                     "relevance": 1.0,
                     "created_at": now_timestamp,
                     "last_updated": now_timestamp,
-                    "source_message_ids": json.loads(source_ids),
+                    "source_message_ids": json.loads(source_ids_json),
                     "status": "current",
                 }
                 # Normalize the text ONLY for the vector embedding
@@ -3320,48 +3608,280 @@ class GREENMemories:
         except Exception as e:
             logger.error(f"Failed to delete memories: {e}")
 
+    # --- Two-phase consolidation machinery ------------------------
+
+    def _extraction_budget_chars(self, llm) -> int:
+        """Character budget for one Phase A extraction view.
+
+        Holistic-first, chunked-fallback: the budget is derived from
+        the memory LLM's OWN context window, so low-context local
+        setups (8K–32K) automatically get a proportionally small
+        budget (the chunked fallback then splits the batch) while a
+        128K+ model takes the whole batch in one call. No
+        configuration needed; ``max_extraction_chars`` is an optional
+        hard cap for users who want to bound even a capable model.
+        """
+        window = llm.get_context_window() or 4096
+        derived = int(
+            window
+            * _EXTRACTION_CHARS_PER_TOKEN
+            * _EXTRACTION_WINDOW_SHARE
+        )
+        cap = config.get(
+            "user_profile.green_memories.max_extraction_chars", 0
+        )
+        budget = min(cap, derived) if cap else derived
+        return max(budget, _EXTRACTION_MIN_BUDGET_CHARS)
+
+    def _render_extraction_message(self, role: str, message: Dict) -> str:
+        """One chat message as a Phase A view line with its mechanical
+        reference. The ref (message id) is what candidates cite in
+        ``refs`` for source attribution — the framework validates and
+        merges them, the LLM never sees store IDs."""
+        content = _prune_extraction_text(
+            message.get("content") or "",
+            code_block_min_lines=config.get(
+                "user_profile.green_memories.extraction_pruning."
+                "code_block_min_lines",
+                6,
+            ),
+            max_line_chars=config.get(
+                "user_profile.green_memories.extraction_pruning."
+                "max_line_chars",
+                400,
+            ),
+        )
+        return (
+            f"[{role} {message.get('id')} |"
+            f" {message.get('timestamp', '')}] {content}"
+        )
+
+    def _chunk_extraction_turns(self, conversation_turns, budget_chars):
+        """Greedy budget-bound chunking of the batch (the ONLY seam —
+        never an artificial time-gap split). Each chunk carries its
+        pruned view text and the message ids it contains. Returns a
+        list of dicts: {turns, view, ref_ids, end_timestamp}."""
+        chunks = []
+        current_turns, current_parts, current_ids, current_size = (
+            [],
+            [],
+            [],
+            0,
+        )
+
+        def _flush():
+            nonlocal current_turns, current_parts, current_ids, current_size
+            if not current_turns:
+                return
+            view = "\n".join(current_parts)
+            if current_size > budget_chars and len(current_turns) == 1:
+                # A single turn bigger than the whole budget: hard-
+                # truncate its view rather than lose the turn.
+                view = (
+                    view[:budget_chars]
+                    + "\n[... excerpt truncated ...]"
+                )
+            chunks.append(
+                {
+                    "turns": current_turns,
+                    "view": view,
+                    "ref_ids": set(current_ids),
+                    "end_timestamp": current_turns[-1][1].get("timestamp"),
+                }
+            )
+            current_turns, current_parts, current_ids, current_size = (
+                [],
+                [],
+                [],
+                0,
+            )
+
+        for user_msg, assistant_msg in conversation_turns:
+            u_part = self._render_extraction_message("user", user_msg)
+            a_part = self._render_extraction_message("assistant", assistant_msg)
+            turn_size = len(u_part) + len(a_part) + 1
+            if current_turns and current_size + turn_size > budget_chars:
+                _flush()
+            current_turns.append((user_msg, assistant_msg))
+            current_parts.extend([u_part, a_part])
+            current_ids.extend(
+                [
+                    user_msg.get("id"),
+                    assistant_msg.get("id"),
+                ]
+            )
+            current_size += turn_size
+        _flush()
+        return chunks
+
+    def _stage_candidates(self, batch_id: str, candidates: List[Dict]):
+        """Persist Phase A candidates durably (before any timestamp
+        advance). Payload carries the validated candidate as-is."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self.storage.conn:
+            for seq, cand in enumerate(candidates):
+                self.storage.conn.execute(
+                    "INSERT INTO candidate_staging (id, batch_id, seq,"
+                    " payload, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        str(uuid.uuid4()),
+                        batch_id,
+                        seq,
+                        json.dumps(cand),
+                        now,
+                    ),
+                )
+
+    def _load_staged_candidates(self) -> List[Dict]:
+        """All staged (unattempted) candidates, oldest first."""
+        cursor = self.storage.conn.cursor()
+        cursor.execute(
+            "SELECT id, batch_id, seq, payload FROM candidate_staging"
+            " ORDER BY created_at, batch_id, seq"
+        )
+        staged = []
+        for row_id, batch_id, seq, payload in cursor.fetchall():
+            try:
+                cand = json.loads(payload)
+            except json.JSONDecodeError:
+                logger.warning(
+                    "Dropping unparseable staged candidate %s (batch %s)",
+                    row_id,
+                    batch_id,
+                )
+                cand = None
+            staged.append(
+                {
+                    "staging_row_id": row_id,
+                    "batch_id": batch_id,
+                    "seq": seq,
+                    "candidate": cand,
+                }
+            )
+        return staged
+
+    def _delete_staged_candidate(self, row_id: str):
+        with self.storage.conn:
+            self.storage.conn.execute(
+                "DELETE FROM candidate_staging WHERE id = ?", (row_id,)
+            )
+
+    def _stage_row_id(self, batch_id: str, seq: int) -> Optional[str]:
+        """Staging row id for a batch/seq pair (None if untracked —
+        e.g. the chunk produced no candidates for that seq)."""
+        cursor = self.storage.conn.cursor()
+        cursor.execute(
+            "SELECT id FROM candidate_staging WHERE batch_id = ? AND"
+            " seq = ?",
+            (batch_id, seq),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
+
+    def _extract_candidates_holistically(
+        self,
+        llm,
+        chunk: Dict,
+        prior_candidates: List[str],
+        user_profile_summary: Optional[str],
+    ) -> List[Dict]:
+        """Phase A: one extractive call over a whole chunk view. No
+        store access, no store vocabulary — the output is a candidate
+        list only; everything store-related happens in Phase B."""
+        candidate_topics = self.get_relevant_topics_for_context(
+            chunk["view"],
+            max_topics=config.get(
+                "user_profile.green_memories.extraction_topic_candidates",
+                15,
+            ),
+            min_similarity=0.0,
+        )
+        prompt = self.template_manager.render(
+            "framework.green_memories.holistic_candidate_extraction",
+            {
+                "conversation_view": chunk["view"],
+                "user_profile": user_profile_summary,
+                "candidate_topics": candidate_topics,
+                "prior_candidates": prior_candidates,
+            },
+        )
+        system_prompt = self.template_manager.render(
+            "framework.green_memories.holistic_candidate_extraction_system"
+        )
+        response = llm.chat(
+            chat_history=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            stream=False,
+        )
+        candidates, rejected = _parse_extraction_candidates(
+            response, chunk["ref_ids"]
+        )
+        logger.info(
+            "Phase A extracted %d candidate(s) from a %d-char view"
+            " (%d rejected mechanically).",
+            len(candidates),
+            len(chunk["view"]),
+            rejected,
+        )
+        return candidates
+
     def _extract_and_assimilate_memory(
         self,
-        conversation_turns: List[tuple[Dict, Dict]],
-        batch_context_memories: List[Dict] = None,
+        candidate: Dict,
         session_update_counts: Dict[str, int] = None,
         llm: Optional[LLMBackend] = None,
         user_profile_summary: Optional[str] = None,
+        staged_candidates: List[str] = None,
     ) -> Optional[Dict]:
-        """
-        Analyzes a conversation turn, compares it with existing memories, and
-        decides whether to ignore, reinforce, update, or create a memory using an LLM.
+        """Phase B of two-phase consolidation: pushes ONE staged
+        candidate (synthesized holistically in Phase A) through the
+        store-safe decision path — semantic search against the store,
+        then ignore / create / reinforce / retract + validated status
+        transitions + topic snapping. All store-safety logic lives
+        here, deliberately; Phase A never touches the store.
 
         Args:
+            candidate: staged candidate dict (text, topic_hint, refs,
+                is_correction). ``refs`` are message ids validated at
+                extraction time; the framework merges them into the
+                memory's source attribution mechanically.
+            staged_candidates: texts of the remaining not-yet-
+                assimilated candidates of the same batch, shown to the
+                LLM so candidate-vs-candidate conflicts resolve.
             user_profile_summary: Narrative profile from key memories, used
                 as standing context so the extraction LLM can interpret the
-                conversation with prior knowledge of the user.
+                candidate with prior knowledge of the user.
 
         Returns:
             Optional[Dict]: The created or updated memory object, or None if no
                             change was made or a non-fatal error occurred.
         """
-        if not conversation_turns:
+        candidate_text = (candidate.get("text") or "").strip()
+        if not candidate_text:
             return None
 
-        user_message, assistant_message = conversation_turns[-1]
+        # Source attribution: message ids the candidate derives from,
+        # validated mechanically at extraction time (refs ⊆ ids shown
+        # in the view). Merged into the memory in one write, exactly
+        # as the reinforcement path does today.
+        source_ids = [
+            r for r in (candidate.get("refs") or []) if isinstance(r, str)
+        ]
         llm_response_str = ""
 
         active_llm = llm or self.llm
         memory_context_window = active_llm.get_context_window() or 4096
 
         try:
-            # Step 1: Create conversation snippet for the LLM
-            conversation_snippet = "\n".join(
-                [
-                    f"User: {u['content']}\nAssistant: {a['content']}"
-                    for u, a in conversation_turns
-                ]
-            )
+            # Step 1: the candidate text IS the snippet — written once
+            # with the full conversation arc in view.
+            conversation_snippet = candidate_text
 
             # Step 2: Find potentially related memories via semantic search
-            # We use the last user message as the query to find relevant context.
-            query_text = user_message.get("content", "")
+            # against the candidate text itself.
+            query_text = candidate_text
             # # !!! DEBUG
             # logger.info(f"Memory assimilation query: '{query_text}'")
             existing_memories = []
@@ -3421,16 +3941,16 @@ class GREENMemories:
                         existing_memories, memory_context_window
                     )
 
-            # Merge memories created/updated earlier in this same batch run.
-            # This gives the LLM immediate context to prevent duplicates.
-            if batch_context_memories:
-                existing_ids = {mem["id"] for mem in existing_memories}
-                for mem in batch_context_memories:
-                    if mem["id"] not in existing_ids:
-                        existing_memories.append(mem)
+            # Remaining staged candidates of this batch (no IDs — not
+            # stored yet). Visibility only: they let the LLM tell a
+            # candidate-vs-candidate conflict from a store conflict,
+            # so two candidates covering one subject do not both
+            # `create`.
+            if staged_candidates:
                 logger.info(
-                    f"Added {len(batch_context_memories)} memories from"
-                    " current batch to LLM context."
+                    "Showing %d remaining staged candidate(s) alongside"
+                    " the decision context.",
+                    len(staged_candidates),
                 )
 
             # IDs actually shown to the LLM for this decision. The
@@ -3466,10 +3986,14 @@ class GREENMemories:
             processing_prompt = self.template_manager.render(
                 "framework.green_memories.consolidated_memory_processing",
                 {
-                    "conversation_snippet": conversation_snippet,
+                    "candidate_text": conversation_snippet,
                     "existing_memories": existing_memories,
                     "candidate_topics": candidate_topics,
                     "user_profile": user_profile_summary,
+                    "staged_candidates": staged_candidates or [],
+                    "is_correction": bool(
+                        candidate.get("is_correction")
+                    ),
                 },
             )
             system_prompt = self.template_manager.render(
@@ -3650,8 +4174,7 @@ class GREENMemories:
                     processed_memory = self._update_memory(
                         memory_id_to_keep,
                         new_text,
-                        user_message,
-                        assistant_message,
+                        source_ids=source_ids,
                         increment=increment,
                     )
                 else:
@@ -3675,7 +4198,7 @@ class GREENMemories:
             elif action == "create":
                 logger.info("LLM decided to create a new memory.")
                 return self._create_new_memory(
-                    decision, user_message, assistant_message
+                    decision, source_ids=source_ids
                 )
 
             elif action == "retract":

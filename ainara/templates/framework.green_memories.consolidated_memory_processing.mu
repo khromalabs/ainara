@@ -1,9 +1,12 @@
-Your goal is to analyze a conversation snippet and to decide how it affects this system's long-term memories about the user. Respond with a single JSON object.
+Your goal is to analyze a candidate memory — a statement synthesized from a conversation arc by an earlier extraction stage — and decide how it affects this system's long-term memories about the user. Respond with a single JSON object.
 
 These memories are short, self-contained statements of lasting information about the user (facts, preferences, circumstances, ongoing threads, etc). Memories are meant to be read on their own: attached to each conversation turn, synthesized into the user's profile, etc. Store only what is relevant to keep them compact.
 
-**Conversation Snippet:**
-{{conversation_snippet}}
+**Candidate** (synthesized from the latest conversation arc — judge it as the newest development):
+{{candidate_text}}
+{{#is_correction}}
+NOTE: the user explicitly corrected something previously stored as fact. If an Existing Memory holds the wrong information, `retract` it (the high bar below still applies — never retract on inference).
+{{/is_correction}}
 
 **User Profile** (standing context to interpret the conversation — never a source of actions):
 {{#user_profile}}
@@ -29,16 +32,24 @@ No similar memories found.
 No existing topics available yet.
 {{/candidate_topics}}
 
+{{#staged_candidates}}
+**Other pending candidates** (extracted from the same arc, NOT yet stored — no IDs; consider them to avoid storing the same subject twice):
+{{#staged_candidates}}
+- "{{.}}"
+{{/staged_candidates}}
+
+{{/staged_candidates}}
+
 **Actions**
 - `ignore`: no new lasting information about the user, the information is already captured by an existing memory, or the assistant is merely recalling what is already known.
-- `create`: the conversation starts a genuinely new subject. Provide `target` (`key_memories` or `extended_memories`) and `memory_data` (`topic`, `memory`). Never create from an assistant recall — if the information is in Existing Memories or the User Profile, the action is `ignore`.
-- `reinforce`: the conversation adds to, evolves or continues a subject an existing memory already follows. Prefer it over `create` whenever the new information belongs to a followed thread, even if it is an atomic fact on its own. Provide `memory_id`. Any new information must be written into `new_memory_text`, which folds it into the old text (see Writing Style): without it the detail is lost and only the memory's relevance rises.
+- `create`: the candidate starts a genuinely new subject. Provide `target` (`key_memories` or `extended_memories`) and `memory_data` (`topic`, `memory`). Never create from an assistant recall — if the information is in Existing Memories or the User Profile, the action is `ignore`. If the subject is already covered by an Other pending candidate, `ignore` (that candidate will carry it) — do not both store the same subject.
+- `reinforce`: the candidate adds to, evolves or continues a subject an existing memory already follows. Prefer it over `create` whenever the new information belongs to a followed thread, even if it is an atomic fact on its own. Provide `memory_id`. Any new information must be written into `new_memory_text`, which folds it into the old text (see Writing Style): without it the detail is lost and only the memory's relevance rises.
 - `retract`: the user explicitly states that a stored memory was never true (hallucinated name, invented preference, fabricated detail). High bar — never for information you infer to be wrong, and never for information that was true but has changed (use `reinforce` or `create` with `past_memory_ids`). Provide `memory_ids` as a list; `reason` is optional.
 
 **Memory Status**
 Every memory is `current`, `past` (once true, now outdated or a closed subject) or `wrong` (retracted — never reinforce or update it).
 
-- `past_memory_ids` (on `create` or `reinforce`): IDs of memories the conversation itself closes, cancels or supersedes. A mere mention, a question about the past or reminiscing does NOT close a subject. Never include the memory being created or reinforced.
+- `past_memory_ids` (on `create` or `reinforce`): IDs of memories the candidate closes, cancels or supersedes. A mere mention, a question about the past or reminiscing does NOT close a subject. Never include the memory being created or reinforced.
 - `reopened_memory_ids` (on `reinforce`): to reinforce a memory whose Status is `past`, the user must explicitly resume the subject; list those IDs here.
 - Use only IDs from Existing Memories. Invalid or inapplicable proposals are dropped by the framework.
 
