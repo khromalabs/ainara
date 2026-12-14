@@ -153,7 +153,7 @@ def group_extraction_turns(new_messages):
 #
 # Extraction no longer judges the conversation through a per-turn
 # keyhole (thread fragmentation — see
-# docs/proposals/green-memories-two-phase-consolidation.md). Phase A
+# docs/architecture/green-memories-consolidation.md). Phase A
 # renders the whole new-message batch as ONE pruned conversation view
 # and extracts candidate memories holistically in a single LLM call
 # (intra-batch supersession resolves at extraction time); Phase B
