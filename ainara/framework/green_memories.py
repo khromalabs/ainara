@@ -3688,6 +3688,21 @@ class GREENMemories:
                     return None
 
                 reason = decision.get("reason")
+
+                # Same fail-closed contract as the status transitions:
+                # only memories the LLM actually saw in the consolidation
+                # context can be retracted. A fabricated ID here would
+                # otherwise mark a real, unseen memory as wrong.
+                retract_ids = self._filter_transition_ids(
+                    retract_ids, context_memory_ids
+                )
+                if not retract_ids:
+                    logger.warning(
+                        "Retract proposal dropped: no listed memory is in the"
+                        " consolidation context."
+                    )
+                    return None
+
                 logger.info(
                     f"LLM decided to retract {len(retract_ids)}"
                     f" memories as wrong/hallucinated."
