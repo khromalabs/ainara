@@ -25,6 +25,7 @@ import os
 import math
 import numpy as np
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 import threading
@@ -2824,6 +2825,10 @@ class GREENMemories:
         total_estimate += len(chunks)
 
         prior_candidates: List[str] = []
+        run_start = time.monotonic()
+        chunks_ok = 0
+        candidates_extracted = 0
+        memories_touched = 0
         for chunk_idx, chunk in enumerate(chunks):
             # The timestamp advances AHEAD of everything: from here on,
             # any failure can only skip this chunk forward, never block
@@ -2834,6 +2839,23 @@ class GREENMemories:
                     "profile_last_processed_timestamp",
                     chunk["end_timestamp"],
                 )
+            raw_chars = chunk["raw_chars"]
+            pruned_pct = (
+                100.0 * (1 - len(chunk["view"]) / raw_chars)
+                if raw_chars
+                else 0.0
+            )
+            logger.info(
+                "Chunk %d/%d: %d turns, view %d chars (raw %d, %.0f%%"
+                " pruned); timestamp advanced to %s.",
+                chunk_idx + 1,
+                len(chunks),
+                len(chunk["turns"]),
+                len(chunk["view"]),
+                raw_chars,
+                pruned_pct,
+                chunk["end_timestamp"],
+            )
 
             # Phase A: holistic extraction over the chunk view.
             candidates, _provider_used = self._run_with_memory_llm(
@@ -2862,6 +2884,19 @@ class GREENMemories:
                 continue
             candidates = candidates or []
             total_estimate += len(candidates)
+            candidates_extracted += len(candidates)
+            for ci, cand in enumerate(candidates):
+                logger.info(
+                    "Candidate %d/%d of chunk %d: \"%s\" (refs=%d,"
+                    " correction=%s, topic_hint='%s')",
+                    ci + 1,
+                    len(candidates),
+                    chunk_idx + 1,
+                    cand["text"][:120],
+                    len(cand["refs"]),
+                    cand["is_correction"],
+                    cand["topic_hint"][:40],
+                )
 
             # Phase B: per-candidate assimilation. Remaining (not yet
             # assimilated) candidates of this chunk join the decision
@@ -2869,6 +2904,13 @@ class GREENMemories:
             # regardless of processing order.
             for k, cand in enumerate(candidates):
                 remaining = [c2["text"] for c2 in candidates[k + 1:]]
+                logger.info(
+                    "Assimilating candidate %d/%d of chunk %d: \"%s\"",
+                    k + 1,
+                    len(candidates),
+                    chunk_idx + 1,
+                    cand["text"][:120],
+                )
                 result, _provider_used = self._run_with_memory_llm(
                     lambda llm, c=cand, rem=remaining: (
                         self._extract_and_assimilate_memory(
@@ -2890,11 +2932,14 @@ class GREENMemories:
                         " processing-health ledger.",
                         cand.get("text", "")[:60],
                     )
+                elif result is not None:
+                    memories_touched += 1
 
             # Cross-chunk dedup context for the next Phase A call.
             prior_candidates = (
                 prior_candidates + [c["text"] for c in candidates]
             )[-_EXTRACTION_MAX_PRIOR_CANDIDATES:]
+            chunks_ok += 1
 
         self._close_processing_run()
         if run_loss["chunks"] or run_loss["candidates"]:
@@ -2913,10 +2958,15 @@ class GREENMemories:
             self._record_processing_loss(
                 "this run skipped forward: " + "; ".join(parts)
             )
-
         logger.info(
-            "Two-phase consolidation complete. Final timestamp is set to"
-            " the last chunk (advanced ahead of processing)."
+            "Two-phase consolidation complete in %.1fs: %d/%d chunk(s)"
+            " extracted, %d candidate(s) extracted, %d assimilated into"
+            " memories (timestamp advanced ahead of processing).",
+            time.monotonic() - run_start,
+            chunks_ok,
+            len(chunks),
+            candidates_extracted,
+            memories_touched,
         )
 
     def _safe_generate_profile(self, generator, label: str) -> Optional[str]:
@@ -3657,7 +3707,8 @@ class GREENMemories:
         """Greedy budget-bound chunking of the batch (the ONLY seam —
         never an artificial time-gap split). Each chunk carries its
         pruned view text and the message ids it contains. Returns a
-        list of dicts: {turns, view, ref_ids, end_timestamp}."""
+        list of dicts: {turns, view, ref_ids, raw_chars,
+        end_timestamp}."""
         chunks = []
         current_turns, current_parts, current_ids, current_size = (
             [],
@@ -3665,9 +3716,11 @@ class GREENMemories:
             [],
             0,
         )
+        current_raw = 0
 
         def _flush():
-            nonlocal current_turns, current_parts, current_ids, current_size
+            nonlocal current_turns, current_parts, current_ids
+            nonlocal current_size, current_raw
             if not current_turns:
                 return
             view = "\n".join(current_parts)
@@ -3683,15 +3736,17 @@ class GREENMemories:
                     "turns": current_turns,
                     "view": view,
                     "ref_ids": set(current_ids),
+                    "raw_chars": current_raw,
                     "end_timestamp": current_turns[-1][1].get("timestamp"),
                 }
             )
-            current_turns, current_parts, current_ids, current_size = (
-                [],
-                [],
-                [],
-                0,
-            )
+            (
+                current_turns,
+                current_parts,
+                current_ids,
+                current_size,
+                current_raw,
+            ) = ([], [], [], 0, 0)
 
         for user_msg, assistant_msg in conversation_turns:
             u_part = self._render_extraction_message("user", user_msg)
@@ -3708,6 +3763,9 @@ class GREENMemories:
                 ]
             )
             current_size += turn_size
+            current_raw += len(user_msg.get("content") or "") + len(
+                assistant_msg.get("content") or ""
+            )
         _flush()
         return chunks
 
@@ -3736,9 +3794,7 @@ class GREENMemories:
             datetime.now(timezone.utc).isoformat(),
         )
         self.storage.set_metadata(_HEALTH_LAST_LOSS_REASON_KEY, reason)
-        logger.warning(
-            "[GREEN] memory-processing loss recorded: %s", reason
-        )
+        logger.warning("memory-processing loss recorded: %s", reason)
 
     def get_processing_health(self) -> Dict:
         """Processing-health surface for host UIs (PyBridge/Polaris).
