@@ -128,13 +128,21 @@ Failure shapes:
 
 ## Processing-health ledger
 
-Every skip is visible. `_record_processing_loss()` writes cumulative
-metadata (`green_processing_health.loss_events`, `last_loss_at`,
-`last_loss_reason`); `get_processing_health()` exposes the ledger
-plus run state (`run_in_progress`, `run_started_at`) for host UIs —
-PyBridge/Polaris can surface "some data was lost in a previous memory
-processing" to the user. Manual recovery flows can build on the same
-keys later.
+Every skip is visible — to the *system*, never to the conversation (this
+application is a natural conversational experience: technical issues are
+solved by the system or quietly logged, never surfaced for user feedback).
+`_record_processing_loss()` writes cumulative metadata
+(`green_processing_health.loss_events`, `last_loss_at`,
+`last_loss_reason`); `get_processing_health()` exposes the ledger plus
+run state (`run_in_progress`, `run_started_at`) as a developer/support
+diagnostics surface (same tier as the `[GREEN]` log tag). Manual recovery
+flows can build on the same keys later.
+
+Self-healing of recorded losses (deferred consolidation — re-running the
+same pipeline over the recorded gap, duplicate-free for the precisely
+recorded event types) is drafted in
+`docs/proposals/green-memories-self-healing.md`; implementation deferred
+until this pipeline has been observed in daily use.
 
 ## Source attribution
 
