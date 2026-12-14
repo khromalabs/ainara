@@ -1,4 +1,6 @@
-Your goal is to analyze a conversation and decide how it should affect the user's profile. Respond with a single JSON object.
+Your goal is to analyze a conversation snippet and to decide how it affects this system's long-term memories about the user. Respond with a single JSON object.
+
+These memories are short, self-contained statements of lasting information about the user (facts, preferences, circumstances, ongoing threads, etc). Memories are meant to be read on their own: attached to each conversation turn, synthesized into the user's profile, etc. Store only what is relevant to keep them compact.
 
 **Conversation Snippet:**
 {{conversation_snippet}}
@@ -30,7 +32,7 @@ No existing topics available yet.
 **Actions**
 - `ignore`: no new lasting information about the user, the information is already captured by an existing memory, or the assistant is merely recalling what is already known.
 - `create`: the conversation starts a genuinely new subject. Provide `target` (`key_memories` or `extended_memories`) and `memory_data` (`topic`, `memory`). Never create from an assistant recall — if the information is in Existing Memories or the User Profile, the action is `ignore`.
-- `reinforce`: the conversation adds to, evolves or continues a subject an existing memory already follows. Prefer it over `create` whenever the information belongs to a followed thread, even if the new detail is an atomic fact on its own. Provide `memory_id`. When the conversation adds a development, also provide `new_memory_text` that folds it into the old text (see Writing Style).
+- `reinforce`: the conversation adds to, evolves or continues a subject an existing memory already follows. Prefer it over `create` whenever the new information belongs to a followed thread, even if it is an atomic fact on its own. Provide `memory_id`. Any new information must be written into `new_memory_text`, which folds it into the old text (see Writing Style): without it the detail is lost and only the memory's relevance rises.
 - `retract`: the user explicitly states that a stored memory was never true (hallucinated name, invented preference, fabricated detail). High bar — never for information you infer to be wrong, and never for information that was true but has changed (use `reinforce` or `create` with `past_memory_ids`). Provide `memory_ids` as a list; `reason` is optional.
 
 **Memory Status**
@@ -42,7 +44,7 @@ Every memory is `current`, `past` (once true, now outdated or a closed subject) 
 
 **Writing Style** (for `memory` and `new_memory_text`)
 - Compact and direct: strip articles, filler verbs ("has expressed", "seems to") and redundant qualifiers. "Enjoys jazz, dislikes pop", not "The user has expressed that they enjoys jazz music".
-- Third person; drop "The user" when the subject is obvious.
+- Never write "the user": an omitted subject means the user. Name the subject only when it is someone or something else ("Sister Laura is a nurse").
 - Aim for 30 words (simple fact) or 60 (thread memory). Text over 80 words is cut from the end: as a thread memory fills, compress older developments to their outcomes ("three name candidates rejected") so the newest fact is never what gets cut.
 - `duplicates`: if several existing memories cover the same fact, reinforce the most representative one (`memory_id`) and list the others in `duplicates` so they are merged away.
 
