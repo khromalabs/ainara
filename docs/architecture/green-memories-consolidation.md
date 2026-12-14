@@ -36,7 +36,7 @@ intermediate states never exist as memories at all.
 
 ### Phase B — per-candidate assimilation (all store-safety logic, deliberately)
 
-Each staged candidate goes through `_extract_and_assimilate_memory`:
+Each candidate goes through `_extract_and_assimilate_memory`:
 semantic search against the store, then the single fused decision
 `ignore / create / reinforce / retract`, validated status transitions,
 topic snapping. The fail-closed `_filter_transition_ids` validator,
@@ -90,21 +90,25 @@ and every other consumer keep full content):
 Each view line is prefixed `[role <message-id> | <timestamp>]` — the
 ref is what candidates cite.
 
-## Durability: staging before timestamp advance
+## Durability: the timestamp is the only anchor
 
-Candidates are persisted in the `candidate_staging` table (batch_id +
-seq + payload) **before** `profile_last_processed_timestamp` advances,
-per chunk:
+The processed timestamp advances **ahead of processing, per chunk** —
+before the chunk's Phase A call. This is the legacy poison-pill
+guarantee restored at chunk granularity: a memory once stalled
+production for days, so the pipeline is designed so that **any
+failure can only skip work forward, never block, re-loop or
+re-process**. Worst case per interruption: one chunk of conversation
+goes unconsolidated; committed memories are never corrupted (all
+writes are single SQLite transactions) and SQLite↔vector divergence
+is repaired by the startup drift-repair machinery.
 
-1. Phase A call (provider-fallback guarded) → mechanical parse/validate
-2. stage candidates → **then** advance the timestamp to the chunk end
-3. Phase B per candidate → staging row deleted after each attempt
+Per chunk: timestamp advance → Phase A call → Phase B per candidate.
 
 Failure shapes:
 
-- **Phase A all-providers-failed** → stop *before* the timestamp
-  advance; the remaining turns are re-extracted next run. Nothing is
-  lost.
+- **Phase A all-providers-failed** → the chunk is skipped forward
+  (its turns are consumed) and counted in the loss ledger; the run
+  continues with the next chunk.
 - **Phase A malformed output** → `ValueError` feeds provider fallback;
   per-item validation rejects malformed entries individually (logged
   count), duplicate texts dropped, refs fail-closed against the ids
@@ -112,11 +116,25 @@ Failure shapes:
   (`_EXTRACTION_MAX_CANDIDATES_PER_CHUNK`) as the over-extraction
   backstop behind the template's salience bar.
 - **Phase B all-providers-failed for one candidate** → that candidate
-  is skipped; the batch continues.
-- **Crash mid-run** → the next run resumes staged-but-unattempted
-  candidates first (rows only ever hold unattempted work: they are
-  deleted right after the attempt; a crash mid-attempt at worst
-  double-assimilates, which Phase B's duplicate machinery absorbs).
+  is skipped forward and counted; the chunk continues.
+- **Crash/kill mid-run** → the in-progress flag survives; the next
+  run's start converts it into a ledger loss event (the crash itself
+  cannot do the accounting). Loss magnitude: at most the interrupted
+  chunk.
+- **Overlap re-processing never happens** — the timestamp never moves
+  backwards, so no run ever sees already-consumed turns. There is no
+  staging journal: nothing persists between the phases, and there are
+  no recovery loops by design.
+
+## Processing-health ledger
+
+Every skip is visible. `_record_processing_loss()` writes cumulative
+metadata (`green_processing_health.loss_events`, `last_loss_at`,
+`last_loss_reason`); `get_processing_health()` exposes the ledger
+plus run state (`run_in_progress`, `run_started_at`) for host UIs —
+PyBridge/Polaris can surface "some data was lost in a previous memory
+processing" to the user. Manual recovery flows can build on the same
+keys later.
 
 ## Source attribution
 

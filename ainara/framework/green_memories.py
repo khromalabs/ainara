@@ -157,9 +157,32 @@ def group_extraction_turns(new_messages):
 # renders the whole new-message batch as ONE pruned conversation view
 # and extracts candidate memories holistically in a single LLM call
 # (intra-batch supersession resolves at extraction time); Phase B
-# pushes each staged candidate through the existing store-safe
-# decision path (_extract_and_assimilate_memory). All store-safety
-# logic stays in Phase B, deliberately.
+# pushes each candidate through the existing store-safe decision path
+# (_extract_and_assimilate_memory). All store-safety logic stays in
+# Phase B, deliberately.
+#
+# Durability doctrine (deliberate design decision): the processed
+# timestamp is the ONLY durability anchor and it advances AHEAD of
+# processing, per chunk — the legacy guarantee against the pipeline
+# ever getting stuck (a poison candidate once stalled production).
+# There is no staging journal: any failure (provider outage, malformed
+# output, crash/kill) can only SKIP work forward, never block or
+# re-loop. Skipped work is not silent: every skip is recorded in the
+# processing-health ledger (see _record_processing_loss), so a host UI
+# can report lost consolidation work to the user and, later, offer
+# manual recovery. Worst case per interruption: one chunk of
+# conversation goes unconsolidated; committed memories are never
+# corrupted (all writes are single SQLite transactions) and SQLite↔
+# vector divergence is repaired by the startup drift-repair machinery.
+
+# Processing-health ledger (storage metadata keys). Loss events are
+# cumulative; hosts surface them via get_processing_health(). Manual
+# recovery flows can build on the same keys later.
+_HEALTH_LOSS_EVENTS_KEY = "green_processing_health.loss_events"
+_HEALTH_LAST_LOSS_AT_KEY = "green_processing_health.last_loss_at"
+_HEALTH_LAST_LOSS_REASON_KEY = "green_processing_health.last_loss_reason"
+_HEALTH_RUN_IN_PROGRESS_KEY = "green_processing_health.run_in_progress"
+_HEALTH_RUN_STARTED_AT_KEY = "green_processing_health.run_started_at"
 
 # Budget derivation: the extraction view is plain prose; ~3.5 chars
 # per token is a safe estimate, and half the context window leaves
@@ -780,24 +803,6 @@ class GREENMemories:
                 self.storage.conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_memories_type ON"
                     " user_memories(memory_type);"
-                )
-                # Two-phase consolidation staging: candidates extracted
-                # holistically (Phase A) are persisted here BEFORE the
-                # processed timestamp advances, so a crash between the
-                # phases neither loses extraction work nor double-extracts
-                # (Phase B resumes staged candidates on the next run).
-                # Rows are deleted one by one as their Phase B attempt
-                # completes, so anything left over is unattempted work.
-                self.storage.conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS candidate_staging (
-                        id TEXT PRIMARY KEY,
-                        batch_id TEXT NOT NULL,
-                        seq INTEGER NOT NULL,
-                        payload TEXT NOT NULL,
-                        created_at TEXT NOT NULL
-                    )
-                    """
                 )
             logger.debug("user_memories table checked/created successfully.")
         except Exception as e:
@@ -2700,15 +2705,23 @@ class GREENMemories:
         exceeds the memory LLM's context budget). Intra-batch
         supersession resolves at extraction time.
 
-        Phase B — per-candidate assimilation: every staged candidate
-        goes through the store-safe decision path
+        Phase B — per-candidate assimilation: every candidate goes
+        through the store-safe decision path
         (_extract_and_assimilate_memory).
 
-        Candidates are staged durably BEFORE the processed timestamp
-        advances, so a crash between the phases neither loses
-        extraction work nor double-extracts; staged-but-unattempted
-        candidates are resumed at the start of the next run.
+        Durability: the processed timestamp advances AHEAD of
+        processing, per chunk. Any failure can only skip work forward
+        (a skipped chunk or candidate is recorded in the
+        processing-health ledger) — the pipeline can never get stuck,
+        never re-processes, never blocks on a poison candidate. Worst
+        case per interruption: one chunk of conversation goes
+        unconsolidated.
         """
+        # Interruption accounting FIRST: a previous run that never
+        # completed (crash/kill) left the in-progress flag set; convert
+        # it into a ledger loss event, then mark this run open.
+        self._open_processing_run()
+
         last_timestamp = self.storage.get_metadata(
             "profile_last_processed_timestamp"
         )
@@ -2724,6 +2737,7 @@ class GREENMemories:
 
         if not new_messages:
             logger.info("No new messages to process for profile update.")
+            self._close_processing_run()
             return
 
         logger.info(f"Found {len(new_messages)} new messages to process.")
@@ -2752,6 +2766,7 @@ class GREENMemories:
                 "profile_last_processed_timestamp",
                 new_messages[-1].get("timestamp"),
             )
+            self._close_processing_run()
             return
 
         logger.info(
@@ -2771,19 +2786,12 @@ class GREENMemories:
 
         session_update_counts = {}  # Track updates per memory_id in this session
         blacklisted_providers = set()  # Track failed providers to skip them
-
-        # Resume Phase B for candidates staged by an interrupted run.
-        # Their chunk's timestamp already advanced, so they would never
-        # be re-extracted; staging rows only ever hold unattempted
-        # candidates (each row is deleted right after its attempt).
-        staged = self._load_staged_candidates()
-        if staged:
-            logger.info(
-                "Resuming %d staged candidate(s) from an interrupted run.",
-                len(staged),
-            )
         units_done = 0
-        total_estimate = len(staged)
+        total_estimate = 0
+        # Aggregated loss accounting for this run (recorded once at the
+        # end — a crash mid-run is accounted by the interrupted-run
+        # event of the next _open_processing_run instead).
+        run_loss = {"chunks": 0, "chunk_turns": 0, "candidates": 0}
 
         def _report_progress():
             nonlocal units_done
@@ -2795,41 +2803,12 @@ class GREENMemories:
                 )
                 progress_callback(progress, units_done, total_estimate)
 
-        for item in staged:
-            cand = item["candidate"]
-            if cand is None:
-                self._delete_staged_candidate(item["staging_row_id"])
-                _report_progress()
-                continue
-            result, _provider_used = self._run_with_memory_llm(
-                lambda llm, c=cand: self._extract_and_assimilate_memory(
-                    c,
-                    session_update_counts=session_update_counts,
-                    llm=llm,
-                    user_profile_summary=user_profile_summary,
-                ),
-                blacklist=blacklisted_providers,
-            )
-            # Delete after the attempt: a crash mid-attempt leaves the
-            # row behind (at worst a double-assimilation, which Phase
-            # B's duplicate machinery absorbs), never a silent loss.
-            self._delete_staged_candidate(item["staging_row_id"])
-            _report_progress()
-            if result is self._ALL_MEMORY_PROVIDERS_FAILED:
-                logger.error(
-                    "All providers failed while resuming staged candidate"
-                    " '%s'. Remaining staged work is retried on the next"
-                    " run.",
-                    cand.get("text", "")[:60],
-                )
-                return
-
         # Budget-bound chunking: the ONLY seam is the context budget —
         # the batch is extracted as one holistic view whenever it fits.
         # Budget derived from the primary memories provider; a fallback
         # provider with a smaller window may still receive an oversized
-        # chunk (Phase A failure then skips the chunk, retried next run
-        # — same poison-pill shape as the legacy per-turn path).
+        # chunk (Phase A failure then skips the chunk — recorded in the
+        # loss ledger, never a stall).
         first_provider = (config.get("llm.memories_processors") or [None])[0]
         budget = self._extraction_budget_chars(
             self._get_memory_llm(first_provider)
@@ -2846,6 +2825,16 @@ class GREENMemories:
 
         prior_candidates: List[str] = []
         for chunk_idx, chunk in enumerate(chunks):
+            # The timestamp advances AHEAD of everything: from here on,
+            # any failure can only skip this chunk forward, never block
+            # or re-loop (the legacy poison-pill guarantee, restored at
+            # chunk granularity).
+            if chunk["end_timestamp"]:
+                self.storage.set_metadata(
+                    "profile_last_processed_timestamp",
+                    chunk["end_timestamp"],
+                )
+
             # Phase A: holistic extraction over the chunk view.
             candidates, _provider_used = self._run_with_memory_llm(
                 lambda llm, ch=chunk, prior=list(prior_candidates): (
@@ -2860,34 +2849,26 @@ class GREENMemories:
             )
             _report_progress()
             if candidates is self._ALL_MEMORY_PROVIDERS_FAILED:
+                run_loss["chunks"] += 1
+                run_loss["chunk_turns"] += len(chunk["turns"])
                 logger.error(
-                    "All providers failed Phase A for chunk %d/%d;"
-                    " stopping BEFORE the timestamp advance so the"
-                    " remaining turns are re-extracted on the next run.",
+                    "All providers failed Phase A for chunk %d/%d"
+                    " (%d turns skipped forward; recorded in the"
+                    " processing-health ledger).",
                     chunk_idx + 1,
                     len(chunks),
+                    len(chunk["turns"]),
                 )
-                return
+                continue
             candidates = candidates or []
             total_estimate += len(candidates)
 
-            # Stage durably first; only then may the timestamp advance.
-            batch_id = str(uuid.uuid4())
-            if candidates:
-                self._stage_candidates(batch_id, candidates)
-            if chunk["end_timestamp"]:
-                self.storage.set_metadata(
-                    "profile_last_processed_timestamp",
-                    chunk["end_timestamp"],
-                )
-
             # Phase B: per-candidate assimilation. Remaining (not yet
-            # assimilated) candidates of this batch join the decision
+            # assimilated) candidates of this chunk join the decision
             # context so candidate-vs-candidate conflicts resolve
-            # regardless of Phase B ordering.
+            # regardless of processing order.
             for k, cand in enumerate(candidates):
                 remaining = [c2["text"] for c2 in candidates[k + 1:]]
-                row_id = self._stage_row_id(batch_id, k)
                 result, _provider_used = self._run_with_memory_llm(
                     lambda llm, c=cand, rem=remaining: (
                         self._extract_and_assimilate_memory(
@@ -2895,20 +2876,18 @@ class GREENMemories:
                             session_update_counts=session_update_counts,
                             llm=llm,
                             user_profile_summary=user_profile_summary,
-                            staged_candidates=rem,
+                            remaining_candidates=rem,
                         )
                     ),
                     blacklist=blacklisted_providers,
                 )
-                # The row is gone after its attempt whatever the
-                # outcome: Phase B failures skip ONE candidate, not the
-                # batch.
-                self._delete_staged_candidate(row_id)
                 _report_progress()
                 if result is self._ALL_MEMORY_PROVIDERS_FAILED:
+                    run_loss["candidates"] += 1
                     logger.error(
-                        "All providers failed Phase B for candidate '%s'."
-                        " This candidate is skipped.",
+                        "All providers failed Phase B for candidate"
+                        " '%s'. Skipped forward; recorded in the"
+                        " processing-health ledger.",
                         cand.get("text", "")[:60],
                     )
 
@@ -2917,9 +2896,27 @@ class GREENMemories:
                 prior_candidates + [c["text"] for c in candidates]
             )[-_EXTRACTION_MAX_PRIOR_CANDIDATES:]
 
+        self._close_processing_run()
+        if run_loss["chunks"] or run_loss["candidates"]:
+            parts = []
+            if run_loss["chunks"]:
+                parts.append(
+                    f"{run_loss['chunks']} chunk(s)"
+                    f" ({run_loss['chunk_turns']} turns) failed"
+                    " extraction"
+                )
+            if run_loss["candidates"]:
+                parts.append(
+                    f"{run_loss['candidates']} candidate(s) failed"
+                    " assimilation"
+                )
+            self._record_processing_loss(
+                "this run skipped forward: " + "; ".join(parts)
+            )
+
         logger.info(
             "Two-phase consolidation complete. Final timestamp is set to"
-            " the last staged chunk."
+            " the last chunk (advanced ahead of processing)."
         )
 
     def _safe_generate_profile(self, generator, label: str) -> Optional[str]:
@@ -3714,69 +3711,89 @@ class GREENMemories:
         _flush()
         return chunks
 
-    def _stage_candidates(self, batch_id: str, candidates: List[Dict]):
-        """Persist Phase A candidates durably (before any timestamp
-        advance). Payload carries the validated candidate as-is."""
-        now = datetime.now(timezone.utc).isoformat()
-        with self.storage.conn:
-            for seq, cand in enumerate(candidates):
-                self.storage.conn.execute(
-                    "INSERT INTO candidate_staging (id, batch_id, seq,"
-                    " payload, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (
-                        str(uuid.uuid4()),
-                        batch_id,
-                        seq,
-                        json.dumps(cand),
-                        now,
-                    ),
-                )
+    def _record_processing_loss(self, reason: str):
+        """Record one loss event in the processing-health ledger.
 
-    def _load_staged_candidates(self) -> List[Dict]:
-        """All staged (unattempted) candidates, oldest first."""
-        cursor = self.storage.conn.cursor()
-        cursor.execute(
-            "SELECT id, batch_id, seq, payload FROM candidate_staging"
-            " ORDER BY created_at, batch_id, seq"
+        Losses are consolidation work skipped forward by design (Phase
+        A chunk failure, Phase B candidate failure, interrupted run).
+        They are never silent: every event lands in storage metadata so
+        a host UI can report it to the user and, later, offer manual
+        recovery. Cumulative count + last event (config-hygiene: keys
+        mean what they say; values stored as strings, parsed
+        defensively).
+        """
+        try:
+            events = int(
+                self.storage.get_metadata(_HEALTH_LOSS_EVENTS_KEY) or 0
+            )
+        except (TypeError, ValueError):
+            events = 0
+        self.storage.set_metadata(
+            _HEALTH_LOSS_EVENTS_KEY, str(events + 1)
         )
-        staged = []
-        for row_id, batch_id, seq, payload in cursor.fetchall():
+        self.storage.set_metadata(
+            _HEALTH_LAST_LOSS_AT_KEY,
+            datetime.now(timezone.utc).isoformat(),
+        )
+        self.storage.set_metadata(_HEALTH_LAST_LOSS_REASON_KEY, reason)
+        logger.warning(
+            "[GREEN] memory-processing loss recorded: %s", reason
+        )
+
+    def get_processing_health(self) -> Dict:
+        """Processing-health surface for host UIs (PyBridge/Polaris).
+
+        Reports the loss ledger and the run state. ``run_in_progress``
+        is set for the whole duration of a run; a host distinguishes a
+        live run from an interrupted one via ``run_started_at``
+        staleness. The ledger event for an interrupted run is written
+        by the NEXT run's start (_open_processing_run), so an uncleared
+        flag plus a recent loss event named "interrupted" means the
+        interruption was already accounted for.
+        """
+
+        def _int(key):
             try:
-                cand = json.loads(payload)
-            except json.JSONDecodeError:
-                logger.warning(
-                    "Dropping unparseable staged candidate %s (batch %s)",
-                    row_id,
-                    batch_id,
-                )
-                cand = None
-            staged.append(
-                {
-                    "staging_row_id": row_id,
-                    "batch_id": batch_id,
-                    "seq": seq,
-                    "candidate": cand,
-                }
-            )
-        return staged
+                return int(self.storage.get_metadata(key) or 0)
+            except (TypeError, ValueError):
+                return 0
 
-    def _delete_staged_candidate(self, row_id: str):
-        with self.storage.conn:
-            self.storage.conn.execute(
-                "DELETE FROM candidate_staging WHERE id = ?", (row_id,)
-            )
+        return {
+            "loss_events": _int(_HEALTH_LOSS_EVENTS_KEY),
+            "last_loss_at": self.storage.get_metadata(
+                _HEALTH_LAST_LOSS_AT_KEY
+            ),
+            "last_loss_reason": self.storage.get_metadata(
+                _HEALTH_LAST_LOSS_REASON_KEY
+            ),
+            "run_in_progress": (
+                self.storage.get_metadata(_HEALTH_RUN_IN_PROGRESS_KEY)
+                == "true"
+            ),
+            "run_started_at": self.storage.get_metadata(
+                _HEALTH_RUN_STARTED_AT_KEY
+            ),
+        }
 
-    def _stage_row_id(self, batch_id: str, seq: int) -> Optional[str]:
-        """Staging row id for a batch/seq pair (None if untracked —
-        e.g. the chunk produced no candidates for that seq)."""
-        cursor = self.storage.conn.cursor()
-        cursor.execute(
-            "SELECT id FROM candidate_staging WHERE batch_id = ? AND"
-            " seq = ?",
-            (batch_id, seq),
-        )
-        row = cursor.fetchone()
-        return row[0] if row else None
+    def _open_processing_run(self):
+        """Mark a run open, converting a leftover flag from an
+        interrupted previous run into a ledger loss event first — the
+        crash itself cannot do the accounting."""
+        if (
+            self.storage.get_metadata(_HEALTH_RUN_IN_PROGRESS_KEY)
+            == "true"
+        ):
+            self._record_processing_loss(
+                "previous processing run was interrupted (crash or"
+                " kill); conversation after the last consolidated chunk"
+                " may have been skipped"
+            )
+        now = datetime.now(timezone.utc).isoformat()
+        self.storage.set_metadata(_HEALTH_RUN_IN_PROGRESS_KEY, "true")
+        self.storage.set_metadata(_HEALTH_RUN_STARTED_AT_KEY, now)
+
+    def _close_processing_run(self):
+        self.storage.set_metadata(_HEALTH_RUN_IN_PROGRESS_KEY, "false")
 
     def _extract_candidates_holistically(
         self,
@@ -3833,22 +3850,22 @@ class GREENMemories:
         session_update_counts: Dict[str, int] = None,
         llm: Optional[LLMBackend] = None,
         user_profile_summary: Optional[str] = None,
-        staged_candidates: List[str] = None,
+        remaining_candidates: List[str] = None,
     ) -> Optional[Dict]:
-        """Phase B of two-phase consolidation: pushes ONE staged
-        candidate (synthesized holistically in Phase A) through the
+        """Phase B of two-phase consolidation: pushes ONE candidate
+        (synthesized holistically in Phase A) through the
         store-safe decision path — semantic search against the store,
         then ignore / create / reinforce / retract + validated status
         transitions + topic snapping. All store-safety logic lives
         here, deliberately; Phase A never touches the store.
 
         Args:
-            candidate: staged candidate dict (text, topic_hint, refs,
+            candidate: candidate dict (text, topic_hint, refs,
                 is_correction). ``refs`` are message ids validated at
                 extraction time; the framework merges them into the
                 memory's source attribution mechanically.
-            staged_candidates: texts of the remaining not-yet-
-                assimilated candidates of the same batch, shown to the
+            remaining_candidates: texts of the remaining not-yet-
+                assimilated candidates of the same chunk, shown to the
                 LLM so candidate-vs-candidate conflicts resolve.
             user_profile_summary: Narrative profile from key memories, used
                 as standing context so the extraction LLM can interpret the
@@ -3941,16 +3958,16 @@ class GREENMemories:
                         existing_memories, memory_context_window
                     )
 
-            # Remaining staged candidates of this batch (no IDs — not
+            # Remaining candidates of this chunk (no IDs — not
             # stored yet). Visibility only: they let the LLM tell a
             # candidate-vs-candidate conflict from a store conflict,
             # so two candidates covering one subject do not both
             # `create`.
-            if staged_candidates:
+            if remaining_candidates:
                 logger.info(
-                    "Showing %d remaining staged candidate(s) alongside"
+                    "Showing %d remaining candidate(s) alongside"
                     " the decision context.",
-                    len(staged_candidates),
+                    len(remaining_candidates),
                 )
 
             # IDs actually shown to the LLM for this decision. The
@@ -3990,7 +4007,7 @@ class GREENMemories:
                     "existing_memories": existing_memories,
                     "candidate_topics": candidate_topics,
                     "user_profile": user_profile_summary,
-                    "staged_candidates": staged_candidates or [],
+                    "remaining_candidates": remaining_candidates or [],
                     "is_correction": bool(
                         candidate.get("is_correction")
                     ),

@@ -32,13 +32,13 @@ No similar memories found.
 No existing topics available yet.
 {{/candidate_topics}}
 
-{{#staged_candidates}}
+{{#remaining_candidates}}
 **Other pending candidates** (extracted from the same arc, NOT yet stored — no IDs; consider them to avoid storing the same subject twice):
-{{#staged_candidates}}
+{{#remaining_candidates}}
 - "{{.}}"
-{{/staged_candidates}}
+{{/remaining_candidates}}
 
-{{/staged_candidates}}
+{{/remaining_candidates}}
 
 **Actions**
 - `ignore`: no new lasting information about the user, the information is already captured by an existing memory, or the assistant is merely recalling what is already known.
