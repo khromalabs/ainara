@@ -142,6 +142,10 @@ for re-assimilation today. This proposal includes extending the skip set
 to all mechanical trail markers (dossier, and future ones) as an independent
 hygiene fix that can land before the two-phase work.
 
+**Status: landed** (separate commit) — `group_extraction_turns()` now checks
+a structured skip set `_DERIVED_TRAIL_MARKERS` (offload digest + agent
+dossier); future mechanical trail markers join by adding one entry.
+
 ## 6. What changes, concretely
 
 | Component | Change |

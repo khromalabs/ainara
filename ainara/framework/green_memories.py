@@ -107,40 +107,45 @@ MEMORY_SOFT_MAX_WORDS = 60
 # `reasoning_effort` on the llm.providers entry.
 MEMORY_REASONING_EFFORT = "low"
 
-# Mechanical digest trail marker (unified: offload digestion and
-# skill-side analysis digests alike) whose content must never feed
-# memory extraction. A digest is a derived, cited view of data the
-# framework already processed — often of this very memory store;
-# re-assimilating it would make GREEN extract memories from its own
-# output (self-referential drift). The whole turn is skipped, user
-# side included: an analysis turn asks about or summarizes other
-# data rather than reporting new experiences, and turn pairing must
-# stay intact.
-_ANALYSIS_TRAIL_MARKER = "_orakle_offload_digest_"
+# Mechanical digest trail markers (unified: offload digestion,
+# skill-side analysis digests and agent dossiers alike) whose
+# content must never feed memory extraction. A trail record is a
+# derived, cited view of data the framework already processed —
+# often of this very memory store; re-assimilating it would make
+# GREEN extract memories from its own output (self-referential
+# drift). The whole turn is skipped, user side included: an
+# analysis turn asks about or summarizes other data rather than
+# reporting new experiences, and turn pairing must stay intact.
+# New mechanical trail markers must be added here.
+_DERIVED_TRAIL_MARKERS = (
+    "_orakle_offload_digest_",
+    "_orakle_agent_dossier_",
+)
+# Legacy single-marker name (pre-dossier skip set).
+_ANALYSIS_TRAIL_MARKER = _DERIVED_TRAIL_MARKERS[0]
 
 
 def group_extraction_turns(new_messages):
     """Group raw persisted messages into (user_msg, assistant_msg)
     extraction turns.
 
-    Turns whose assistant message carries a digest trail record
-    are excluded entirely — the digest is derived content that must
-    never be re-assimilated (see _ANALYSIS_TRAIL_MARKER). Returns
-    (turns, skipped_digest_count).
+    Turns whose assistant message carries a derived trail record
+    are excluded entirely — the record is derived content that must
+    never be re-assimilated (see _DERIVED_TRAIL_MARKERS). Returns
+    (turns, skipped_trail_count).
     """
     conversation_turns = []
-    skipped_digest_turns = 0
+    skipped_trail_turns = 0
     for i, message in enumerate(new_messages):
         if message.get("role") == "assistant" and i > 0:
             prev_message = new_messages[i - 1]
             if prev_message.get("role") == "user":
-                if _ANALYSIS_TRAIL_MARKER in (
-                    message.get("content") or ""
-                ):
-                    skipped_digest_turns += 1
+                content = message.get("content") or ""
+                if any(m in content for m in _DERIVED_TRAIL_MARKERS):
+                    skipped_trail_turns += 1
                     continue
                 conversation_turns.append((prev_message, message))
-    return conversation_turns, skipped_digest_turns
+    return conversation_turns, skipped_trail_turns
 
 
 # Define a set of stopwords for normalization.
@@ -2511,14 +2516,14 @@ class GREENMemories:
         # excluded (see group_extraction_turns): the digest is derived
         # from this very memory store, and re-assimilating it would let
         # GREEN extract memories from its own output.
-        conversation_turns, skipped_digest_turns = group_extraction_turns(
+        conversation_turns, skipped_trail_turns = group_extraction_turns(
             new_messages
         )
-        if skipped_digest_turns:
+        if skipped_trail_turns:
             logger.info(
-                "Skipped %d turn(s) carrying digest trail records"
+                "Skipped %d turn(s) carrying derived trail records"
                 " (derived content — never re-assimilated).",
-                skipped_digest_turns,
+                skipped_trail_turns,
             )
 
         if not conversation_turns:
