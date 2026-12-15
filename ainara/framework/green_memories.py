@@ -201,6 +201,9 @@ _EXTRACTION_MAX_CANDIDATES_PER_CHUNK = 30
 # Forward-carried prior candidates shown to the next chunk's Phase A
 # call for cross-chunk dedup.
 _EXTRACTION_MAX_PRIOR_CANDIDATES = 40
+# Progress anchoring: extraction reserves this share of its chunk's
+# progress; the rest advances with the chunk's assimilated candidates.
+_PROGRESS_EXTRACTION_SHARE = 0.05
 
 
 def _prune_extraction_text(
@@ -2710,6 +2713,20 @@ class GREENMemories:
         through the store-safe decision path
         (_extract_and_assimilate_memory).
 
+        Progress: when ``progress_callback`` is given it is called as
+        ``progress_callback(progress, report)`` where ``progress`` is
+        scaled 0..max_progress (monotonic, anchored on chunks — the
+        only stable denominator) and ``report`` describes the current
+        unit of work:
+
+        - ``phase``: ``"extraction"`` (Phase A of a chunk),
+          ``"assimilation"`` (Phase B, per candidate) or
+          ``"chunk_done"`` (a chunk with no candidates — closes its
+          progress span).
+        - ``chunk`` / ``chunks``: 1-based chunk index and chunk total.
+        - ``candidate`` / ``candidates``: 1-based candidate index and
+          the chunk's candidate count (assimilation only).
+
         Durability: the processed timestamp advances AHEAD of
         processing, per chunk. Any failure can only skip work forward
         (a skipped chunk or candidate is recorded in the
@@ -2787,23 +2804,48 @@ class GREENMemories:
 
         session_update_counts = {}  # Track updates per memory_id in this session
         blacklisted_providers = set()  # Track failed providers to skip them
-        units_done = 0
-        total_estimate = 0
         # Aggregated loss accounting for this run (recorded once at the
         # end — a crash mid-run is accounted by the interrupted-run
         # event of the next _open_processing_run instead).
         run_loss = {"chunks": 0, "chunk_turns": 0, "candidates": 0}
 
-        def _report_progress():
-            nonlocal units_done
-            units_done += 1
-            if progress_callback:
-                progress = int(
-                    min(units_done / max(total_estimate, 1), 1.0)
-                    * max_progress
-                )
-                progress_callback(progress, units_done, total_estimate)
+        def _report_progress(phase, chunk_idx, cand_done=0, cand_total=0):
+            """Chunk-anchored monotonic progress.
 
+            Extraction of chunk N reserves a fixed share of the chunk's
+            span; assimilating its candidates advances through the rest.
+            The denominator is the chunk count, which is stable upfront —
+            candidate totals are per-chunk (known only after Phase A) and
+            never inflate the global estimate.
+            """
+            if not progress_callback:
+                return
+            chunk_completed = chunk_idx - 1
+            if phase == "chunk_done":
+                fraction = chunk_completed + 1.0
+            elif phase == "extraction":
+                fraction = chunk_completed + _PROGRESS_EXTRACTION_SHARE
+            elif cand_total:
+                fraction = (
+                    chunk_completed
+                    + _PROGRESS_EXTRACTION_SHARE
+                    + (1 - _PROGRESS_EXTRACTION_SHARE)
+                    * (cand_done / cand_total)
+                )
+            else:
+                fraction = chunk_completed + 1.0
+            progress = int(
+                min(fraction / max(chunks_total, 1), 1.0) * max_progress
+            )
+            report = {
+                "phase": phase,
+                "chunk": chunk_idx,
+                "chunks": chunks_total,
+            }
+            if phase == "assimilation":
+                report["candidate"] = cand_done
+                report["candidates"] = cand_total
+            progress_callback(progress, report)
         # Budget-bound chunking: the ONLY seam is the context budget —
         # the batch is extracted as one holistic view whenever it fits.
         # Budget derived from the primary memories provider; a fallback
@@ -2822,7 +2864,7 @@ class GREENMemories:
             len(conversation_turns),
             budget,
         )
-        total_estimate += len(chunks)
+        chunks_total = len(chunks)
 
         prior_candidates: List[str] = []
         run_start = time.monotonic()
@@ -2857,7 +2899,10 @@ class GREENMemories:
                 chunk["end_timestamp"],
             )
 
-            # Phase A: holistic extraction over the chunk view.
+            # Phase A: holistic extraction over the chunk view. Report
+            # BEFORE the call so the UI shows the analyzing phase during
+            # the (potentially long) extraction itself.
+            _report_progress("extraction", chunk_idx + 1)
             candidates, _provider_used = self._run_with_memory_llm(
                 lambda llm, ch=chunk, prior=list(prior_candidates): (
                     self._extract_candidates_holistically(
@@ -2869,7 +2914,6 @@ class GREENMemories:
                 ),
                 blacklist=blacklisted_providers,
             )
-            _report_progress()
             if candidates is self._ALL_MEMORY_PROVIDERS_FAILED:
                 run_loss["chunks"] += 1
                 run_loss["chunk_turns"] += len(chunk["turns"])
@@ -2883,7 +2927,6 @@ class GREENMemories:
                 )
                 continue
             candidates = candidates or []
-            total_estimate += len(candidates)
             candidates_extracted += len(candidates)
             for ci, cand in enumerate(candidates):
                 logger.info(
@@ -2923,7 +2966,12 @@ class GREENMemories:
                     ),
                     blacklist=blacklisted_providers,
                 )
-                _report_progress()
+                _report_progress(
+                    "assimilation",
+                    chunk_idx + 1,
+                    cand_done=k + 1,
+                    cand_total=len(candidates),
+                )
                 if result is self._ALL_MEMORY_PROVIDERS_FAILED:
                     run_loss["candidates"] += 1
                     logger.error(
@@ -2939,6 +2987,10 @@ class GREENMemories:
             prior_candidates = (
                 prior_candidates + [c["text"] for c in candidates]
             )[-_EXTRACTION_MAX_PRIOR_CANDIDATES:]
+            if not candidates:
+                # Empty assimilation loop: still close the chunk's
+                # progress span so the UI always advances.
+                _report_progress("chunk_done", chunk_idx + 1)
             chunks_ok += 1
 
         self._close_processing_run()

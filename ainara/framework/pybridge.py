@@ -1020,14 +1020,23 @@ def create_app():
         # Perform initial consolidation at startup
         logger.info("Processing new messages for user profile...")
 
-        def memory_progress_callback(progress, current, total):
-            # Scale progress from 0-100 to 70-90
+        def memory_progress_callback(progress, report):
+            # Scale progress from 0-100 to 70-90.
             scaled_progress = 70 + int(progress * 0.20)
-            _send_progress(
-                "running",
-                scaled_progress,
-                f"Learning from last chat... ({current}/{total})",
-            )
+            # Phase-aware labels: the two-phase consolidation reports chunks (Phase A,
+            # holistic extraction) and candidates (Phase B, per-candidate
+            # assimilation) as separate honest units of work.
+            if report.get("phase") == "assimilation":
+                message = (
+                    f"Consolidating memories... "
+                    f"({report['candidate']}/{report['candidates']})"
+                )
+            else:
+                message = (
+                    f"Analyzing conversation... "
+                    f"({report['chunk']}/{report['chunks']})"
+                )
+            _send_progress("running", scaled_progress, message)
 
         green_memories.process_new_messages_for_update(
             progress_callback=memory_progress_callback, max_progress=90
