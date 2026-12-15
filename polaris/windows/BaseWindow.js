@@ -129,6 +129,16 @@ class BaseWindow {
             this.window.webContents.setBackgroundThrottling(false);
             // Restore normal frame rate
             this.window.webContents.setFrameRate(60);
+            // Force a full repaint + present. A window that was resized
+            // or had its DOM switched while hidden (background-throttled
+            // at 1 FPS) can map on Linux/X11 with a stale buffer of the
+            // old frame (observed: the top-left corner of the last
+            // document view inside a ring-sized window); Chromium then
+            // considers the scene unchanged and never presents again —
+            // the surface looks frozen until an external event happens
+            // to invalidate it. invalidate() marks every pixel dirty so
+            // a summon always paints fresh.
+            this.window.webContents.invalidate();
             Logger.log(`${this.name} background throttling disabled, frame rate restored`);
         }
     }

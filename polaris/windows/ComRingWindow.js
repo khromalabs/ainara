@@ -368,6 +368,24 @@ class ComRingWindow extends BaseWindow {
             // Restore original size and position
             const [originalWidth, originalHeight] = this.originalSize;
             this.window.setMinimumSize(originalWidth, originalHeight);
+            // Post-blur revert: when the revert arrives while the window
+            // is hidden (unpinned document view hides on blur and the
+            // renderer reverts on window-hide), there is nothing to
+            // animate. Resizing a hidden, 1 FPS-throttled window frame
+            // by frame is what leaves the next summon mapped with a
+            // stale wrong-size buffer — apply the ring bounds directly.
+            if (!this.window.isVisible()) {
+                this.window.setBounds({
+                    x: this.originalPosition[0],
+                    y: this.originalPosition[1],
+                    width: originalWidth,
+                    height: originalHeight,
+                }, false);
+                this.window.setResizable(false);
+                this.window.setAlwaysOnTop(true);
+                this.isDocumentView = false;
+                return;
+            }
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
             this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
             this.window.setResizable(false);
