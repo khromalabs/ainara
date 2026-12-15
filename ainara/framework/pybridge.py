@@ -1033,8 +1033,8 @@ def create_app():
                 )
             else:
                 message = (
-                    f"Analyzing conversation... "
-                    f"({report['chunk']}/{report['chunks']})"
+                    f"Analyzing last chat... "
+                    f"(chunk {report['chunk']}/{report['chunks']})"
                 )
             _send_progress("running", scaled_progress, message)
 
