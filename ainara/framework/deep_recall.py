@@ -173,6 +173,16 @@ _NUDGE_CITATION_NOTE = (
     " section instead of writing an uncited digest.]"
 )
 
+_NUDGE_SURRENDER_NOTE = (
+    "[System: an empty answer without retrieval is not acceptable. You"
+    " have not run a single semantic search and the digest cites no"
+    " evidence: a topic list is an orientation map, not proof of"
+    " non-existence. Call search_memories (and/or search_logs) now with"
+    " the key terms — rephrase or translate them if needed — read the"
+    " results, and only then produce the digest; if the searches return"
+    " nothing, say so under 'Known gaps:'.]"
+)
+
 
 class _Attempt:
     """Per-attempt mechanical state: the citation-handle registry and
@@ -288,6 +298,16 @@ class DeepRecallEngine:
         investigation to the next one; the default LLM is the final
         fallback. All exhausted -> None (fail to silence).
 
+        Empty-answer surrenders (a final digest citing nothing, after
+        zero semantic retrievals — the model gave up without looking)
+        are guarded in-loop first: the provider is nudged to actually
+        search (shared 3-strike counter; persistent refusal aborts the
+        provider). A surrender that cannot be nudged (evidence budget
+        exhausted, no synthesis turn left) is flagged and fails over to
+        the next provider, once: a second provider that surrenders too
+        has its answer accepted instead of burning the whole chain on
+        a genuinely empty topic.
+
         `timeframe` is the user-stated period(s) extracted by the
         selection LLM (e.g. 'a few days ago', or a list like
         ['last week', 'in March'] for compound requests); each entry
@@ -310,6 +330,8 @@ class DeepRecallEngine:
         except Exception:
             logger.exception("DEEP_RECALL: could not resolve LLM chain")
             return None
+        second_opinion = False
+        last_surrender: Optional[Dict[str, Any]] = None
         for llm, reasoning_effort in chain:
             try:
                 result = self._run_loop(
@@ -323,11 +345,33 @@ class DeepRecallEngine:
                 )
                 continue
             if result:
+                if result.pop("_surrender", False):
+                    last_surrender = result
+                    if not second_opinion:
+                        second_opinion = True
+                        logger.warning(
+                            "DEEP_RECALL: provider surrendered without"
+                            " retrieval; retrying with the next provider"
+                            " for a second opinion."
+                        )
+                        continue
+                    logger.warning(
+                        "DEEP_RECALL: second provider also surrendered;"
+                        " accepting the empty answer."
+                    )
+                    return result
                 return result
             logger.warning(
                 "DEEP_RECALL: memory-tier provider produced no digest;"
                 " trying next in chain"
             )
+        if last_surrender:
+            # Chain exhausted but an earlier provider surrendered:
+            # return that "checked, nothing found" answer rather than
+            # dropping the outcome entirely (fail to silence applies
+            # to framework speech, not to a mechanical retrieval
+            # result).
+            return last_surrender
         logger.warning(
             "DEEP_RECALL: all memory-tier providers exhausted"
             " without a digest."
@@ -547,13 +591,66 @@ class DeepRecallEngine:
                         len(digest), DIGEST_MAX_CHARS,
                     )
                     return None
+                # Empty-answer guardrail: a digest that found nothing
+                # must cite nothing, but it must also come AFTER real
+                # retrieval. Zero citations plus zero semantic
+                # retrievals (orientation tools like list_topics do
+                # not count) is the mechanical signature of a model
+                # that concluded non-existence without looking
+                # (production incident 2026-12-16: one list_topics
+                # call, then "unable to retrieve any memories" while
+                # the store held the memories; semantic search would
+                # have matched across the language gap). First line of
+                # defense: nudge THIS provider to actually search
+                # (shared 3-strike counter with the other rejections).
+                # Second line: when a nudge cannot fit (evidence
+                # budget exhausted, or no synthesis turn left) flag the
+                # result for run()'s provider failover instead.
+                if (
+                    not found
+                    and tool_calls["search_memories"] == 0
+                    and tool_calls["search_logs"] == 0
+                    and tool_calls["browse_logs"] == 0
+                ):
+                    nudges += 1
+                    if nudges > 2:
+                        logger.warning(
+                            "DEEP_RECALL: empty-answer surrender"
+                            " persists after guardrail; aborting this"
+                            " provider."
+                        )
+                        return None
+                    if not evidence_exhausted and turn < max_turns - 2:
+                        logger.warning(
+                            "DEEP_RECALL: rejected empty-answer digest"
+                            " (no semantic retrieval); nudging to"
+                            " search."
+                        )
+                        messages.append({
+                            "role": "user",
+                            "content": _NUDGE_SURRENDER_NOTE,
+                        })
+                        continue
+                    logger.warning(
+                        "DEEP_RECALL: empty-answer digest without any"
+                        " semantic retrieval cannot be nudged here;"
+                        " flagging for provider failover."
+                    )
+                    return {
+                        "success": True,
+                        "digest": attempt.expand(digest),
+                        "turns": turn + 1,
+                        "_surrender": True,
+                    }
                 logger.info(
                     "DEEP_RECALL: digest ready in %d turns, tool calls:"
                     " %s", turn + 1, tool_calls,
                 )
                 # Expand handles to real ids: the digest that leaves
                 # the engine always carries real citations (the trail
-                # and the interpretation never see handles).
+                # and the interpretation never see handles). The
+                # internal _surrender marker is consumed by run() and
+                # never leaves the engine.
                 return {"success": True, "digest": attempt.expand(digest),
                         "turns": turn + 1}
 
