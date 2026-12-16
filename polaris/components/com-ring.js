@@ -116,6 +116,17 @@ class ComRing extends BaseComponent {
             // flowing (fast karaoke in ring view, in-document stream in
             // chat-history); cleared on 'completed'.
             this.playbackMuted = false;
+            // Renderer-local mirror of the main-process typing-mode flag
+            // (ChatDisplayWindow.isTypingMode). Flipped SYNCHRONOUSLY in
+            // enterTypingMode()/exitTypingMode() before their IPC round
+            // trips, and re-synced from the authoritative
+            // 'typing-mode-changed' broadcast: the keydown handler must
+            // never gate PTT Space on a stale async read of main's flag —
+            // a Space typed right after entering typing mode could beat
+            // the set invoke and start a recording over the composer text
+            // (post-stage-3 the composer lives in this window, so every
+            // keystroke crosses the global keydown handler).
+            this.isTypingMode = false;
             // #19 item 3: hold-Esc silence gesture — stops TTS playback
             // and karaoke display for the rest of the exchange.
             this.escapeHoldTimer = null;
@@ -615,6 +626,10 @@ class ComRing extends BaseComponent {
         // Add listener for typing mode changes from window
         ipcRenderer.on('typing-mode-changed', (event, isTypingMode) => {
             console.log('ComRing: Typing mode changed to', isTypingMode);
+            // Re-sync the synchronous local mirror from the main-process
+            // broadcast: covers typing sessions ended from another surface
+            // (ChatDisplayWindow blur reset, document-view composerClose).
+            this.isTypingMode = isTypingMode;
             // Update UI based on typing mode
             this.circle.style.opacity = isTypingMode ? '0.3' : '1';
         });
@@ -979,8 +994,14 @@ class ComRing extends BaseComponent {
             }
 
             if (this.isWindowVisible) {
-                // Get current typing mode state from window
-                const isTypingMode = await ipcRenderer.invoke('get-typing-mode-state');
+                // Typing-mode gate: the synchronous local mirror wins over
+                // the async main-process read — a fetch issued while the
+                // summons keystroke's set invoke is still in flight used to
+                // come back stale-false and let Space start a recording
+                // over the composer text. When the mirror is false we
+                // still consult main, which owns external resets.
+                const isTypingMode = this.isTypingMode ||
+                    await ipcRenderer.invoke('get-typing-mode-state');
 
                 if (event.key === 'Tab' && !isTypingMode) {
                     event.preventDefault();
@@ -998,7 +1019,17 @@ class ComRing extends BaseComponent {
                 }
 
                 // console.log('ComRing: key detected: ' + event.key);
-                if (!isTypingMode && event.code === this.triggerKey) {
+                // A trigger key pressed INSIDE an editable (the embedded
+                // composer, the file filter) is text, never PTT — even if
+                // every state source somehow says "not typing". Same
+                // composed-path scan the any-letter summons branch uses.
+                const inSurfaceEditable = eventPath.some((el) =>
+                    el && (
+                        (el.tagName && /^(INPUT|TEXTAREA)$/i.test(el.tagName))
+                        || el.isContentEditable
+                    )
+                );
+                if (!isTypingMode && !inSurfaceEditable && event.code === this.triggerKey) {
                     this.state.keyPressed = true;
                     if (!this.state.isRecording) {
                         console.log('ComRing: Shortcut detected - starting recording');
@@ -1089,7 +1120,8 @@ class ComRing extends BaseComponent {
                 /^(INPUT|TEXTAREA)$/i.test(inner.tagName)) {
                 return;
             }
-            const isTypingMode = await ipcRenderer.invoke('get-typing-mode-state');
+            const isTypingMode = this.isTypingMode ||
+                await ipcRenderer.invoke('get-typing-mode-state');
             if (!isTypingMode) {
                 const clipboardText = electron.clipboard.readText();
                 await this.openComposerWithText(clipboardText);
@@ -1781,6 +1813,10 @@ class ComRing extends BaseComponent {
             this.stopRecording();
         }
         this.text = "";
+        // Flipped synchronously, BEFORE the IPC round trip
+        // (set-state-before-await): keydowns landing while the invoke is
+        // in flight must already see typing mode active.
+        this.isTypingMode = true;
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', true);
         // Update UI
@@ -1812,6 +1848,10 @@ class ComRing extends BaseComponent {
 
     async exitTypingMode() {
         this.text = "";
+        // Cleared synchronously before the round trip (mirror of
+        // enterTypingMode); the broadcast re-sync keeps it honest when
+        // typing mode ends from another surface.
+        this.isTypingMode = false;
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', false);
         // Update UI
