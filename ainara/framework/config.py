@@ -750,6 +750,25 @@ class ConfigManager:
 
         return self._get_unscoped(key_path, default)
 
+    def env_flag(self, key_path: str) -> bool:
+        """Temporal boolean override from the environment.
+
+        Maps a config key path to ``AINARA_<KEY>`` (dots → underscores,
+        uppercased): ``orakle.selection.log_prompt`` →
+        ``AINARA_ORAKLE_SELECTION_LOG_PROMPT``. Truthy values: 1, true,
+        yes, on (case-insensitive); anything else (or unset) is False.
+
+        Intended for TEMPORARY diagnostic toggles: exported when launching
+        services for a debugging session, dropped afterwards. The YAML key
+        remains the canonical durable setting; the env var only ever
+        turns a flag ON, never off.
+        """
+        env_name = "AINARA_" + key_path.replace(".", "_").upper()
+        raw = os.environ.get(env_name)
+        if raw is None:
+            return False
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+
     def set(self, key_path: str, value):
         """Set a config value using dot notation."""
         if self.needs_load():
