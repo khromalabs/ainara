@@ -1,5 +1,16 @@
 User request: "{{query}}"
 
+{{#user_profile}}
+Who the user is (framework-provided profile; authoritative for resolving who is who):
+{{{user_profile}}}
+{{/user_profile}}
+
+{{#recent_history}}
+Recent conversation (context for resolving references in the request):
+<recent_history>
+{{{recent_history}}}
+</recent_history>
+{{/recent_history}}
 {{#orakle_data}}
 Data payload provided:
 <data>
@@ -25,7 +36,7 @@ Returned JSON object keys details:
 - frustration_reason: Brief explanation if frustration, otherwise null.
 - reasoning_level (0.0-1.0): 0.0 for direct commands, higher for analysis/comparison/planning tasks.
 {{^agentic_mode}}
-- skill_intention: Conversational sentence action preview in {{language}}, which will be use to introduce the action. Be natural, match user's tone, avoid jargon. Never mention any subject in the third person as part of this, just focus in the skill operational intention.
+- skill_intention: ONE short conversational sentence announcing the action, written as the assistant speaking directly to the user. THE SENTENCE MUST BE IN {{language}}, the user's conversation language — write it in that language only, even though the rest of this prompt is written in English. Address the user as "you" (second person) — never refer to the user as "he/she" or by name; any OTHER person mentioned in the request is a third party and stays third person. Focus the sentence on the operational intention; be natural, match user's tone, avoid jargon.
 - requires_agent (boolean): true only when the request spans MULTIPLE capabilities or needs sequenced external actions between them (e.g., "look first for X then Y", "compare A and B", "research and summarize", "do X, also Y, and send Z"). This includes requests bundling several sub-questions whose findings must be gathered from multiple searches or lookups and combined into one answer: a single skill call returns raw per-query results, not a combined investigation — return requires_agent: true. For such multi-capability requests ALWAYS return requires_agent: true — never select one skill and silently drop the rest of the request. EXCEPTION: if a candidate skill's card declares compound scope (it handles multi-part requests in a single execution) AND the request falls within that skill's domain as described in its card, that skill takes the whole request directly — return requires_agent: false and pass every part to it (in the query and its parameters); the skill's internal steps cover the entire request and return one unified result. If no candidate card declares compound scope for the request's domain, multi-part requests always go to the agent.
 {{/agentic_mode}}
 
@@ -38,7 +49,7 @@ Result example (skill; "example_skill" is a placeholder — always choose a real
   "frustration_level": 0.0,
   "frustration_reason": null,
   "requires_agent": false
-  "skill_intention": "I'll analyze the pros and cons of nuclear energy for you...",
+  "skill_intention": "<ONE sentence announcing the action in natural language, written in {{language}}>",
 {{/agentic_mode}}
 
 }
@@ -50,7 +61,7 @@ Result example 2 (agent):
 {
   "skill_id": null,
   "parameters": {},
-  "skill_intention": "This requires multiple steps. Let me work on that...",
+  "skill_intention": "<ONE sentence announcing the multi-step work, written in {{language}}>",
   "frustration_level": 0.0,
   "frustration_reason": null,
   "reasoning_level": 0.5,

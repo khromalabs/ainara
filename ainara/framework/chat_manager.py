@@ -281,12 +281,20 @@ class ChatManager:
             },
         )
 
-        # Initialize Orakle middleware with the rendered system message
+        # Initialize Orakle middleware with the rendered system message.
+        # This instance serves user-chat turns only, so it opts into the
+        # selection-time identity context (recent history + user profile):
+        # the selection LLM needs it to resolve subjects (user vs named
+        # third parties) when writing skill_intention and extracted
+        # parameters. Bureau's middleware instances stay identity-decoupled
+        # (defaults) — see OrakleMiddleware class docstring.
         self.orakle_middleware = OrakleMiddleware(
             llm=llm,
             orakle_servers=orakle_servers,
             system_message=self.system_message,
             capabilities=self.capabilities,
+            include_conversation_context=True,
+            user_profile_provider=lambda: self.user_profile_summary,
         )
 
         # Deep Recall engine (deliberative memory tier): registered so

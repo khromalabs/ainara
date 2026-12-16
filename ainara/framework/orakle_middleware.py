@@ -659,6 +659,19 @@ class OrakleMiddleware:
     This class handles the detection and execution of Orakle commands within
     a stream of text from an LLM, allowing for command processing without
     breaking the streaming experience.
+
+    Identity context in skill selection: chat-originated instances opt in
+    via `include_conversation_context` + `user_profile_provider`, which let
+    the selection LLM resolve subjects (the user vs named third parties)
+    when writing skill_intention and extracted parameters — see the
+    2026-12-16 subject-fusion incidents ("young hairdresser Rubén": the
+    context-free selection step fused the user's name into a third party's
+    description, and the poisoned topic cascaded through extraction →
+    investigation → digest → reflex-tier memory injection).
+    Agentic instances (Bureau) deliberately stay identity-decoupled: they
+    must NOT be constructed with these params — that is a design decision,
+    not an oversight (some routines are better run detached from user
+    identity; a per-routine opt-in may come later).
     """
 
     def __init__(
@@ -668,6 +681,8 @@ class OrakleMiddleware:
         system_message: Optional[str] = None,
         capabilities: Optional[dict] = None,
         config_manager: Optional[ConfigManager] = None,
+        include_conversation_context: bool = False,
+        user_profile_provider: Optional[Callable[[], Optional[str]]] = None,
     ):
         """
         Initialize the OrakleMiddleware.
@@ -678,10 +693,22 @@ class OrakleMiddleware:
             system_message: System message for LLM context
             capabilities: Optional pre-loaded capabilities dictionary
             config_manager: Optional ConfigManager instance
+            include_conversation_context: Chat-originated instances only.
+                When True, a compact recent-history window is rendered into
+                the selection prompt so pronouns and subjects can be
+                resolved. Agentic (Bureau) instances leave it off: the
+                agent passes its own history per-call and selection stays
+                decoupled from the user's conversation.
+            user_profile_provider: Chat-originated instances only. Zero-arg
+                callable returning the narrative user profile summary
+                (framework-computed fact, kept fresh via the getter).
+                None or falsy return → block omitted, fail-open.
         """
         self.llm = llm
         self.orakle_servers = orakle_servers
         self.system_message = system_message or ""
+        self.include_conversation_context = include_conversation_context
+        self.user_profile_provider = user_profile_provider
         self.template_manager = TemplateManager()
         self.config_manager = config_manager or ConfigManager()
         self.current_language = None
@@ -739,9 +766,13 @@ class OrakleMiddleware:
         )
         # Forensic dump of the full selection prompt (candidates + rules)
         # at INFO. Off by default: the prompt is ~10KB per request. Enable
-        # when diagnosing routing decisions in a live session.
+        # when diagnosing routing decisions in a live session — durably via
+        # the YAML key, or temporally for one service launch with
+        # AINARA_ORAKLE_SELECTION_LOG_PROMPT=1 (see ConfigManager.env_flag).
         self.selection_log_prompt = self.config_manager.get(
             "orakle.selection.log_prompt", False
+        ) or self.config_manager.env_flag(
+            "orakle.selection.log_prompt"
         )
         self.reasoning_effort_limit = self.config_manager.get(
             "orakle.reasoning_effort_limit", 1.0
@@ -1797,6 +1828,80 @@ class OrakleMiddleware:
             memories=memories,
         )
 
+    # Selection-time identity context (2026-12-16 subject-fusion fix):
+    # mechanical bounds on what the chat-originated selection prompt may
+    # receive. Hard caps, not model discipline — same doctrine as the
+    # corpus clips in deep_recall.py.
+    SELECTION_HISTORY_MAX_MESSAGES = 4
+    SELECTION_HISTORY_CLIP_CHARS = 300
+    SELECTION_HISTORY_MAX_CHARS = 1400
+    SELECTION_PROFILE_CLIP_CHARS = 1200
+
+    def _build_selection_context(
+        self, chat_history: Optional[List[Dict]] = None
+    ) -> Dict[str, str]:
+        """Build the optional identity blocks for the selection prompt.
+
+        Returns a dict with at most two entries — ``user_profile`` (the
+        narrative profile, clipped) and ``recent_history`` (a compact
+        window over the per-call chat history, clipped) — only when this
+        instance opted in via ``include_conversation_context``. Agentic
+        instances (Bureau) get an empty dict: their selection prompt is
+        byte-identical to the pre-fix one, identity-decoupled by design.
+        """
+        context: Dict[str, str] = {}
+        if not self.include_conversation_context:
+            return context
+
+        # Narrative user profile: framework-computed fact fetched live via
+        # the provider getter (stays fresh across memory consolidations).
+        if self.user_profile_provider:
+            try:
+                profile = self.user_profile_provider() or ""
+            except Exception as e:
+                logger.warning(
+                    "ORAKLE selection: user profile provider failed: %s", e
+                )
+                profile = ""
+            profile = profile.strip()
+            if profile:
+                context["user_profile"] = profile[
+                    : self.SELECTION_PROFILE_CLIP_CHARS
+                ]
+
+        # Compact recent-history window: last N non-system messages,
+        # per-message clipped, with a total-char ceiling. Mirrors the
+        # floor behavior of _get_chat_context (selection needs subject
+        # resolution, not the full interpreter window).
+        if chat_history:
+            selected = []
+            for msg in reversed(chat_history):
+                if msg.get("role") == "system":
+                    continue
+                role = msg.get("role", "unknown").capitalize()
+                content = strip_command_trace_records(
+                    msg.get("content", "")
+                ).strip()
+                if not content:
+                    continue
+                selected.append(
+                    "%s: %s\n"
+                    % (
+                        role,
+                        content[: self.SELECTION_HISTORY_CLIP_CHARS],
+                    )
+                )
+                if len(selected) >= self.SELECTION_HISTORY_MAX_MESSAGES:
+                    break
+            selected.reverse()
+            history_text = "".join(selected)[
+                : self.SELECTION_HISTORY_MAX_CHARS
+            ]
+            if history_text.strip():
+                context["recent_history"] = history_text
+
+        return context
+
     def _process_orakle_request(
         self,
         query: str,
@@ -1907,6 +2012,7 @@ class OrakleMiddleware:
             )
 
         # Use LLM to select the best skill and extract parameters
+        selection_context = self._build_selection_context(chat_history)
         prompt = self.template_manager.render(
             "framework.chat_manager.orakle_select_and_params",
             {
@@ -1915,6 +2021,7 @@ class OrakleMiddleware:
                 "language": self.current_language or "English",
                 "orakle_data": orakle_data,
                 "agentic_mode": agentic_mode,
+                **selection_context,
             },
         )
 

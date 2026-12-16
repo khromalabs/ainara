@@ -110,7 +110,12 @@ class MemoryDeepRecall(Skill):
             "The recall topic: the events, people or period to"
             " reconstruct from the recorded history. For compound"
             " requests pass every part in the same query — one"
-            " investigation covers all of them.",
+            " investigation covers all of them. Mark subjects EXPLICITLY"
+            " and never blend them into one entity: the user stays 'the"
+            " user' and any other person is named as a third party (the"
+            " user is never described as part of a third party's title —"
+            " 'the hairdresser the user spoke with', never 'hairdresser"
+            " Rubén' when Rubén is the user).",
         ],
         timeframe: Annotated[
             Optional[Union[str, List[str]]],
