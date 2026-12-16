@@ -684,6 +684,14 @@ class ComRing extends BaseComponent {
             }
         });
 
+        // The embedded composer is anchored just BELOW the document frame
+        // and grows downward into the ring strip: while it is active the
+        // ring is not relevant, so it fades out and yields the strip;
+        // closing the composer hands the strip back.
+        this.documentView.addEventListener('documentview-composer-toggled', (e) => {
+            this.ringContainer.classList.toggle('composer-active', !!e.detail.active);
+        });
+
         // Skill panels can ask to close themselves (#28): a panel iframe
         // posts {type: 'ainara:close-documents'} to its parent and we close
         // only the sender's document — other open panels are left alone.

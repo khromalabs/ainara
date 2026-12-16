@@ -1,16 +1,22 @@
 /* Embedded composer (document-view composer proposal, stage 3): soft,
-   translucent, constrained-width bar at the bottom of the document
-   surface, aligned with the document column — "everything is soft" wins
-   over a full-width bar. */
+   translucent, constrained-width bar aligned with the document column —
+   "everything is soft" wins over a full-width bar.
+
+   Anchored by its TOP edge just BELOW the document frame: it never
+   covers the conversation's last lines, and multiline growth extends
+   DOWNWARD into the ring strip (the ring fades out while the composer
+   is active — it is not relevant while typing). maxHeight in
+   autoResizeComposer() is capped so the bar never reaches the window
+   bottom edge. */
 .composer {
     /* :host carries a transform (scale), which makes it the containing
        block for fixed descendants: the bar anchors to the document
-       surface's own box. */
+       surface's own box; top: 100% is the frame's bottom edge. */
     position: fixed;
-    bottom: 12px;
-    left: 49.5%;
+    top: calc(100% + 6px);
+    left: 50%;
     transform: translateX(-50%);
-    width: 94%;
+    width: calc(100% - 30px);
     padding: 10px 14px;
     background-color: rgba(20, 20, 20, 0.7);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -62,8 +68,10 @@
     /* background-color: rgba(30, 30, 30, 0.9); */
     color: #d4d4d4;
     font-family: 'Menlo', 'Consolas', monospace;
-    border-radius: 12px; /* Match the inner frame's radius */
-    overflow: auto;
+    /* NO overflow here: the host is the containing block for the fixed
+       composer (via the transform below), and overflow would clip it
+       when the bar grows below the frame into the ring strip. Scrolling
+       and corner clipping live on .document-container. */
     /* Initial state for animation: hidden */
     opacity: 0;
     transform: scale(0.98);
@@ -97,6 +105,10 @@ a:hover {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     height: 99%;
+    /* Scroller of the surface: keeps the rounded clipping the host used
+       to provide before its overflow was dropped (composer grows below
+       the frame and must not be clipped by the host). */
+    border-radius: 12px;
     overflow: auto;
 }
 

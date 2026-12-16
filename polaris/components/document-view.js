@@ -1888,6 +1888,9 @@ class DocumentView extends BaseComponent {
     async composerOpen() {
         if (this.composerTyping) return;
         this.composerTyping = true;
+        // The ring yields its strip while the composer owns it (the bar
+        // grows downward into the space under the frame).
+        this.emitEvent('composer-toggled', { active: true });
         this.composerArea.classList.add('active');
         this.composerInput.style.display = 'block';
         this.autoResizeComposer();
@@ -1905,6 +1908,7 @@ class DocumentView extends BaseComponent {
     async composerClose(keepDraft = false) {
         if (!this.composerTyping) return;
         this.composerTyping = false;
+        this.emitEvent('composer-toggled', { active: false });
         if (this.composerKeydownHandler) {
             this.composerInput.removeEventListener('keydown', this.composerKeydownHandler);
             this.composerKeydownHandler = null;
@@ -2075,7 +2079,10 @@ class DocumentView extends BaseComponent {
     }
 
     autoResizeComposer() {
-        const maxHeight = 200; // px
+        // The bar grows DOWNWARD from just below the frame, into the ring
+        // strip (~165px tall): this cap keeps it from reaching the window
+        // bottom edge; longer input scrolls inside the textarea.
+        const maxHeight = 130; // px
         this.composerInput.style.height = 'auto';
         const finalScrollHeight = this.composerInput.scrollHeight;
         if (finalScrollHeight > maxHeight) {
