@@ -108,13 +108,6 @@ the cheapest way to satisfy it — an action expressible as a spoken turn
 which is one more reason skills should expose their actions conversationally
 rather than as pointer-only affordances.
 
-It is worth being honest, as elsewhere in this document, that parity is an
-aim, not the current reality: voice capture (push-to-talk) today exists only
-as a held Space key with the main surface visible — there is no pointer or
-conversational route to recording, so a user who cannot use the keyboard
-cannot talk to the assistant at all. Gaps like this are regressions against
-this principle to be closed, not accepted as the model.
-
 ### Everything is soft
 
 Slight rounded corners everywhere, smooth transitions, translucent surfaces.
