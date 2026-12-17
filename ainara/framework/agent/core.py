@@ -749,6 +749,16 @@ ORAKLE POLICY REMINDER: After one or more <orakle query="...">...</orakle> tags,
                 turn_intent = last_intent.get(turn_last_skill)
                 if turn_intent:
                     turn_label += f": {turn_intent}"
+            elif "[__AINARA_GUARDRAIL__]" in turn_response:
+                # Guardrail-correction turn: the "response" is the
+                # framework's own correction text, not agent speech
+                # (2026-12-17 forensics: journaling its raw head leaked
+                # the [__AINARA_GUARDRAIL__] sentinel out of the agent
+                # sandbox via the progress relay, and the main-stream
+                # guardrail scanner false-tripped on it, resetting the
+                # whole conversation turn and orphaning this agent).
+                # Journal a neutral mechanical label instead.
+                turn_label = "Adjusting command"
             elif goal_complete is True:
                 turn_label = "Finalizing report"
             else:

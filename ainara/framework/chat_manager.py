@@ -2060,8 +2060,23 @@ class ChatManager:
             guardrail_message = ""
 
             for chunk in stream_processor:
+                # Mechanical sentinel chunks (agent progress relay,
+                # loading signals, command traces, ...) are framework-
+                # written and can never be a model echo of a guardrail
+                # error, so they must not trip the scanner. 2026-12-17
+                # forensics: an agent-journal label carrying the
+                # [__AINARA_GUARDRAIL__] sentinel was relayed as a
+                # _orakle_agent_progress_ chunk, the scanner
+                # false-tripped on it, reset the whole conversation
+                # turn (burning the last retry) and orphaned the
+                # running agent.
+                is_mechanical_chunk = (
+                    isinstance(chunk, str)
+                    and chunk.strip().startswith("_orakle_")
+                )
                 if (
                     isinstance(chunk, str)
+                    and not is_mechanical_chunk
                     and "[__AINARA_GUARDRAIL__]" in chunk
                 ):
                     has_guardrail = True

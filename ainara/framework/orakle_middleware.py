@@ -60,6 +60,23 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _sanitize_progress_label(label: str) -> str:
+    """Neutralize internal sentinels in agent-journal labels before they
+    are relayed to the conversation stream (2026-12-17 forensics: a
+    guardrail-correction turn journaled the raw
+    `[__AINARA_GUARDRAIL__]` text as its label; the main-stream
+    guardrail scanner matches that literal substring and false-tripped
+    on the relayed progress chunk, resetting the whole turn and
+    orphaning the agent). Belt-and-braces on top of agent core's own
+    neutral labeling: anything carrying the sentinel becomes a plain
+    mechanical stage name. Whitespace is collapsed for clean single-line
+    relay; length is left to the journal writers (agent core already
+    caps both turn labels and intents)."""
+    if "[__AINARA_GUARDRAIL__]" in label:
+        return "Adjusting command"
+    return " ".join(label.split())
+
+
 _FORGERY_SCAN_WINDOW = 1200
 
 # --- Orakle tag-shape guardrails -------------------------------------
@@ -3876,8 +3893,9 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 for entry in journal[seen_journal:]:
                     entry_type = entry.get("type")
                     if entry_type == "turn":
-                        label = entry.get("label") or (
-                            f"Step {entry.get('index', '?')}"
+                        label = _sanitize_progress_label(
+                            entry.get("label")
+                            or f"Step {entry.get('index', '?')}"
                         )
                         yield (
                             f"\n_orakle_agent_progress_|{agent_id}|{label}\n"
@@ -3895,6 +3913,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                             intent = entry.get("intent")
                             if intent:
                                 label += f": {intent}"
+                            label = _sanitize_progress_label(label)
                             yield (
                                 f"\n_orakle_agent_progress_|{agent_id}|"
                                 f"{label}\n"
