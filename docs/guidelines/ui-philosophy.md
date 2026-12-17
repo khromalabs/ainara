@@ -85,6 +85,36 @@ never become the primary way to operate the assistant. If something can be
 expressed as a conversational turn ("what was that link you showed me?"), it
 should not require reopening or navigating a window.
 
+### Every medium reaches every action
+
+The user arrives at the interface through whichever medium is at hand —
+voice, keyboard, or mouse/touch — and no available action may be reachable
+through only one of them. If an action exists in the UI at all, it must be
+performable with every input medium the platform offers, whenever
+technically possible: attaching a location from disk to the conversation
+should work by typing it, by picking it with a pointer, and by asking for it
+aloud ("add the file I just mentioned"). Convenience may legitimately differ
+between mediums — typing a long path on an on-screen keyboard is a sub-par
+experience, and that is acceptable — but *reachability* is not negotiable.
+The test for any new affordance is simple: can it be done by voice alone,
+by keyboard alone, by pointer alone? If one of those answers is "no"
+without a principled reason, the action is a gap, not a design.
+
+This is the input-side twin of "the conversation is the main interface":
+where that principle says meaning flows through conversation, this one says
+*control* flows through every medium. Conversational reachability is usually
+the cheapest way to satisfy it — an action expressible as a spoken turn
+("please open the browser window") becomes available to voice automatically —
+which is one more reason skills should expose their actions conversationally
+rather than as pointer-only affordances.
+
+It is worth being honest, as elsewhere in this document, that parity is an
+aim, not the current reality: voice capture (push-to-talk) today exists only
+as a held Space key with the main surface visible — there is no pointer or
+conversational route to recording, so a user who cannot use the keyboard
+cannot talk to the assistant at all. Gaps like this are regressions against
+this principle to be closed, not accepted as the model.
+
 ### Everything is soft
 
 Slight rounded corners everywhere, smooth transitions, translucent surfaces.
@@ -243,6 +273,11 @@ you build *speaks the same language*:
   closing to restore the ambient state.
 - **Assume the user may be listening, not looking.** Summarize state verbally
   where it matters; don't encode critical outcomes only in visuals.
+- **Every action, every medium.** Whatever your component offers must be
+  reachable by voice, by keyboard, and by pointer. Exposing the action
+  through the skill itself (as a conversational turn) gives voice
+  reachability for free; a pointer-only or keyboard-only affordance is a
+  gap, not a choice.
 
 ## Sovereignty: the home PC against the mainframe
 
