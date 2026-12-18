@@ -4,10 +4,9 @@
 fusion at the shared storage layer + golden-set harness. C/D
 implemented (2026-12-18): persistence rule in the investigator
 protocol + mechanical zero/thin-hit hints + strengthened surrender
-guardrail. See "Implementation decisions" below. Still open: B
-(literal OR-union for targets below the over-fetch window —
-redesigned as a full-store scan, see decisions), real-session
-validation.
+guardrail. See "Implementation decisions" below. Stage B DESIGNED
+(2026-12-18, full-store scan variant — supersedes the two-route §B
+sketch), not yet implemented. Real-session validation pending.
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
 `docs/proposals/green-supersession-sweep.md` (§B here benefits GREEN's Phase B
@@ -100,6 +99,11 @@ Needs measurement before committing (see F).
 
 ### B. Hybrid literal OR-union
 
+> **SUPERSEDED (2026-12-18)** by the full-store-scan design in
+> "Stage B" under Implementation decisions below: the same goal —
+> exact-word hits never vanish under embedding geometry — achieved
+> without a second route or backend.
+
 Run the existing text route (include/exclude term machinery already
 implemented in `search_entries`) alongside the vector route and merge
 results. Exact-word hits — like the user's successful "peluquería" search
@@ -181,17 +185,85 @@ harness in `scripts/evaluation/recall_benchmark/`.
   (verified by `scripts/test_vector_similarity_space.py`).
 - **Direction A (stem expansion) rejected as specified** — variant
   enumeration proved unnecessary; the coverage blend achieves the
-  anchoring mechanically. **RRF (from §B's sketch) evaluated and
-  rejected** for this re-ranking role: rank fusion flattens the
-  coverage-magnitude gap and cannot rescue a buried anchor at any K;
-  it remains the right merge tool if §B's true two-route union is
-  built.
+  anchoring mechanically. **RRF evaluated and rejected** for this
+  re-ranking role: rank fusion flattens the coverage-magnitude gap
+  and cannot rescue a buried anchor at any K. Stage B (full-store
+  scan) keeps a single score space, so RRF has no role there either.
 - **Harness**: `scripts/evaluation/recall_benchmark/` (golden.jsonl
   cases: faithful peluquero reconstruction, morph-verbs, rare-name,
   regression-control; offline `--selftest` for the term machinery;
   strict regression gate where a baseline MISS improved by the boost
   is an improvement, not a regression). Results: hit@3 0.75 → 1.00,
   hit@5 0.88 → 1.00, MRR 0.71 → 0.88, zero regressions.
+
+### Stage B — DESIGNED (2026-12-18), not yet implemented
+
+**Problem with the current coverage blend.** It re-ranks only what the
+dense route surfaced inside the over-fetch window (4× limit, capped
+by collection size). In the ~23-doc golden corpus that covers
+everything; in a real corpus of thousands of messages a target at
+dense rank #400 is invisible no matter how good the re-ranking is.
+Retrieval-set dilution (§ analysis above) has a floor: what never
+enters the window can never climb.
+
+**Redesign: full-store candidate generation in the wrapper** — the
+Phase-1 candidate-generation philosophy from
+`green-supersession-sweep.md` (mechanical, exhaustive, over the
+whole store), applied to RANKING instead of that proposal's judgment
+verdicts. The sweep remains a separate, complementary fix: it needs
+LLM judgment because its actions mutate state; §B needs only ranking
+— no LLM in the loop, doctrine-clean.
+
+Mechanism, all inside `LexicalBoostStorage` (same seam, every
+consumer inherits):
+
+1. **Whole-window fetch**: replace the bounded `collection.query`
+   with `collection.get(where=...)` — same where-clause semantics
+   (metadata filters, `ts_key` bounds), returning every document in
+   scope with its embedding. The over-fetch window problem
+   disappears: every doc in the date range is a candidate.
+2. **In-process dense ranking**: one matmul of the query unit vector
+   against the stored unit-vector matrix (score-space contract
+   guarantees unit-normalized vectors, so cosine = dot product).
+   O(N) per query, bypassing HNSW — fine at local-first scale (the
+   sweep measured the same pattern as "trivially cheap" at 3.3k
+   docs); the where-clause bounds N per query.
+3. **Embedding cache**: the wrapper already intercepts
+   `add_documents`/`delete`/`reset`, so it maintains the unit-vector
+   matrix (+ doc texts) in memory, invalidated on write — sub-ms
+   dense+coverage per query after warmup, likely faster than
+   Chroma's query path. Bounded: full scan up to a large-N cap,
+   falling back to the bounded query beyond it.
+4. **Literal anchor match over the full window**: documents matching
+   ANY query content term (the existing prefix-tolerant, stem-aware
+   machinery) are candidates even at zero dense similarity — the
+   exact-word guarantee the original §B sketch wanted.
+5. **One ranking**: candidates scored by the existing blend (dense
+   similarity + scale × IDF coverage; IDF now computed over the full
+   window — corpus-global, more principled than window-local). No
+   RRF: there is one score space, no routes to fuse.
+
+Why this beats the original two-route sketch:
+
+- No dependency on a text-search path in GREEN's SQLite store (the
+  pending verification §B previously required — moot).
+- No scope asymmetry to normalize (vector route context-agnostic vs
+  text route context-scoped): one collection, one where-clause
+  semantics.
+- No merge layer or dual-route provenance: the surface contract —
+  one ranked list, original dense scores untouched — is unchanged
+  from Phase 1.
+
+Acceptance criteria:
+
+- New golden case with enough filler documents to bury the target
+  below the current dense window (the current dataset cannot
+  exercise this stage); target must be retrieved at hit@3 with the
+  full-scan arm and must MISS with the bounded-query arm.
+- No regression on the existing golden cases or the negative
+  control.
+- Per-query latency at real-corpus scale (thousands of docs) inside
+  the reflex-tier budget, measured with the cache warm.
 
 ### C/D — implemented (2026-12-18)
 
