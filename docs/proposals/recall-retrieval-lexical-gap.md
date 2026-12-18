@@ -4,6 +4,9 @@
 open for further analysis before any implementation
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
+`docs/proposals/green-supersession-sweep.md` (§B here benefits GREEN's Phase B
+assimilation retrieval, but the sweep's full-store scan is deliberately
+retrieval-independent),
 `ainara/framework/deep_recall.py`, `ainara/framework/chat_memory.py`,
 `ainara/framework/green_memories.py`
 
