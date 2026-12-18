@@ -5,7 +5,7 @@ These memories are short, self-contained statements of lasting information about
 **Candidate** (synthesized from the latest conversation arc — judge it as the newest development):
 {{candidate_text}}
 {{#is_correction}}
-NOTE: the user explicitly corrected something previously stored as fact. If an Existing Memory holds the wrong information, `retract` it (the high bar below still applies — never retract on inference).
+NOTE: the user explicitly corrected something previously presented as fact. This candidate must NOT be ignored: if an Existing Memory holds the wrong information, `retract` it (the high bar below still applies — never retract on inference); if the memories assert a state the user has since changed or cancelled, see Reversals below; if an Existing Memory already records the correction, `reinforce` it.
 {{/is_correction}}
 
 **User Profile** (standing context to interpret the conversation — never a source of actions):
@@ -41,10 +41,13 @@ No existing topics available yet.
 {{/remaining_candidates}}
 
 **Actions**
-- `ignore`: no new lasting information about the user, the information is already captured by an existing memory, or the assistant is merely recalling what is already known.
-- `create`: the candidate starts a genuinely new subject. Provide `target` (`key_memories` or `extended_memories`) and `memory_data` (`topic`, `memory`). Never create from an assistant recall — if the information is in Existing Memories or the User Profile, the action is `ignore`. If the subject is already covered by an Other pending candidate, `ignore` (that candidate will carry it) — do not both store the same subject.
-- `reinforce`: the candidate adds to, evolves or continues a subject an existing memory already follows. Prefer it over `create` whenever the new information belongs to a followed thread, even if it is an atomic fact on its own. Provide `memory_id`. Any new information must be written into `new_memory_text`, which folds it into the old text (see Writing Style): without it the detail is lost and only the memory's relevance rises.
+- `ignore`: no lasting information about the user — small talk, transient questions, or the assistant merely recalling what is already known (assistant recall never stores or reinforces: the memory system must not amplify itself).
+- `create`: the candidate starts a genuinely new subject. Provide `target` (`key_memories` or `extended_memories`) and `memory_data` (`topic`, `memory`). Never create from an assistant recall. If the subject is already covered by an Other pending candidate, `ignore` (that candidate will carry it) — do not both store the same subject.
+- `reinforce`: the candidate adds to, evolves, continues — or CONFIRMS — a subject an existing memory already follows. Prefer it over `create` whenever the new information belongs to a followed thread, even if it is an atomic fact on its own. Prefer it over `ignore` whenever the user's own words confirm a current memory: a confirmation is not redundancy — relevance is how confirmed truth out-ranks older state. Provide `memory_id`. Any new information must be written into `new_memory_text`, which folds it into the old text (see Writing Style): without it the detail is lost and only the memory's relevance rises.
 - `retract`: the user explicitly states that a stored memory was never true (hallucinated name, invented preference, fabricated detail). High bar — never for information you infer to be wrong, and never for information that was true but has changed (use `reinforce` or `create` with `past_memory_ids`). Provide `memory_ids` as a list; `reason` is optional.
+
+**Reversals and cancellations** (the candidate states a subject is closed, cancelled, abandoned, or a pending decision is resolved)
+NEVER `ignore` — not even when an existing memory already records the same outcome: `reinforce` the memory that records the outcome (or `create` it if none does), and list in `past_memory_ids` every Existing Memory in view that still asserts the superseded state as present-tense fact. The framework sweeps the rest of the store mechanically from that signal; a reversal left at `ignore` is a correction that never happened.
 
 **Memory Status**
 Every memory is `current`, `past` (once true, now outdated or a closed subject) or `wrong` (retracted — never reinforce or update it).
@@ -73,6 +76,7 @@ Every memory is `current`, `past` (once true, now outdated or a closed subject) 
 - `{"action": "create", "target": "extended_memories", "memory_data": {"topic": "Color Preferences", "memory": "Likes blue, especially navy."}}`
 - `{"action": "create", "target": "key_memories", "memory_data": {"topic": "Location", "memory": "Moved to New York."}, "past_memory_ids": ["<id>"]}`
 - `{"action": "reinforce", "memory_id": "<id>", "new_memory_text": "Kitchen renovation: tiles chosen, painter booked for the 15th.", "duplicates": ["<id>"], "past_memory_ids": ["<id>"]}`
+- `{"action": "reinforce", "memory_id": "<id>", "past_memory_ids": ["<id>", "<id>"]}` — confirmation of a recorded outcome plus closing the memories that still assert the superseded state
 - `{"action": "reinforce", "memory_id": "<id>", "reopened_memory_ids": ["<id>"], "new_memory_text": "Domain purchase resumed: bizi.xyz back on the table."}`
 - `{"action": "retract", "memory_ids": ["<id>", "<id>"], "reason": "User corrected: sister's name is Laura, not Ana"}`
 

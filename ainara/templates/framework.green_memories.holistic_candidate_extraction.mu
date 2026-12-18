@@ -57,7 +57,7 @@ Salience bar: when unsure whether something will still matter later, leave it ou
 - Message references (the `[user <ref> | ...]` / `[assistant <ref> | ...]` prefixes) the candidate derives from: the minimal set of lines supporting it. Copy the refs exactly as shown.
 
 **is_correction**
-- true ONLY if the conversation contains an explicit user correction of something presented as established fact (by the assistant, or stated as known in the User Profile); otherwise false. You cannot check the memory store — just flag the correction; a later stage resolves it.
+- true if the conversation contains an explicit user correction or reversal of something presented as established fact — by the assistant, by stored memories surfaced as context, or stated as known in the User Profile ("that's cancelled", "actually it changed", "I never said that"). You cannot check the memory store — just flag the correction; a later stage resolves it. Otherwise false.
 
 **Output** — a JSON array (possibly empty) of items, each exactly:
 - `{"text": "Kitchen renovation: tiles chosen, painter booked for the 15th.", "topic_hint": "Home improvement", "refs": ["<ref>", "<ref>"], "is_correction": false}`
