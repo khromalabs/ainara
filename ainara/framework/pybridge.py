@@ -1025,8 +1025,15 @@ def create_app():
             scaled_progress = 70 + int(progress * 0.20)
             # Phase-aware labels: the two-phase consolidation reports chunks (Phase A,
             # holistic extraction) and candidates (Phase B, per-candidate
-            # assimilation) as separate honest units of work.
-            if report.get("phase") == "assimilation":
+            # assimilation) as separate honest units of work. The supersession
+            # sweep (prefix + suffix of the run) reports its own events — its
+            # judgment calls are LLM work and the bar must not appear hung.
+            if report.get("phase") == "sweep":
+                message = (
+                    f"Sweeping superseded memories... "
+                    f"({report['event']}/{report['events']})"
+                )
+            elif report.get("phase") == "assimilation":
                 message = (
                     f"Consolidating memories... "
                     f"({report['candidate']}/{report['candidates']})"

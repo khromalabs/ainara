@@ -231,7 +231,12 @@ coverage. The sweep makes coverage a framework guarantee.
   is deleted; verdict reversal is manual via existing edit surfaces.
 - **Product policy**: sweeps never surface in conversation. The
   user-visible outcome of a healthy sweep is simply that the assistant
-  stops suggesting cancelled things. Diagnostics only:
+  stops suggesting cancelled things. The ONE sanctioned surface is the
+  startup progress bar: sweep events report a mechanical phase label
+  ("Sweeping superseded memories... (1/2)") through the same progress
+  channel as chunks and candidates — its judgment calls are LLM work,
+  and without a label the bar would sit frozen for tens of seconds on
+  local models. Beyond that, diagnostics only:
   `get_processing_health()` reports `sweep_queued` / `sweep_given_up`.
 - **Seeding pre-existing corrections**: write-time triggers only fire on
   new decisions; `scripts/evaluation/seed_sweep_events.py` queues the

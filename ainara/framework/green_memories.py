@@ -3072,8 +3072,24 @@ class GREENMemories:
         # The same queue is processed AGAIN at the run's end (suffix),
         # so events recorded by this run's Phase B decisions are swept
         # in the same run instead of waiting for the next boot.
+        def _sweep_reporter(at_progress):
+            """Mechanical progress hook: the sweep's judgment calls are
+            LLM work; without a report the startup bar would sit frozen
+            for tens of seconds on local models."""
+            def _report(event_idx, events_total):
+                if progress_callback:
+                    progress_callback(
+                        at_progress,
+                        {
+                            "phase": "sweep",
+                            "event": event_idx + 1,
+                            "events": events_total,
+                        },
+                    )
+            return _report
+
         try:
-            self._process_sweep_events()
+            self._process_sweep_events(report_event=_sweep_reporter(0))
         except Exception:
             logger.warning(
                 "[GREEN] Sweep processing failed; continuing with the"
@@ -3343,7 +3359,9 @@ class GREENMemories:
         # stale-plan-resurfacing loop). The recursion guard is
         # structural: sweep writes never spawn events.
         try:
-            self._process_sweep_events()
+            self._process_sweep_events(
+                report_event=_sweep_reporter(max_progress)
+            )
         except Exception:
             logger.warning(
                 "[GREEN] Sweep suffix processing failed; the queue"
@@ -4387,12 +4405,18 @@ class GREENMemories:
                 anchors.append(term)
         return anchors
 
-    def _process_sweep_events(self):
+    def _process_sweep_events(self, report_event=None):
         """Prefix of the scheduled consolidation run: drain the sweep
         queue in bounded batches (oldest first, per-run budget), under
         the self-healing doctrine — per-run budget, attempts cap with a
         given_up counter, fail-forward, [GREEN] trail. Never blocks the
-        new-messages pipeline that follows."""
+        new-messages pipeline that follows.
+
+        ``report_event(event_idx, events_total)`` — optional mechanical
+        progress hook for host UIs; the sweep's judgment calls are LLM
+        work and can take tens of seconds on local models, so the
+        startup bar must show them rather than appear hung.
+        """
         events = self._load_sweep_events()
         active = [e for e in events if e.get("status") != "given_up"]
         if not active:
@@ -4417,7 +4441,13 @@ class GREENMemories:
         corpus_index = self._sweep_corpus_index(current_memories)
 
         processed_any = False
-        for event in active[:budget]:
+        events_total = len(active[:budget])
+        for event_idx, event in enumerate(active[:budget]):
+            if report_event:
+                try:
+                    report_event(event_idx, events_total)
+                except Exception:
+                    pass  # progress reporting never breaks the sweep
             try:
                 completed = self._process_sweep_event(
                     event, current_memories, corpus_index
