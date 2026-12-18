@@ -4601,7 +4601,7 @@ class GREENMemories:
         partial = len(candidates) > len(shortlist)
 
         # Phase 2 — batched judgment over the visible shortlist.
-        verdicts, rewrites = self._judge_sweep_candidates(
+        verdicts, rewrites, judgment_complete = self._judge_sweep_candidates(
             seed_id, seed_ground, seed_text, event.get("reason", ""),
             shortlist,
         )
@@ -4656,8 +4656,16 @@ class GREENMemories:
                 self._reinforce_memory(seed_id, increment=transfer)
                 event["relevance_transferred"] = already + transfer
 
+        # Only JUDGED candidates leave the queue: a complete response
+        # judges the whole shortlist (silence = unaffected); a salvaged
+        # truncated response judges only the entries that made it out —
+        # the unmentioned tail stays unprocessed and is re-judged next
+        # run. Marking unjudged candidates processed would silently
+        # skip them forever (the completeness hole this guard exists
+        # for).
+        judged_ids = list(verdicts.keys()) if not judgment_complete else None
         event["processed_candidate_ids"] = processed + list(
-            shortlist_ids
+            judged_ids if judged_ids is not None else shortlist_ids
         )
         logger.info(
             "[GREEN] Sweep seed=%s: %d superseded, %d rewritten,"
@@ -4670,7 +4678,7 @@ class GREENMemories:
             len(candidates) + len(processed_set),
             ", partial — remainder stays queued" if partial else "",
         )
-        return not partial
+        return not partial and judgment_complete
 
     def _judge_sweep_candidates(
         self,
@@ -4679,13 +4687,17 @@ class GREENMemories:
         seed_text: str,
         reason: str,
         candidates: List[Dict],
-    ) -> Tuple[Dict[str, str], Dict[str, str]]:
+    ) -> Tuple[Dict[str, str], Dict[str, str], bool]:
         """One batched LLM judgment over the visible shortlist.
-        Returns ({memory_id: verdict}, {memory_id: rewritten_text}).
-        Anti-fabrication: verdict ids are validated against the
-        shortlist actually shown; unknown ids are dropped (logged);
-        candidates the LLM stayed silent about default to unaffected
-        (fail-safe: untouched)."""
+        Returns ({memory_id: verdict}, {memory_id: rewritten_text},
+        complete) where ``complete`` is False when the response was
+        salvaged from a truncated array (only the explicitly judged
+        entries are trustworthy then). Anti-fabrication: verdict
+        indexes are validated against the shortlist actually shown;
+        unknown/malformed entries are dropped (logged); candidates the
+        LLM stayed silent about default to unaffected when the response
+        was complete (fail-safe: untouched) and stay UNJUDGED when it
+        was truncated (they remain queued for a retry)."""
         prompt = self.template_manager.render(
             "framework.green_memories.sweep_judgment",
             {
@@ -4721,15 +4733,8 @@ class GREENMemories:
             if text.startswith("json"):
                 text = text[4:]
             text = text.strip()
-        try:
-            entries = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"sweep judgment output not valid JSON: {exc}")
-        if not isinstance(entries, list):
-            raise ValueError("sweep judgment output is not a JSON array")
+        entries, complete = self._parse_judgment_array(text)
 
-        valid_ids = {m["id"] for m in candidates}
-        text_by_id = {m["id"]: (m.get("memory") or "") for m in candidates}
         verdicts: Dict[str, str] = {}
         rewrites: Dict[str, str] = {}
         dropped = 0
@@ -4737,20 +4742,26 @@ class GREENMemories:
             if not isinstance(entry, dict):
                 dropped += 1
                 continue
-            mid = entry.get("id")
-            verdict = entry.get("verdict")
-            if mid not in valid_ids:
+            idx = entry.get("i")
+            verdict = entry.get("v")
+            if (
+                not isinstance(idx, int)
+                or isinstance(idx, bool)
+                or not (0 <= idx < len(candidates))
+            ):
                 dropped += 1
                 continue
             if verdict not in ("supersede", "rewrite", "unaffected"):
                 dropped += 1
                 continue
+            mid = candidates[idx]["id"]
             if verdict == "rewrite":
-                rewritten = entry.get("rewritten_text")
+                rewritten = entry.get("t")
                 if (
                     not isinstance(rewritten, str)
                     or not rewritten.strip()
-                    or rewritten.strip() == text_by_id[mid].strip()
+                    or rewritten.strip()
+                    == (candidates[idx].get("memory") or "").strip()
                 ):
                     # Rewrite without usable/distinct text degrades to
                     # unaffected (fail-safe).
@@ -4764,7 +4775,82 @@ class GREENMemories:
                 " dropped mechanically.",
                 dropped,
             )
-        return verdicts, rewrites
+        return verdicts, rewrites, complete
+
+    def _parse_judgment_array(
+        self, text: str
+    ) -> Tuple[List, bool]:
+        """Parse the judgment response, salvaging a truncated array.
+
+        A complete parse returns (entries, True). A response cut off by
+        an output-token cap (observed with fallback providers on
+        compact-model setups) still contains valid verdicts for the
+        entries that made it out: bracket-depth scanning extracts the
+        complete top-level objects and the response is flagged as
+        truncated (False) so the caller treats unmentioned candidates
+        as UNJUDGED (they stay queued) instead of silently unaffected.
+        A response with no usable objects at all raises ValueError.
+        """
+        try:
+            entries = json.loads(text)
+            if isinstance(entries, list):
+                return entries, True
+        except json.JSONDecodeError:
+            pass
+
+        # Salvage: scan for complete top-level objects (string-aware,
+        # escape-aware) so a truncated array yields its valid prefix.
+        objects: List[str] = []
+        depth = 0
+        start: Optional[int] = None
+        in_str = False
+        escaped = False
+        for pos, ch in enumerate(text):
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                if depth == 0:
+                    start = pos
+                depth += 1
+            elif ch == "}":
+                if depth > 0:
+                    depth -= 1
+                if depth == 0 and start is not None:
+                    objects.append(text[start:pos + 1])
+                    start = None
+
+        salvaged: List = []
+        for obj_text in objects:
+            try:
+                obj = json.loads(obj_text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                salvaged.append(obj)
+        if salvaged:
+            logger.warning(
+                "[GREEN] Sweep judgment response was TRUNCATED; salvaged"
+                " %d complete entry/entries, remainder stays unjudged."
+                " Raw output head: %r",
+                len(salvaged),
+                text[:200],
+            )
+            return salvaged, False
+        logger.warning(
+            "[GREEN] Sweep judgment output unusable. Raw output head: %r",
+            text[:300],
+        )
+        raise ValueError(
+            "sweep judgment output is not a valid JSON array"
+        )
 
     def _extract_candidates_holistically(
         self,
