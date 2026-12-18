@@ -845,6 +845,44 @@
                             "default": 15,
                             "description": "Topic candidates fetched per extraction to anchor new memories to existing wide grounds (prevents vocabulary degeneration into one-off facet titles)."
                         },
+                        "grounds_bootstrap": {
+                            "type": "object",
+                            "description": "One-time wide-ground bootstrap of a fragmented topic vocabulary (labels snap onto established wide grounds mechanically; residue clusters are LLM-named). Flag-guarded and idempotent; parameters validated by scripts/evaluation/grounds_bootstrap_simulator.py.",
+                            "properties": {
+                                "established_min_count": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 5,
+                                    "description": "A topic label backed by at least this many current memories is an established wide ground (snap target)."
+                                },
+                                "snap_min_similarity": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "default": 0.6,
+                                    "description": "Cosine similarity above which a non-established label snaps onto its nearest established wide ground."
+                                },
+                                "residue_cluster_min_similarity": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "default": 0.7,
+                                    "description": "Cosine similarity at which unsnapped labels cluster among themselves for LLM naming."
+                                },
+                                "clusters_per_naming_call": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 15,
+                                    "description": "Residue clusters per LLM naming call (batches bounded, fail-forward per batch)."
+                                },
+                                "members_per_cluster_in_prompt": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 15,
+                                    "description": "Cluster member labels shown to the naming LLM per cluster (larger clusters are truncated in the prompt only)."
+                                }
+                            }
+                        },
                         "persisted_recent_summary_max_age_hours": {
                             "type": "integer",
                             "minimum": 1,

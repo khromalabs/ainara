@@ -42,6 +42,10 @@ from spacy.lang.en.stop_words import STOP_WORDS as SPACY_STOP_WORDS
 
 from ainara.framework.chat_memory import ChatMemory
 from ainara.framework.config import config
+from ainara.framework.grounds_bootstrap import (
+    plan_ground_bootstrap,
+    validate_proposed_ground,
+)
 from ainara.framework.llm.base import LLMBackend
 from ainara.framework.llm import create_llm_backend
 from ainara.framework.llm.provider_fallback import (
@@ -619,15 +623,16 @@ class GREENMemories:
 
             self._deduplicate_existing_memories()
 
-            # One-time mechanical consolidation of the topic vocabulary
-            # (near-duplicate labels snap onto canonical ones). Runs in a
-            # background thread: on large stores the migration embeds
+            # One-time mechanical topic vocabulary migrations (near-duplicate
+            # labels snap onto canonical ones; then the wide-ground bootstrap
+            # collapses facet fragments onto established grounds). Runs in a
+            # background thread: on large stores the migrations embed
             # thousands of labels and can take minutes, and it must never
             # gate service startup — blocking here once pushed boot past
             # the splash health timeout. Flag-guarded and idempotent, so
             # a shutdown mid-run simply resumes on the next boot.
             consolidation_thread = threading.Thread(
-                target=self._consolidate_topic_vocabulary,
+                target=self._run_topic_migrations,
                 name="topic-vocabulary-consolidation",
                 daemon=True,
             )
@@ -1414,22 +1419,7 @@ class GREENMemories:
                 self.storage.set_metadata(migration_flag, "true")
                 return
 
-            source_labels = list(remap.keys())
-            placeholders = ",".join("?" * len(source_labels))
-            with self.storage.conn:
-                affected = self.storage.conn.execute(
-                    "SELECT id, topic FROM user_memories"
-                    f" WHERE topic IN ({placeholders})",
-                    source_labels,
-                ).fetchall()
-                for src, dst in remap.items():
-                    self.storage.conn.execute(
-                        "UPDATE user_memories SET topic = ?"
-                        " WHERE topic = ?",
-                        (dst, src),
-                    )
-
-            affected_ids = [row[0] for row in affected]
+            affected_ids = self._apply_topic_relabel(remap)
             logger.info(
                 "[GREEN] Topic vocabulary consolidated: %d labels snapped"
                 " onto %d canonical ones; %d memories remapped. Examples:",
@@ -1439,37 +1429,6 @@ class GREENMemories:
             )
             for src, dst in list(remap.items())[:5]:
                 logger.info(f"[GREEN]   '{src}' -> '{dst}'")
-
-            # Mirror the new labels into the vector store.
-            if self.vector_storage and affected_ids:
-                id_placeholders = ",".join("?" * len(affected_ids))
-                with self.storage.conn:
-                    mem_rows = self.storage.conn.execute(
-                        "SELECT * FROM user_memories"
-                        f" WHERE id IN ({id_placeholders})",
-                        affected_ids,
-                    ).fetchall()
-                documents = [
-                    {
-                        "page_content": self._normalize_memory_text(
-                            mem["memory"]
-                        ),
-                        "metadata": self._with_ts_mirrors(
-                            dict(self._dict_from_row(mem))
-                        ),
-                    }
-                    for mem in mem_rows
-                ]
-                # Batch to keep chroma upserts bounded.
-                batch = 200
-                for start in range(0, len(documents), batch):
-                    self.vector_storage.add_documents(
-                        documents[start:start + batch]
-                    )
-                logger.info(
-                    f"[GREEN] Re-indexed {len(documents)} memories in the"
-                    " vector store with canonical topics."
-                )
 
             self.storage.set_metadata(migration_flag, "true")
 
@@ -1483,6 +1442,358 @@ class GREENMemories:
                 " startup.",
                 exc_info=True,
             )
+
+    def _run_topic_migrations(self):
+        """Background-thread body for the one-time topic vocabulary
+        migrations, in dependency order: the near-duplicate label snap
+        first, then the wide-ground bootstrap (which plans over the
+        post-snap vocabulary). Each stage is flag-guarded and
+        idempotent; a shutdown mid-run resumes on the next boot."""
+        self._consolidate_topic_vocabulary()
+        self._bootstrap_grounds()
+
+    def _apply_topic_relabel(self, relabel_map: Dict[str, str]) -> List[str]:
+        """Shared write path for topic re-labeling: one SQLite
+        transaction for the topic column, then the affected memories are
+        re-indexed in the vector store so the Chroma topic mirror stays
+        in sync. Framework-owned writes only — never raw store surgery
+        from callers. Returns the affected memory ids."""
+        source_labels = list(relabel_map.keys())
+        placeholders = ",".join("?" * len(source_labels))
+        with self.storage.conn:
+            affected = self.storage.conn.execute(
+                "SELECT id, topic FROM user_memories"
+                f" WHERE topic IN ({placeholders})",
+                source_labels,
+            ).fetchall()
+            for src, dst in relabel_map.items():
+                self.storage.conn.execute(
+                    "UPDATE user_memories SET topic = ? WHERE topic = ?",
+                    (dst, src),
+                )
+        affected_ids = [row[0] for row in affected]
+
+        # Mirror the new labels into the vector store.
+        if self.vector_storage and affected_ids:
+            id_placeholders = ",".join("?" * len(affected_ids))
+            with self.storage.conn:
+                mem_rows = self.storage.conn.execute(
+                    "SELECT * FROM user_memories"
+                    f" WHERE id IN ({id_placeholders})",
+                    affected_ids,
+                ).fetchall()
+            documents = [
+                {
+                    "page_content": self._normalize_memory_text(
+                        mem["memory"]
+                    ),
+                    "metadata": self._with_ts_mirrors(
+                        dict(self._dict_from_row(mem))
+                    ),
+                }
+                for mem in mem_rows
+            ]
+            # Batch to keep chroma upserts bounded.
+            batch = 200
+            for start in range(0, len(documents), batch):
+                self.vector_storage.add_documents(
+                    documents[start:start + batch]
+                )
+            logger.info(
+                f"[GREEN] Re-indexed {len(documents)} memories in the"
+                " vector store with updated topics."
+            )
+        return affected_ids
+
+    def _bootstrap_grounds(self):
+        """One-time heal of the topic vocabulary's fragmentation into
+        WIDE grounds (docs/proposals/green-supersession-sweep.md §5,
+        v3). Years of per-event facet minting left ~1 topic per 2-3
+        memories; the live store validated the shape (1,415 labels over
+        2,961 memories, 78% minted exactly once).
+
+        Two stages over the DISTINCT LABEL space (memory texts are
+        never re-classified here — cross-ground strays stay reachable
+        via the sweep's entity-anchor backstop):
+
+        1. Mechanical wide-snap: labels backed by >=
+           established_min_count memories are ESTABLISHED wide grounds;
+           every other label snaps onto its nearest established ground
+           at or above snap_min_similarity (pure module:
+           framework.grounds_bootstrap). The snap direction always
+           points at an established label, so the procedure is
+           proliferation-proof by construction.
+        2. LLM naming of the residue: unsnapped labels cluster among
+           themselves; each cluster of >= 2 labels is named by the
+           memory LLM (reuse an established ground / propose a new wide
+           one / reject). Labels matching nothing keep their label.
+
+        Writes go through _apply_topic_relabel (SQLite + vector mirror,
+        logged, reversible — nothing is deleted). Idempotent via a
+        metadata flag; a failed naming pass leaves the flag unset so
+        the next startup retries (the already-applied snaps converge,
+        never double-apply).
+        """
+        migration_flag = "grounds_bootstrap_v1"
+        if self.storage.get_metadata(migration_flag) == "true":
+            return
+        if not self.topic_matcher_model:
+            logger.info(
+                "Grounds bootstrap skipped: no topic matcher model"
+                " available."
+            )
+            return
+
+        try:
+            with self.storage.conn:
+                rows = self.storage.conn.execute(
+                    "SELECT topic, COUNT(*) AS c FROM user_memories"
+                    " WHERE status = 'current' AND topic IS NOT NULL"
+                    " AND TRIM(topic) != '' GROUP BY topic ORDER BY c DESC"
+                ).fetchall()
+            labels = {row[0]: row[1] for row in rows}
+            if len(labels) < 2:
+                self.storage.set_metadata(migration_flag, "true")
+                return
+
+            established_min_count = config.get(
+                "user_profile.green_memories.grounds_bootstrap"
+                ".established_min_count",
+                5,
+            )
+            snap_min_similarity = config.get(
+                "user_profile.green_memories.grounds_bootstrap"
+                ".snap_min_similarity",
+                0.6,
+            )
+            residue_cluster_min_similarity = config.get(
+                "user_profile.green_memories.grounds_bootstrap"
+                ".residue_cluster_min_similarity",
+                0.7,
+            )
+            if not any(
+                c >= established_min_count for c in labels.values()
+            ):
+                # Fresh/small store: nothing established to snap onto.
+                # Mark done so it does not retry every boot; the runtime
+                # snap + wide-ground minting contract keep the vocabulary
+                # converged going forward.
+                self.storage.set_metadata(migration_flag, "true")
+                return
+
+            order = sorted(labels, key=lambda label: (-labels[label], label))
+            logger.info(
+                "[GREEN] Grounds bootstrap: planning over %d distinct"
+                " labels...",
+                len(order),
+            )
+            vectors = np.array(
+                list(self.topic_matcher_model.embed(order))
+            )
+            plan = plan_ground_bootstrap(
+                labels,
+                vectors,
+                order,
+                established_min_count=established_min_count,
+                snap_min_similarity=snap_min_similarity,
+                residue_cluster_min_similarity=residue_cluster_min_similarity,
+            )
+
+            relabel_map = plan["relabel_map"]
+            if relabel_map:
+                affected_ids = self._apply_topic_relabel(relabel_map)
+                logger.info(
+                    "[GREEN] Grounds bootstrap: %d facet labels snapped"
+                    " onto %d established wide grounds; %d memories"
+                    " re-labeled.",
+                    len(relabel_map),
+                    len(set(relabel_map.values())),
+                    len(affected_ids),
+                )
+                with self._topic_cache_lock:
+                    self._topic_cache = None
+                self._refresh_topic_list()
+            clusters = plan["residue_clusters"]
+            logger.info(
+                "[GREEN] Grounds bootstrap: %d residue cluster(s) for"
+                " LLM naming (%d singleton labels keep their label).",
+                len(clusters),
+                len(plan["residue_singletons"]),
+            )
+
+            naming_map = self._name_ground_clusters(
+                clusters, labels, plan["established"]
+            )
+            if naming_map is None:
+                # Every naming batch failed — retry the whole pass on
+                # the next startup (applied snaps converge, never
+                # double-apply).
+                logger.warning(
+                    "[GREEN] Grounds bootstrap: residue naming failed"
+                    " with all memory LLMs; will retry next startup."
+                )
+                return
+            if naming_map:
+                affected_ids = self._apply_topic_relabel(naming_map)
+                logger.info(
+                    "[GREEN] Grounds bootstrap: %d residue labels"
+                    " re-homed onto named wide grounds; %d memories"
+                    " re-labeled.",
+                    len(naming_map),
+                    len(affected_ids),
+                )
+
+            self.storage.set_metadata(migration_flag, "true")
+            with self._topic_cache_lock:
+                self._topic_cache = None
+            self._refresh_topic_list()
+        except Exception:
+            logger.warning(
+                "Grounds bootstrap failed; will retry on next startup.",
+                exc_info=True,
+            )
+
+    def _name_ground_clusters(
+        self,
+        clusters: List[List[str]],
+        label_counts: Dict[str, int],
+        established: List[str],
+    ) -> Optional[Dict[str, str]]:
+        """LLM naming pass for residue label clusters. Returns
+        {member label: wide ground}, or None when every batch failed
+        (caller retries the whole bootstrap next startup). Partial
+        failure applies the successful batches (fail-forward) and
+        records a loss event for the failed ones.
+        """
+        if not clusters:
+            return {}
+        batch_size = config.get(
+            "user_profile.green_memories.grounds_bootstrap"
+            ".clusters_per_naming_call",
+            15,
+        )
+        members_per_cluster = config.get(
+            "user_profile.green_memories.grounds_bootstrap"
+            ".members_per_cluster_in_prompt",
+            15,
+        )
+        established_view = [
+            {"label": label, "count": label_counts.get(label, 0)}
+            for label in established
+        ]
+        naming_map: Dict[str, str] = {}
+        failed_batches = 0
+        for start in range(0, len(clusters), batch_size):
+            batch = clusters[start:start + batch_size]
+            batch_view = []
+            for offset, members in enumerate(batch):
+                shown = members[:members_per_cluster]
+                batch_view.append(
+                    {
+                        "index": start + offset,
+                        "members": [
+                            {"label": label, "count": label_counts[label]}
+                            for label in shown
+                        ],
+                    }
+                )
+            prompt = self.template_manager.render(
+                "framework.green_memories.grounds_bootstrap_naming",
+                {
+                    "established_grounds": established_view,
+                    "clusters": batch_view,
+                },
+            )
+
+            def _task(llm, _prompt=prompt):
+                return llm.chat(
+                    chat_history=[{"role": "user", "content": _prompt}],
+                    stream=False,
+                )
+
+            result, _provider_used = self._run_with_memory_llm(_task)
+            if result is self._ALL_MEMORY_PROVIDERS_FAILED:
+                failed_batches += 1
+                self._record_processing_loss(
+                    "grounds bootstrap: residue cluster naming batch"
+                    f" {start // batch_size} failed with all memory"
+                    " LLMs"
+                )
+                continue
+
+            try:
+                decisions = self._parse_ground_naming(result, batch)
+            except ValueError:
+                failed_batches += 1
+                self._record_processing_loss(
+                    "grounds bootstrap: residue cluster naming batch"
+                    f" {start // batch_size} returned malformed output"
+                )
+                continue
+            for cluster_index, ground in decisions.items():
+                members = clusters[cluster_index]
+                for label in members:
+                    naming_map[label] = ground
+
+        if failed_batches == 0:
+            return naming_map
+        if naming_map:
+            logger.warning(
+                "[GREEN] Grounds bootstrap: %d naming batch(es) failed;"
+                " applying the successful ones (fail-forward).",
+                failed_batches,
+            )
+            return naming_map
+        return None
+
+    @staticmethod
+    def _parse_ground_naming(
+        result: str, batch: List[List[str]]
+    ) -> Dict[int, str]:
+        """Mechanical validation of a naming batch's output. Raises
+        ValueError on malformed JSON; individual decisions that fail the
+        form guard (or name an unknown cluster) are rejected
+        individually (logged), same fail-closed-per-item shape as the
+        extraction validator."""
+        text = result.strip() if isinstance(result, str) else ""
+        if text.startswith("```"):
+            text = text.strip("`")
+            if text.startswith("json"):
+                text = text[4:]
+            text = text.strip()
+        try:
+            entries = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"naming output is not valid JSON: {exc}")
+        if not isinstance(entries, list):
+            raise ValueError("naming output is not a JSON array")
+
+        decisions: Dict[int, str] = {}
+        rejected = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                rejected += 1
+                continue
+            index = entry.get("cluster")
+            ground = entry.get("ground")
+            if entry.get("reject") is True or ground is None:
+                continue  # explicit rejection: cluster keeps its labels
+            if not isinstance(index, int) or not (
+                0 <= index < len(batch)
+            ):
+                rejected += 1
+                continue
+            if not validate_proposed_ground(ground):
+                rejected += 1
+                continue
+            decisions[index] = ground.strip()
+        if rejected:
+            logger.info(
+                "[GREEN] Grounds bootstrap naming: %d malformed"
+                " decision(s) rejected mechanically.",
+                rejected,
+            )
+        return decisions
 
     def _deduplicate_existing_memories(self):
         """

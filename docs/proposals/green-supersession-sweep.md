@@ -10,6 +10,10 @@ never searches. v3 (2026-12-19): registry starts derived (no new persistent
 structures); grounds are WIDE inclusive concepts with a no-abstain minting
 contract; width-vs-sweep-cost trade-off recorded. Implementation not yet
 scheduled.
+Measurement note: when the sweep lands, its before/after effect should be
+gated by the memory benchmark
+(`docs/proposals/green-memory-benchmark.md`, `update` question type).
+
 **Related:** `docs/architecture/green-memories-consolidation.md` (canonical
 two-phase pipeline design; Phase A already receives `topic_hint` — the
 registry-lookup contract below strengthens that existing input),
@@ -271,22 +275,44 @@ prompt; diagnostics-panel surfacing only, if ever.
 ## 5. Bootstrap: one-time heal of the existing store
 
 An idempotent full-store pass (metadata-flag guarded, same pattern as
-`_consolidate_topic_vocabulary`):
+`_consolidate_topic_vocabulary`), implemented 2026-12-19 as a
+**label-space** heal — the fragmentation lives in the vocabulary, and
+labels can be fixed wholesale without re-classifying memory texts:
 
-1. **Cluster**: mechanical anchor-connectivity clustering over all stored
-   texts (the `sweep_candidate_simulator` machinery: content terms, rarity
-   filtering, prefix-tolerant matching) proposes ground groupings — the
-   token cluster is one connected component under this matching, empirically
-   verified.
-2. **Name & confirm**: one batched LLM call per proposed grouping names the
-   ground (or rejects the grouping). Registry seeded.
-3. **Re-label**: member memories re-labeled to the confirmed ground (logged,
-   reversible — nothing deleted). The 15-topic token cluster collapses into
-   "$AINARA token migration"; the 4-topic age cluster collapses into one
-   identity ground.
-4. **Seed sweep events** from the *existing* supersession memories (e.g. the
-   three token-cluster cancellations), letting the normal sweep queue clean
-   the live clusters.
+1. **Mechanical wide-snap**: embed the distinct topic labels once;
+   labels backed by ≥ `established_min_count` memories (default 5) are
+   ESTABLISHED wide grounds; every other label snaps onto its nearest
+   established ground at or above `snap_min_similarity` (default 0.6).
+   The snap direction always points at an established label, so the
+   procedure is proliferation-proof by construction. Pure planning core:
+   `framework/grounds_bootstrap.py`; live-store validation:
+   `scripts/evaluation/grounds_bootstrap_simulator.py` (dry run on the
+   real store: 423 snaps, 623 memories re-labeled, one-off labels
+   1,103 → 786).
+2. **LLM naming of the residue**: unsnapped labels cluster among
+   themselves (`residue_cluster_min_similarity`, default 0.7); each
+   cluster of ≥ 2 labels is named by the memory LLM in batched calls —
+   reuse an established ground, propose a new WIDE one, or reject
+   (fail-forward per batch; a batch whose output fails the mechanical
+   form guard contributes nothing). Dry run: 84 clusters — Housing,
+   Health, Legal, Sleep, the $AINARA token cluster, …
+3. **Re-label** through the framework write path (SQLite + vector
+   mirror, `_apply_topic_relabel`), logged, reversible — nothing
+   deleted. Labels matching nothing keep their label (the residual
+   one-off tail ages out via relevance decay, same rationale as the
+   vocabulary-snap migration).
+4. **Seed sweep events** from the *existing* supersession memories
+   (e.g. the three token-cluster cancellations), letting the normal
+   sweep queue clean the live clusters. (Wired with the sweep, §4.)
+
+Deliberately deferred: text-anchor-connectivity clustering of memory
+*texts* (the v2 sketch's clustering input). The sweep's entity-anchor
+backstop (§4 Phase 1) guarantees cross-ground strays stay reachable at
+sweep time, so correctness does not depend on the bootstrap re-homing
+them — and anchor connectivity over texts risks mega-components
+(e.g. every Ainara mention links) that would need judgment machinery to
+untangle. Revisit only if sweep-time evidence shows label-space +
+backstop insufficient.
 
 ### v1 mechanical special case: the attribute ledger
 
