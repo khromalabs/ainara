@@ -190,13 +190,19 @@ coverage. The sweep makes coverage a framework guarantee.
   Recursion is structurally impossible: the recorder's only call sites
   live in the Phase B assimilation flow, so sweep-attributed changes
   can never spawn events. Reinforces and plain creates never trigger.
-- **Orchestration**: `_process_sweep_events()` is the consolidation
-  run's prefix (before the new-messages pipeline, running even when
-  there are no new messages). Per-run budget (2 events, oldest first),
-  attempts cap 2 with a `given_up` counter, fail-forward throughout.
-  `processed_candidate_ids` makes the shortlist cap honest across runs:
-  judged candidates are never re-judged, the remainder stays queued,
-  and the event drains when traversal yields nothing new.
+- **Orchestration**: `_process_sweep_events()` runs at BOTH ends of the
+  consolidation run — a prefix before the new-messages pipeline (drains
+  the standing queue, running even when there are no new messages) and
+  a suffix after Phase B completes, so events recorded by THIS run's
+  decisions are swept in the SAME run: the store is clean before the
+  user chats with it, closing the residual-surfacing loop (stale
+  memories that stay retrievable can surface mid-conversation and find
+  their way back into the next consolidation's memories). Per-run
+  budget (2 events, oldest first), attempts cap 2 with a `given_up`
+  counter, fail-forward throughout. `processed_candidate_ids` makes
+  the shortlist cap honest across runs: judged candidates are never
+  re-judged, the remainder stays queued, and the event drains when
+  traversal yields nothing new.
 - **Phase 1 — mechanical traversal (not search)**: ALL current memories
   sharing the seed's ground — complete by construction, no thresholds,
   no rankings — plus the entity-anchor backstop: cross-ground strays

@@ -3069,6 +3069,9 @@ class GREENMemories:
         # bounded batches BEFORE the new-messages pipeline (the sweep is
         # fail-forward and never blocks it). Runs even when there are no
         # new messages — a recorded reversal must be swept regardless.
+        # The same queue is processed AGAIN at the run's end (suffix),
+        # so events recorded by this run's Phase B decisions are swept
+        # in the same run instead of waiting for the next boot.
         try:
             self._process_sweep_events()
         except Exception:
@@ -3330,6 +3333,23 @@ class GREENMemories:
                 # progress span so the UI always advances.
                 _report_progress("chunk_done", chunk_idx + 1)
             chunks_ok += 1
+
+        # Supersession sweep suffix: events recorded by THIS run's
+        # Phase B decisions are processed NOW, in the same run. This
+        # closes the loop before the user ever chats with the new store
+        # state — residual stale memories that stayed retrievable would
+        # surface mid-conversation and could find their way back into
+        # the next consolidation's memories (the observed
+        # stale-plan-resurfacing loop). The recursion guard is
+        # structural: sweep writes never spawn events.
+        try:
+            self._process_sweep_events()
+        except Exception:
+            logger.warning(
+                "[GREEN] Sweep suffix processing failed; the queue"
+                " continues next run.",
+                exc_info=True,
+            )
 
         self._close_processing_run()
         if run_loss["chunks"] or run_loss["candidates"]:
