@@ -349,7 +349,24 @@
                     "properties": {
                         "type": {"type": "string", "default": "chroma"},
                         "storage_path": {"type": "string", "description": "Defaults to <data.directory>/chat_memory.db."},
-                        "embedding_model": {"type": "string", "default": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"}
+                        "embedding_model": {"type": "string", "default": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"},
+                        "lexical_boost": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean",
+                                    "default": true,
+                                    "description": "Deterministic lexical-coverage ranking fused with dense retrieval (recall-retrieval-lexical-gap proposal): re-orders results by IDF-weighted query-term coverage so rare-term and morphological-variant anchors can surface. Affects order only; returned similarities/distances stay dense values."
+                                },
+                                "scale": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "default": 0.4,
+                                    "description": "Blend weight of the IDF-weighted coverage score against the dense cosine similarity (final = similarity + scale * coverage). Validated by scripts/evaluation/recall_benchmark."
+                                }
+                            }
+                        }
                     }
                 },
                 "injection": {

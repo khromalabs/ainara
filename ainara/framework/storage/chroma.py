@@ -329,14 +329,19 @@ class ChromaVectorStorage(VectorStorageBackend):
             ),
         )
 
-        # Convert to standard format
+        # Convert to standard format. `content` is included so
+        # consumers (e.g. the lexical-coverage boost in the storage
+        # wrapper) can score the document text without a second fetch.
         formatted_results_with_scores = []
         # The result structure from chromadb is a dict of lists
         if results and results["ids"]:
             for i, doc_id in enumerate(results["ids"][0]):
                 metadata = results["metadatas"][0][i]
                 distance = results["distances"][0][i]
-                result_doc = {"metadata": metadata}
+                result_doc = {
+                    "metadata": metadata,
+                    "content": results["documents"][0][i],
+                }
                 formatted_results_with_scores.append((result_doc, distance))
         return formatted_results_with_scores
 

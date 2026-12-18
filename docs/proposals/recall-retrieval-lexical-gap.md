@@ -1,7 +1,10 @@
 # Proposal: Deep Recall retrieval gap — lexical anchoring & variant bridging
 
-**Status:** Draft — opened 2026-12-16 after live-session case study; left
-open for further analysis before any implementation
+**Status:** Phase 1 implemented (2026-12-18): mechanical lexical-coverage
+fusion at the shared storage layer + golden-set harness. See
+"Implementation decisions" below. Still open: B (literal OR-union for
+targets below the over-fetch window), C/D (investigator persistence
+rule + zero-hits hint), GREEN end-to-end validation on real sessions.
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
 `docs/proposals/green-supersession-sweep.md` (§B here benefits GREEN's Phase B
@@ -142,9 +145,49 @@ numbers. Anchors into the benchmarking effort sketched in
 
 - The case-study query ("peluquero joven agentes IA contenido viral",
   30-day window) retrieves the Dec 5 conversation at hit@3.
-- No regression on the existing reflex-tier latency budget.
+  **MET by Phase 1 on the synthetic reconstruction** (baseline MISS →
+  hit@2); real-corpus validation pending.
+- No regression on the existing reflex-tier latency budget. **MET**:
+  ~+12 ms/query for the coverage pass, well inside the reflex budget.
 - Investigator surrender digests only after widened + variant retries
   (observable in `turns` and tool-call counts in trace records).
+  **Pending** (C/D not implemented yet).
+
+## Implementation decisions (agreed 2026-12-18, Phase 1)
+
+Landed in `ainara/framework/storage/lexical_boost.py`, wired inside
+`get_vector_backend()` so every consumer of the corpora inherits it;
+harness in `scripts/evaluation/recall_benchmark/`.
+
+- **Mechanism**: deterministic content-term extraction (stopword drop
+  + light es/en stemming + accent folding) → IDF-weighted term
+  coverage per fetched document (term weight = window rarity, so the
+  salient rare anchor outweighs common terms shared by every on-topic
+  distractor) → final order = dense similarity + scale × coverage
+  (default 0.4, chosen by harness sweep; config
+  `memory.vector_storage.lexical_boost.{enabled,scale}`).
+- **Prefix tolerance bridges derivation**: 5-char shared-prefix rule
+  (with 0.75 ratio) matches peluquero/peluquería while rejecting
+  false cognates (agencia ⊄ agentes). Light stemming bridges
+  inflection (corriendo/correr). Irregular morphology stays out of
+  scope; a stronger embedding model remains direction E/F territory.
+- **Score-space contract untouched**: the blend affects ORDER only;
+  returned similarities/distances stay true dense values, so GREEN's
+  semantic floor and every consumer threshold keep working unchanged
+  (verified by `scripts/test_vector_similarity_space.py`).
+- **Direction A (stem expansion) rejected as specified** — variant
+  enumeration proved unnecessary; the coverage blend achieves the
+  anchoring mechanically. **RRF (from §B's sketch) evaluated and
+  rejected** for this re-ranking role: rank fusion flattens the
+  coverage-magnitude gap and cannot rescue a buried anchor at any K;
+  it remains the right merge tool if §B's true two-route union is
+  built.
+- **Harness**: `scripts/evaluation/recall_benchmark/` (golden.jsonl
+  cases: faithful peluquero reconstruction, morph-verbs, rare-name,
+  regression-control; offline `--selftest` for the term machinery;
+  strict regression gate where a baseline MISS improved by the boost
+  is an improvement, not a regression). Results: hit@3 0.75 → 1.00,
+  hit@5 0.88 → 1.00, MRR 0.71 → 0.88, zero regressions.
 
 ## Non-goals
 

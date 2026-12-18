@@ -40,10 +40,31 @@ def get_text_backend(backend_type, **config):
 
 
 def get_vector_backend(backend_type, **config):
-    """Get a vector storage backend instance by type"""
+    """Get a vector storage backend instance by type.
+
+    The returned backend is wrapped in LexicalBoostStorage (unless
+    disabled) so every consumer of the corpora — Deep Recall, GREEN's
+    reflex tier, contextual injection — inherits the deterministic
+    lexical-coverage boost on dense retrieval. See
+    docs/proposals/recall-retrieval-lexical-gap.md."""
     if backend_type not in VECTOR_BACKENDS:
         raise ValueError(f"Unknown vector backend type: {backend_type}")
-    return VECTOR_BACKENDS[backend_type](**config)
+    inner = VECTOR_BACKENDS[backend_type](**config)
+
+    from ainara.framework.config import config as app_config
+    from ainara.framework.storage.lexical_boost import (
+        DEFAULT_SCALE,
+        LexicalBoostStorage,
+    )
+
+    if not app_config.get(
+        "memory.vector_storage.lexical_boost.enabled", True
+    ):
+        return inner
+    scale = app_config.get(
+        "memory.vector_storage.lexical_boost.scale", DEFAULT_SCALE
+    )
+    return LexicalBoostStorage(inner, scale=scale)
 
 
 def create_system_storage():
