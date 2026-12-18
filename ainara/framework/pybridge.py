@@ -1221,7 +1221,6 @@ def create_app():
         if not sep or not vendor or not application:
             return "Missing app parameter (expected vendor/app)", 400
         found = _find_nexus_bundle(vendor, application)
-        doc_targets = None
         if found:
             v, a, payload_dir, manifest = found
             protection = manifest.get("protection") or {}
