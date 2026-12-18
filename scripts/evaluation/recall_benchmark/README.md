@@ -74,7 +74,14 @@ the framework uses), so expect a slow warmup and fast subsequent runs.
 
 ## Dataset
 
-`datasets/golden.jsonl` — one case per line:
+The golden set contains personal information (live-session case
+studies) and lives OUT of this repo, in the private
+`ainara-private-datasets` sibling checkout (`recall_benchmark/golden.jsonl`
+there). Resolution order: `--dataset` flag → `AINARA_PRIVATE_DATASETS_DIR`
+env var → `../ainara-private-datasets` → legacy in-repo
+`datasets/golden.jsonl` (for local untracked copies).
+
+One case per line:
 
 ```json
 {"id": "...", "description": "...",
@@ -107,8 +114,9 @@ Current cases:
   behavior should later be validated against recorded (anonymized)
   real sessions.
 - The golden set is hand-written. Add real miss cases as they surface
-  in live sessions — the peluquero case is the template (query,
-  expected doc, note with the session/date context).
+  in live sessions (in the private `ainara-private-datasets` repo) —
+  the peluquero case is the template (query, expected doc, note with
+  the session/date context).
 - Irregular verb morphology (es/en) is out of scope for the light
   stemmer; the prefix-tolerance window covers derivational pairs
   (peluquero/peluquería) instead.

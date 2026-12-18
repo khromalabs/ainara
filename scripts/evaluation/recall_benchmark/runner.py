@@ -42,6 +42,7 @@ Run inside the project venv:
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -64,7 +65,46 @@ from ainara.framework.storage.lexical_boost import (  # noqa: E402
     light_stem,
 )
 
-DATASET_PATH = Path(__file__).parent / "datasets" / "golden.jsonl"
+# The golden dataset contains personal information (live-session case
+# studies) and lives in the PRIVATE ainara-private-datasets repo, never
+# in this one.
+PRIVATE_DATASETS_ENV = "AINARA_PRIVATE_DATASETS_DIR"
+LEGACY_DATASET_PATH = Path(__file__).parent / "datasets" / "golden.jsonl"
+
+
+def resolve_dataset_path() -> Path:
+    """Locate the golden dataset JSONL.
+
+    Search order: AINARA_PRIVATE_DATASETS_DIR env override, the sibling
+    private-datasets checkout (../ainara-private-datasets relative to
+    this repo), then the legacy in-repo path (for local untracked
+    copies kept by third parties).
+    """
+    candidates = []
+    env_dir = os.environ.get(PRIVATE_DATASETS_ENV)
+    if env_dir:
+        candidates.append(
+            Path(env_dir) / "recall_benchmark" / "golden.jsonl"
+        )
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates.append(
+        repo_root.parent
+        / "ainara-private-datasets"
+        / "recall_benchmark"
+        / "golden.jsonl"
+    )
+    candidates.append(LEGACY_DATASET_PATH)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        "golden dataset not found: it holds personal data and lives in"
+        " the private ainara-private-datasets repo (expected as a"
+        f" sibling of this checkout). Set {PRIVATE_DATASETS_ENV} or"
+        " pass --dataset."
+    )
+
+
 EVAL_KS = (1, 3, 5)
 
 
@@ -201,8 +241,10 @@ def summarize(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--dataset", type=Path, default=DATASET_PATH,
-        help="Golden-set JSONL (default: datasets/golden.jsonl)",
+        "--dataset", type=Path, default=None,
+        help="Golden-set JSONL (default: resolved from the private"
+             " ainara-private-datasets repo; set"
+             f" {PRIVATE_DATASETS_ENV} to override its location)",
     )
     parser.add_argument(
         "--scale", type=float, default=DEFAULT_SCALE,
@@ -225,7 +267,7 @@ def main():
     if args.selftest:
         return run_selftest()
 
-    cases = load_dataset(args.dataset)
+    cases = load_dataset(args.dataset or resolve_dataset_path())
     tmpdir = tempfile.mkdtemp(prefix="recall_bench_")
     regressions = []
     try:

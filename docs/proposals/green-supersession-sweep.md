@@ -15,7 +15,9 @@ sweep reuses),
 `docs/proposals/recall-retrieval-lexical-gap.md` (complementary retrieval
 fix, separately tracked; its Stage-B machinery feeds the ground bootstrap,
 see §6), `ainara/framework/green_memories.py`,
-`scripts/evaluation/sweep_candidate_simulator.py` (evidence harness)
+`scripts/evaluation/sweep_candidate_simulator.py` (evidence harness;
+its golden classification holds personal data and lives in the private
+`ainara-private-datasets` repo)
 
 ## 1. Motivation
 

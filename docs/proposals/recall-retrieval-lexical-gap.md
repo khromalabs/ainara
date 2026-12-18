@@ -190,7 +190,8 @@ harness in `scripts/evaluation/recall_benchmark/`.
   re-ranking role: rank fusion flattens the coverage-magnitude gap
   and cannot rescue a buried anchor at any K. Stage B (full-store
   scan) keeps a single score space, so RRF has no role there either.
-- **Harness**: `scripts/evaluation/recall_benchmark/` (golden.jsonl
+- **Harness**: `scripts/evaluation/recall_benchmark/` (golden.jsonl —
+  personal data, kept in the private `ainara-private-datasets` repo;
   cases: faithful peluquero reconstruction, morph-verbs, rare-name,
   regression-control; offline `--selftest` for the term machinery;
   strict regression gate where a baseline MISS improved by the boost
