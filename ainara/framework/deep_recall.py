@@ -86,6 +86,10 @@ MAX_OBS_CHARS = 6000
 DIGEST_MAX_CHARS = 8000
 MAX_TOPICS = 60
 LOG_HIT_CLIP = 400
+# Thin-hit floor for the mechanical hint: a windowed search returning
+# fewer hits than this is reported as thin (framework-computed data,
+# recall-retrieval-lexical-gap proposal C).
+THIN_HITS_THRESHOLD = 3
 # Date anchoring: memories carry their last-updated dates; the
 # conversations that generated them cluster around those dates. The
 # suggested log window (min/max hit dates +- this many days) scopes
@@ -181,6 +185,21 @@ _NUDGE_SURRENDER_NOTE = (
     " the key terms — rephrase or translate them if needed — read the"
     " results, and only then produce the digest; if the searches return"
     " nothing, say so under 'Known gaps:'.]"
+)
+
+# Persistence rule (recall-retrieval-lexical-gap proposal C/D): every
+# search ran but ALL came back empty — the 2026-12-16 'peluquero'
+# signature. The mechanical counterpart of the template's persistence
+# rule: widen the scope once, reformulate with word variants once.
+_NUDGE_PERSISTENCE_NOTE = (
+    "[System: every semantic search returned zero hits, and zero hits"
+    " is NOT evidence of absence. Before concluding anything: (1)"
+    " repeat the same searches WITHOUT start_date/end_date — the"
+    " stated timeframe may simply be wrong — and (2) reformulate with"
+    " word variants of the key terms (peluquero→peluquería,"
+    " singular/plural, synonyms, the exact word the user would have"
+    " used). Only then produce the digest, reporting honestly what you"
+    " searched and did not find.]"
 )
 
 
@@ -432,6 +451,12 @@ class DeepRecallEngine:
         tool_calls = {"search_memories": 0, "search_logs": 0,
                       "list_topics": 0, "window_overview": 0,
                       "browse_logs": 0}
+        # Mechanical retrieval tally (persistence rule, proposal C/D):
+        # total hits returned by the semantic tools across the attempt.
+        # All-zero semantic output is the signature of the 2026-12-16
+        # 'peluquero' miss — the surrender guardrail below treats it
+        # like no retrieval at all and nudges once, mechanically.
+        retrieval = {"memories": 0, "logs": 0}
         attempt = _Attempt()
         tool_msg_indices: List[int] = []
         evidence_exhausted = False
@@ -593,23 +618,26 @@ class DeepRecallEngine:
                     return None
                 # Empty-answer guardrail: a digest that found nothing
                 # must cite nothing, but it must also come AFTER real
-                # retrieval. Zero citations plus zero semantic
-                # retrievals (orientation tools like list_topics do
-                # not count) is the mechanical signature of a model
-                # that concluded non-existence without looking
-                # (production incident 2026-12-16: one list_topics
-                # call, then "unable to retrieve any memories" while
-                # the store held the memories; semantic search would
-                # have matched across the language gap). First line of
-                # defense: nudge THIS provider to actually search
-                # (shared 3-strike counter with the other rejections).
-                # Second line: when a nudge cannot fit (evidence
+                # retrieval. Zero citations plus zero semantic output
+                # (orientation tools like list_topics do not count) is
+                # the mechanical signature of a model that concluded
+                # non-existence without looking, or after every search
+                # came back empty (production incidents 2026-12-16: one
+                # list_topics call then "unable to retrieve any
+                # memories"; and the 1+1-call surrender where both
+                # searches ran inside an over-tight window — the
+                # 'peluquero' case). First line of defense: nudge THIS
+                # provider — with the persistence instruction when
+                # searches ran but returned nothing (widen scope once,
+                # reformulate with word variants once), with the
+                # investigate instruction when nothing was searched at
+                # all. Second line: when a nudge cannot fit (evidence
                 # budget exhausted, or no synthesis turn left) flag the
                 # result for run()'s provider failover instead.
                 if (
                     not found
-                    and tool_calls["search_memories"] == 0
-                    and tool_calls["search_logs"] == 0
+                    and retrieval["memories"] == 0
+                    and retrieval["logs"] == 0
                     and tool_calls["browse_logs"] == 0
                 ):
                     nudges += 1
@@ -621,15 +649,21 @@ class DeepRecallEngine:
                         )
                         return None
                     if not evidence_exhausted and turn < max_turns - 2:
+                        searched = (
+                            tool_calls["search_memories"]
+                            or tool_calls["search_logs"]
+                        )
+                        note = (
+                            _NUDGE_PERSISTENCE_NOTE if searched
+                            else _NUDGE_SURRENDER_NOTE
+                        )
                         logger.warning(
                             "DEEP_RECALL: rejected empty-answer digest"
-                            " (no semantic retrieval); nudging to"
-                            " search."
+                            " (%s); nudging.",
+                            "all searches empty" if searched
+                            else "no semantic retrieval",
                         )
-                        messages.append({
-                            "role": "user",
-                            "content": _NUDGE_SURRENDER_NOTE,
-                        })
+                        messages.append({"role": "user", "content": note})
                         continue
                     logger.warning(
                         "DEEP_RECALL: empty-answer digest without any"
@@ -690,7 +724,7 @@ class DeepRecallEngine:
                 except json.JSONDecodeError:
                     name, args = None, {}
                 observation = self._execute_tool(
-                    name, args, tool_calls, attempt,
+                    name, args, tool_calls, attempt, retrieval,
                     budget_exhausted=evidence_exhausted,
                 )
                 evidence = _clip(observation, MAX_OBS_CHARS)
@@ -783,6 +817,7 @@ class DeepRecallEngine:
         args: Dict[str, Any],
         tool_calls: Dict[str, int],
         attempt: _Attempt,
+        retrieval: Dict[str, int],
         budget_exhausted: bool = False,
     ) -> str:
         """Dispatch an internal retrieval tool; returns the observation
@@ -803,10 +838,10 @@ class DeepRecallEngine:
                 return self._tool_list_topics(args)
             if name == "search_memories":
                 tool_calls[name] += 1
-                return self._tool_search_memories(args, attempt)
+                return self._tool_search_memories(args, attempt, retrieval)
             if name == "search_logs":
                 tool_calls[name] += 1
-                return self._tool_search_logs(args, attempt)
+                return self._tool_search_logs(args, attempt, retrieval)
             if name == "window_overview":
                 tool_calls[name] += 1
                 return self._tool_window_overview(args)
@@ -850,7 +885,8 @@ class DeepRecallEngine:
             + suffix
 
     def _tool_search_memories(self, args: Dict[str, Any],
-                              attempt: _Attempt) -> str:
+                              attempt: _Attempt,
+                              retrieval: Dict[str, int]) -> str:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip():
             return (
@@ -880,6 +916,7 @@ class DeepRecallEngine:
             start_date=start_date,
             end_date=end_date,
         )
+        retrieval["memories"] += len(hits)
         lines = []
         if windowed:
             lines.append(
@@ -894,12 +931,31 @@ class DeepRecallEngine:
                     " not cover it at all (see window_overview); if raw"
                     " history is needed, use browse_logs."
                 )
+                # Mechanical persistence hint (proposal C/D): the
+                # 2026-12-16 'peluquero' miss — an over-tight window
+                # reads as evidence of absence. The engine offers the
+                # options as data; the model still chooses.
+                lines.append(
+                    "HINT (framework): 0 hits in this window is NOT"
+                    " evidence of absence. Widen or drop the date scope"
+                    " once, and retry with word variants of the key"
+                    " terms (e.g. peluquero→peluquería, singular/plural);"
+                    " if memories stay silent, search_logs covers the"
+                    " raw history."
+                )
             else:
                 lines.append(
-                    "No memories matched. Try different phrasing, related"
-                    " topics, or search_logs."
+                    "No memories matched. Try word variants of the key"
+                    " terms (e.g. peluquero→peluquería, singular/plural),"
+                    " related topics, or search_logs."
                 )
             return "\n".join(lines)
+        if windowed and len(hits) < THIN_HITS_THRESHOLD:
+            lines.append(
+                f"HINT (framework): only {len(hits)} hits in this window"
+                " — the period may be scoped too tightly; consider"
+                " widening the dates."
+            )
         clip = MEMORY_CLIP_WINDOWED if windowed else MEMORY_CLIP_UNWINDOWED
         for m in hits:
             # created_at, not last_updated: the origin date is the
@@ -996,7 +1052,8 @@ class DeepRecallEngine:
         if total == 0:
             return (
                 f"Period {start_date}..{end_date}: no conversation"
-                " messages recorded at all."
+                " messages recorded at all. If the period is uncertain,"
+                " widen the window: a stated timeframe may be wrong."
             )
         messages = self.chat_memory.browse_window(
             start_date, end_date, offset=offset, limit=limit,
@@ -1021,7 +1078,8 @@ class DeepRecallEngine:
         return "Conversation log (chronological):\n" + "\n".join(lines)
 
     def _tool_search_logs(self, args: Dict[str, Any],
-                          attempt: _Attempt) -> str:
+                          attempt: _Attempt,
+                          retrieval: Dict[str, int]) -> str:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip():
             return (
@@ -1042,10 +1100,14 @@ class DeepRecallEngine:
             end_date=args.get("end_date"),
             all_contexts=True,
         )
+        retrieval["logs"] += len(entries)
         if not entries:
             return (
-                "No conversation log entries matched. Try exact"
-                " keywords, semantic=true, or a wider date range."
+                "No conversation log entries matched. A miss here is NOT"
+                " evidence of absence: widen or drop the date scope once,"
+                " retry with word variants of the key terms (e.g."
+                " peluquero→peluquería) or exact=true for rare literal"
+                " names, and try search_memories too."
             )
         lines = []
         for e in entries:

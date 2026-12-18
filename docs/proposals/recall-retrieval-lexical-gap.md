@@ -1,10 +1,13 @@
 # Proposal: Deep Recall retrieval gap — lexical anchoring & variant bridging
 
 **Status:** Phase 1 implemented (2026-12-18): mechanical lexical-coverage
-fusion at the shared storage layer + golden-set harness. See
-"Implementation decisions" below. Still open: B (literal OR-union for
-targets below the over-fetch window), C/D (investigator persistence
-rule + zero-hits hint), GREEN end-to-end validation on real sessions.
+fusion at the shared storage layer + golden-set harness. C/D
+implemented (2026-12-18): persistence rule in the investigator
+protocol + mechanical zero/thin-hit hints + strengthened surrender
+guardrail. See "Implementation decisions" below. Still open: B
+(literal OR-union for targets below the over-fetch window —
+redesigned as a full-store scan, see decisions), real-session
+validation.
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
 `docs/proposals/green-supersession-sweep.md` (§B here benefits GREEN's Phase B
@@ -151,7 +154,8 @@ numbers. Anchors into the benchmarking effort sketched in
   ~+12 ms/query for the coverage pass, well inside the reflex budget.
 - Investigator surrender digests only after widened + variant retries
   (observable in `turns` and tool-call counts in trace records).
-  **Pending** (C/D not implemented yet).
+  **Mechanism landed** (persistence mandate + hints + surrender
+  guardrail); behavior verification pending real sessions.
 
 ## Implementation decisions (agreed 2026-12-18, Phase 1)
 
@@ -188,6 +192,32 @@ harness in `scripts/evaluation/recall_benchmark/`.
   strict regression gate where a baseline MISS improved by the boost
   is an improvement, not a regression). Results: hit@3 0.75 → 1.00,
   hit@5 0.88 → 1.00, MRR 0.71 → 0.88, zero regressions.
+
+### C/D — implemented (2026-12-18)
+
+D folded into C as one persistence rule, three mechanical layers in
+`ainara/framework/deep_recall.py` + the investigator template:
+
+- **Template mandate**: a PERSISTENCE RULE bullet in
+  `framework.deep_recall.investigator_system.mu` — before any 'not
+  found' conclusion the investigator must have tried (a) one widened
+  or dropped date scope and (b) one reformulation with lexical
+  variants (peluquero→peluquería, singular/plural, synonyms);
+  timeframes resolve tight ('a few days ago' is a guess) — if scoped
+  searches fail, retry once UNSCOPED before concluding (D).
+- **Mechanical hints as data**: `search_memories` 0-hit windows carry
+  a `HINT (framework)` line (widen scope once, word variants, other
+  corpus); thin windowed hits (< 3) carry a widening hint;
+  `search_logs` 0-hits and empty `browse_logs` periods carry the
+  widening/variant hint. The engine offers the options; the model
+  still chooses.
+- **Strengthened surrender guardrail**: the engine tallies semantic
+  hits across the attempt (`retrieval`); a digest citing nothing when
+  EVERY search returned zero hits — the 2026-12-16 signature — is
+  nudged once with the persistence instruction (widened + variant
+  retries), exactly like the existing no-retrieval-at-all nudge.
+  Observable in `turns`/tool-call counts in trace records per the
+  success criteria.
 
 ## Non-goals
 

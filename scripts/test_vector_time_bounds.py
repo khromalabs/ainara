@@ -342,7 +342,7 @@ class TestDeepRecallWindowedTools(unittest.TestCase):
             "query": "temas de septiembre",
             "start_date": "2025-09-01",
             "end_date": "2025-09-30",
-        }, _Attempt())
+        }, _Attempt(), {"memories": 0, "logs": 0})
         self.assertEqual(len(green.calls), 1)
         call = green.calls[0]
         self.assertEqual(call["start_date"], "2025-09-01")
@@ -355,8 +355,9 @@ class TestDeepRecallWindowedTools(unittest.TestCase):
     def test_search_memories_unwindowed_keeps_search_limit(self):
         green = _StubGreen(candidates=5000)
         engine = _bare_engine(green, _StubChatMemory())
-        engine._tool_search_memories({"query": "madrid accident"},
-                                     _Attempt())
+        engine._tool_search_memories(
+            {"query": "madrid accident"}, _Attempt(),
+            {"memories": 0, "logs": 0})
         self.assertEqual(green.calls[0]["top_k"], 8)
         self.assertIsNone(green.calls[0]["start_date"])
 
@@ -366,7 +367,7 @@ class TestDeepRecallWindowedTools(unittest.TestCase):
         engine._tool_search_memories({
             "query": "q", "start_date": "2026-11-17",
             "end_date": "2026-11-24",
-        }, _Attempt())
+        }, _Attempt(), {"memories": 0, "logs": 0})
         self.assertEqual(green.calls[0]["top_k"], 5)
 
     def test_search_memories_rejects_unparseable_dates(self):
@@ -374,7 +375,7 @@ class TestDeepRecallWindowedTools(unittest.TestCase):
         engine = _bare_engine(green, _StubChatMemory())
         obs = engine._tool_search_memories({
             "query": "q", "end_date": "not a date",
-        }, _Attempt())
+        }, _Attempt(), {"memories": 0, "logs": 0})
         self.assertIn("ERROR", obs)
         self.assertEqual(green.calls, [])
 
