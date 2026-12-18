@@ -60,9 +60,12 @@ Every memory is `current`, `past` (once true, now outdated or a closed subject) 
 - `duplicates`: if several existing memories cover the same fact, reinforce the most representative one (`memory_id`) and list the others in `duplicates` so they are merged away.
 
 **Topic** (for `create`)
-- Reuse the candidate that names the memory's subject; invent a new one only when no candidate plausibly covers it. Never a variant of an existing topic ("Employment and financial status" when "Employment" exists).
-- Name the subject, never its state: no "status", "update", "pending", "progress" or "notes". One subject per memory — the dominant one.
-- 1-3 words, noun phrase, plain words, no dates or verbs, matching the candidates' capitalization: "Employment", "Family", "Nexus Market". Near-duplicates are snapped onto the existing topic by the framework.
+- The topic is a WIDE, inclusive concept naming the AREA of life or activity the memory belongs to — it could plausibly cover many related future facts. "Employment", "User environment", "Ainara Project" — never a narrow facet of the subject ("Domain Registration", "Keyboard setup").
+- Reuse an Existing Topic whenever one plausibly covers the memory; if several do, pick the WIDEST. Never a variant or narrower cut of an existing topic ("Employment and financial status" when "Employment" exists).
+- Invent a new topic ONLY when no existing topic plausibly covers the memory — and phrase the new one wide too, so related future facts would land under it as well.
+- Every created memory carries a topic; never leave it empty.
+- Name the area, never its state: no "status", "update", "pending", "progress" or "notes".
+- 1-3 words, noun phrase, plain words, no dates or verbs, matching the candidates' capitalization. Near-duplicates are snapped onto the existing topic by the framework.
 - A reinforced memory keeps its topic.
 
 **Output** — one JSON object:

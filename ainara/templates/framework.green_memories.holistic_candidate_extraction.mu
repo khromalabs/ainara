@@ -45,10 +45,13 @@ Salience bar: when unsure whether something will still matter later, leave it ou
 - Never write "the user": an omitted subject means the user. Name the subject only when it is someone or something else ("Sister Laura is a nurse").
 - Aim for 30 words (simple fact) or 60 (a thread with evolution).
 
-**Topic hint** (for `topic_hint`)
-- Reuse an Existing Topic that names the subject when one plausibly covers it; invent a new one only when none does. Never a variant of an existing topic ("Employment and financial status" when "Employment" exists).
-- Name the subject, never its state: no "status", "update", "pending" or "notes". One subject per candidate — the dominant one.
-- 1-3 words, noun phrase, plain words, no dates or verbs, matching the topics' capitalization: "Employment", "Family", "Nexus Market".
+**Topic** (for `topic_hint`)
+- The topic is a WIDE, inclusive concept naming the AREA of life or activity the candidate belongs to — it could plausibly cover many related future facts. "Employment", "User environment", "Ainara Project" — never a narrow facet of the subject ("Domain Registration", "Keyboard setup").
+- Reuse an Existing Topic whenever one plausibly covers the candidate; if several do, pick the WIDEST. Never a variant or narrower cut of an existing topic ("Employment and financial status" when "Employment" exists).
+- Invent a new topic ONLY when no existing topic plausibly covers the candidate — and phrase the new one wide too, so related future facts would land under it as well.
+- Every candidate carries a topic; never leave it empty.
+- Name the area, never its state: no "status", "update", "pending" or "notes".
+- 1-3 words, noun phrase, plain words, no dates or verbs, matching the topics' capitalization: "Employment", "Family", "User environment".
 
 **refs**
 - Message references (the `[user <ref> | ...]` / `[assistant <ref> | ...]` prefixes) the candidate derives from: the minimal set of lines supporting it. Copy the refs exactly as shown.
@@ -57,6 +60,6 @@ Salience bar: when unsure whether something will still matter later, leave it ou
 - true ONLY if the conversation contains an explicit user correction of something presented as established fact (by the assistant, or stated as known in the User Profile); otherwise false. You cannot check the memory store — just flag the correction; a later stage resolves it.
 
 **Output** — a JSON array (possibly empty) of items, each exactly:
-- `{"text": "Kitchen renovation: tiles chosen, painter booked for the 15th.", "topic_hint": "Kitchen renovation", "refs": ["<ref>", "<ref>"], "is_correction": false}`
+- `{"text": "Kitchen renovation: tiles chosen, painter booked for the 15th.", "topic_hint": "Home improvement", "refs": ["<ref>", "<ref>"], "is_correction": false}`
 
 Respond with ONLY the JSON array — no commentary, no code fences.

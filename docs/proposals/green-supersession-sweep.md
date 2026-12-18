@@ -1,12 +1,15 @@
 # Proposal: GREEN memory grounds & supersession sweep (topic → ground)
 
-**Status:** Draft v2 — opened 2026-12-18 after live-store case studies;
+**Status:** Draft v3 — opened 2026-12-18 after live-store case studies;
 redesigned the same day in discussion. v1 sketched a search-based Phase 1
 (full-store anchor/similarity union per sweep event); v2 replaces it with
 **memory grounds**: the existing topic layer, restored to its original
 intent (a registry-backed common ground per memory) and promoted to the
 completeness mechanism for supersession. The sweep traverses grounds; it
-never searches. Implementation not yet scheduled.
+never searches. v3 (2026-12-19): registry starts derived (no new persistent
+structures); grounds are WIDE inclusive concepts with a no-abstain minting
+contract; width-vs-sweep-cost trade-off recorded. Implementation not yet
+scheduled.
 **Related:** `docs/architecture/green-memories-consolidation.md` (canonical
 two-phase pipeline design; Phase A already receives `topic_hint` — the
 registry-lookup contract below strengthens that existing input),
@@ -103,9 +106,17 @@ to reverse the ranking.
   *coverage* must be a mechanical guarantee, not model discipline.
 - **One classification layer, not two.** Topic is restored to its original
   intent (common ground) rather than adding a parallel thread/link layer on
-  top of it. The registry makes ground assignment *closed-list*; "no ground"
-  is legal (memories may abstain) — the property the stored topic vocabulary
-  lacked for retrieval is applied where it belongs (membership).
+  top of it. Grounds are **wide, inclusive concepts, not facets**: the
+  minting bias is assign-existing (widest plausible match) / propose-new
+  only for a genuinely new important concept, phrased wide. There is no
+  abstain: anything that survived the ignore gates is story-worthy and has
+  a home — junk conversations never reach minting, so wide grounds carry no
+  proliferation pressure, and `_snap_topic` keeps label identity converged
+  mechanically. (2026-12-19 refinement: the earlier "no ground is legal"
+  abstain option was dropped — standalone facts land in wide stable
+  grounds, e.g. "User environment", which is what makes a ground an
+  addressable unit for longitudinal analysis such as evaluating a
+  relocation across the aspects it touches.)
 - **Anti-fabrication pattern**: mechanical detection, model judgment on a
   fully visible set. Citations already obey a mechanical completeness
   contract (digest ⊆ returned ids); transitions have no symmetric contract —
@@ -123,32 +134,47 @@ to reverse the ranking.
 
 A mechanical registry of grounds replaces free-form topic minting:
 
-- `grounds` metadata table: `{ground_id, label, created_ts, status}` — same
-  discipline as `_consolidate_topic_vocabulary` (LLM proposes, registry
-  dedups by embedding + mechanical guard; ground labels churn far slower
-  than memories, so proliferation pressure is much lower than topics').
+- **The registry starts derived, not stored** (complexity discipline): the
+  open grounds are simply the distinct topic set of `current` memories
+  (`GROUP BY topic` — the same source `_consolidate_topic_vocabulary`
+  reads), and `_snap_topic` remains the framework owner of label identity
+  (near-duplicate proposals snap onto the canonical string). No new
+  persistent structures, no schema change. An explicit registry list
+  (`{ground_id, label, created_ts, status}` under one metadata key) is
+  deferred until ground *retirement* (labels no longer assignable at mint
+  time but still valid for traversal) proves necessary — retirement only
+  becomes interesting once grounds churn, a good problem to have.
 - The `topic` column stays (schema stability); its contract changes from
-  "free-form facet label" to "registry ground, or empty". Concept surfaces
+  "free-form facet label" to "wide ground label". Concept surfaces
   (docs, UI, diagnostics) use the new name; the column name is history.
 
 ### Minting contract (write time)
 
 Phase A/B minting (which already receives `topic_hint` — the existing topic
-vocabulary — as input) is strengthened into a registry-lookup contract:
+vocabulary — as input) is strengthened into a wide-ground lookup contract:
 
-- The minting prompt receives the open grounds (bounded: relevance/recency
-  capped — a real but bounded constraint) and assigns the new memory ONE
-  ground from the registry, proposes a new one, or assigns none.
+- The minting prompt receives the open grounds (the converged wide
+  vocabulary, top-matched to the conversation view — bounded by rank, a
+  real but bounded constraint) and assigns the new memory ONE ground:
+  an existing wide ground (widest plausible match) or — only for a
+  genuinely new important concept — a new one, phrased wide enough that
+  related future facts land under it too. **No abstain**: a minted memory
+  always has a ground.
 - Assignment rides the existing extraction/assimilation LLM passes — **no new
   classifier call**. This is bounded, registered judgment, the same kind of
   judgment topic minting already is — the difference is the closed
   vocabulary.
-- Because grounds are story-scoped and assigned from conversation context
-  (not just memory text), a memory minted *during* the migration story gets
-  tagged even when its text names none of the story's entities (the
-  hazi/bizi domain-memory case that neither search nor a text-derived map
-  could reach). **The conversation is the richest connectivity source, and
-  only write-time assignment reads it.**
+- Ground assignment reads the CONVERSATION (the chunk view), not the
+  memory text alone: a memory minted *during* the migration story gets
+  tagged with the story's ground even when its text names none of the
+  story's entities (the hazi/bizi domain-memory case that neither search
+  nor a text-derived map could reach). **The conversation is the richest
+  connectivity source, and only write-time assignment reads it.**
+- Note on the session-topic seam: consolidation currently runs at startup
+  over recorded turns, where the chunk view IS the conversation context —
+  no live session-topic feed is wired. A live feed from chat_manager's
+  session-topic detection becomes relevant only if consolidation gains a
+  mid-session trigger; deliberately not built now.
 
 ### Retrieval side: unchanged machinery, better targets
 
@@ -179,6 +205,14 @@ On a sweep event, the framework mechanically collects candidates:
   construction within the ground. No thresholds, no rankings, no per-event
   search cost. This is the guarantee v1's search-based sketch was trying to
   approximate.
+- **Width is the safe direction on this axis**: wide grounds enlarge the
+  candidate set (more `unaffected` verdicts for judgment to filter), which
+  costs only time-to-clean (F5: the cap is a per-run bound, remainder stays
+  queued). A too-narrow ground risks *missing* stale assertions minted
+  under an adjacent label — a correctness failure. The session-topic boost
+  weakens on wide grounds (one wide label boosts a large neighborhood);
+  acceptable, because boost is additive ranking, not filtering — the
+  entity-anchor machinery remains the precision signal.
 - **Entity-anchor backstop**: memories outside the ground sharing the seed's
   rare entity anchors (mechanical, `lexical_boost` machinery). Catches
   cross-ground strays and pre-bootstrap mis-assignments; parameters
