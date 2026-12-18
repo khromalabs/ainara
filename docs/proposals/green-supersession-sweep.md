@@ -220,8 +220,11 @@ On a sweep event, the framework mechanically collects candidates:
 - **Entity-anchor backstop**: memories outside the ground sharing the seed's
   rare entity anchors (mechanical, `lexical_boost` machinery). Catches
   cross-ground strays and pre-bootstrap mis-assignments; parameters
-  (rarity cap) are fixed at bootstrap validation time, not re-tuned
-  per event.
+  (rarity cap 0.05, **min_anchors 2**) fixed at live-store validation
+  time (2026-12-19): at min_anchors 1 the token-seed backstop pulled in
+  477 cross-ground candidates (broad crypto vocabulary); at 2 it is 74
+  and still reaches the story-ground members ('Token Migration Strategy').
+  Per-event relevance inheritance is capped across runs, not per run.
 
 Ranked shortlist capped per run; remainder stays queued (see §6, findings F5).
 
@@ -253,16 +256,23 @@ accumulated relevance of everything the sweep supersedes (bounded, capped
 transfer), so truth never stays out-ranked by what it replaced. Every
 sweep-attributed change is logged with the triggering seed id.
 
-### Orchestration: rides the self-healing prefix, no new moving parts
+### Orchestration: bounded queue drained by the consolidation run's prefix
 
-Sweep events queue in the processing-health metadata ledger alongside
-`pending_losses`: `{id, seed_id, reason, attempts, first_seen_at}`. The
-scheduled consolidation run's `_heal_pending_losses` prefix processes them
-under the bounds already agreed there — per-run budget (1–2 sweep events,
-oldest first), attempts cap 2 with a `given_up` counter, fail-forward, then
-the normal new-messages pipeline. Sweep-produced transitions are marked
-sweep-attributed and **do not spawn new sweep events** (recursion guard).
-Identical seeds deduplicate.
+Sweep events queue under their own metadata key (`green_sweep.events`):
+`{id, seed_id, reason, attempts, first_seen_at, processed_candidate_ids}`.
+The scheduled consolidation run's prefix (`_process_sweep_events`, before
+the new-messages pipeline, running even when there are no new messages)
+drains them: per-run budget (2 events, oldest first), attempts cap 2 with
+a `given_up` counter, fail-forward, then the normal pipeline. (The
+self-healing proposal is still design-only, so the sweep owns this small
+processor for now; when `_heal_pending_losses` lands, both queues fold
+into one prefix.) Sweep-produced changes cannot spawn new events
+structurally: the recorder's only call sites live in the Phase B
+assimilation flow. Identical seeds deduplicate. `processed_candidate_ids`
+makes the cap honest across runs: judged candidates are never re-judged,
+the remainder stays queued, and the event drains when the traversal
+yields nothing new. Diagnostics via `get_processing_health()`
+(`sweep_queued`, `sweep_given_up`).
 
 ### Product policy: sweeps never surface in conversation
 
@@ -302,8 +312,10 @@ labels can be fixed wholesale without re-classifying memory texts:
    one-off tail ages out via relevance decay, same rationale as the
    vocabulary-snap migration).
 4. **Seed sweep events** from the *existing* supersession memories
-   (e.g. the three token-cluster cancellations), letting the normal
-   sweep queue clean the live clusters. (Wired with the sweep, §4.)
+   (e.g. the token-cluster cancellations), letting the normal sweep queue
+   clean the live clusters. Implemented as
+   `scripts/evaluation/seed_sweep_events.py` (copy-first by default;
+   `--live` writes deliberately).
 
 Deliberately deferred: text-anchor-connectivity clustering of memory
 *texts* (the v2 sketch's clustering input). The sweep's entity-anchor

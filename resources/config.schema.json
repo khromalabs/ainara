@@ -883,6 +883,43 @@
                                 }
                             }
                         },
+                        "sweep": {
+                            "type": "object",
+                            "description": "Supersession sweep (docs/proposals/green-supersession-sweep.md §4): status transitions queue sweep events; the consolidation run's prefix drains them — mechanical ground traversal + entity-anchor backstop, one batched LLM judgment (supersede/rewrite/unaffected), framework-owned application with relevance inheritance. Never surfaces in conversation.",
+                            "properties": {
+                                "events_per_run": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 2,
+                                    "description": "Sweep events processed per consolidation run (oldest first)."
+                                },
+                                "shortlist_cap": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 25,
+                                    "description": "Max candidates judged per sweep event per run; the remainder stays queued (cap is a per-run bound, not a completeness bound)."
+                                },
+                                "anchor_max_df": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "default": 0.05,
+                                    "description": "Entity-anchor backstop rarity cap: seed terms with corpus document frequency at or below this fraction count as rare anchors (validated by the sweep candidate simulator)."
+                                },
+                                "min_anchors": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 2,
+                                    "description": "Distinct rare-anchor matches required for a cross-ground memory to enter the candidate set via the backstop."
+                                },
+                                "relevance_transfer_cap": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "default": 5.0,
+                                    "description": "Relevance-inheritance cap: the correcting memory absorbs the accumulated relevance of superseded memories up to this bound per sweep event."
+                                }
+                            }
+                        },
                         "persisted_recent_summary_max_age_hours": {
                             "type": "integer",
                             "minimum": 1,

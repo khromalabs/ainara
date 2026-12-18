@@ -36,7 +36,6 @@ Usage:
 import argparse
 import json
 import os
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -71,6 +70,26 @@ TOKEN_CLUSTER_LABELS = [
     "$AINARA Token",
     "Kleros V2 Deployment",
 ]
+
+
+def copy_store(src_path, dst_path):
+    """Copy a live SQLite store COMPLETELY, via the backup API.
+
+    shutil.copy2 of the main .db file is NOT safe on WAL-mode stores:
+    recent committed writes live in the -wal sidecar and a bare file
+    copy yields a stale snapshot. sqlite3's backup reads through the
+    connection, so the copy always reflects the committed state.
+    """
+    import sqlite3 as _sqlite3
+    src = _sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+    try:
+        dst = _sqlite3.connect(dst_path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
 
 
 def load_labels(db_path):
@@ -145,10 +164,11 @@ def main():
 
     from fastembed import TextEmbedding
 
-    # Work on a COPY — the live store is never opened for writing.
+    # Work on a COMPLETE copy — the live store is never opened for
+    # writing, and the backup API captures WAL-committed state.
     tmpdir = tempfile.mkdtemp(prefix="grounds_bootstrap_")
     db_copy = os.path.join(tmpdir, "chat_memory.db")
-    shutil.copy2(args.db, db_copy)
+    copy_store(os.path.expanduser(args.db), db_copy)
     print(f"Store copy: {db_copy}")
 
     labels = load_labels(db_copy)

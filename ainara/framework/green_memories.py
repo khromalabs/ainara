@@ -53,6 +53,11 @@ from ainara.framework.llm.provider_fallback import (
     run_with_provider_fallback,
 )
 from ainara.framework.storage import get_vector_backend
+from ainara.framework.storage.lexical_boost import (
+    _terms_match,
+    content_terms,
+    light_stem,
+)
 from ainara.framework.storage.time_bounds import (
     resolve_date_bound,
     resolve_epoch_bound,
@@ -188,6 +193,15 @@ _HEALTH_LAST_LOSS_AT_KEY = "green_processing_health.last_loss_at"
 _HEALTH_LAST_LOSS_REASON_KEY = "green_processing_health.last_loss_reason"
 _HEALTH_RUN_IN_PROGRESS_KEY = "green_processing_health.run_in_progress"
 _HEALTH_RUN_STARTED_AT_KEY = "green_processing_health.run_started_at"
+
+# Supersession sweep queue (storage metadata key; see §4 of
+# docs/proposals/green-supersession-sweep.md). Events are recorded on
+# status transitions only and processed in bounded batches by the
+# scheduled consolidation run's prefix — fail-forward, attempts cap,
+# given_up counter. Sweep-attributed changes never spawn new events
+# (the only recorder call sites live in the Phase B assimilation flow).
+_SWEEP_EVENTS_KEY = "green_sweep.events"
+_SWEEP_ATTEMPTS_CAP = 2
 
 # Budget derivation: the extraction view is plain prose; ~3.5 chars
 # per token is a safe estimate, and half the context window leaves
@@ -3051,6 +3065,19 @@ class GREENMemories:
         # it into a ledger loss event, then mark this run open.
         self._open_processing_run()
 
+        # Supersession sweep prefix: drain queued sweep events in
+        # bounded batches BEFORE the new-messages pipeline (the sweep is
+        # fail-forward and never blocks it). Runs even when there are no
+        # new messages — a recorded reversal must be swept regardless.
+        try:
+            self._process_sweep_events()
+        except Exception:
+            logger.warning(
+                "[GREEN] Sweep processing failed; continuing with the"
+                " consolidation pipeline.",
+                exc_info=True,
+            )
+
         last_timestamp = self.storage.get_metadata(
             "profile_last_processed_timestamp"
         )
@@ -4177,6 +4204,12 @@ class GREENMemories:
             except (TypeError, ValueError):
                 return 0
 
+        sweep_events = self._load_sweep_events()
+        sweep_queued = sum(
+            1 for e in sweep_events if e.get("status") != "given_up"
+        )
+        sweep_given_up = len(sweep_events) - sweep_queued
+
         return {
             "loss_events": _int(_HEALTH_LOSS_EVENTS_KEY),
             "last_loss_at": self.storage.get_metadata(
@@ -4192,6 +4225,8 @@ class GREENMemories:
             "run_started_at": self.storage.get_metadata(
                 _HEALTH_RUN_STARTED_AT_KEY
             ),
+            "sweep_queued": sweep_queued,
+            "sweep_given_up": sweep_given_up,
         }
 
     def _open_processing_run(self):
@@ -4213,6 +4248,473 @@ class GREENMemories:
 
     def _close_processing_run(self):
         self.storage.set_metadata(_HEALTH_RUN_IN_PROGRESS_KEY, "false")
+
+    # ------------------------------------------------------------------
+    # Supersession sweep (docs/proposals/green-supersession-sweep.md §4)
+    #
+    # A consolidation decision that CHANGES stored state (non-empty
+    # past_memory_ids, a retract) records a sweep event. The scheduled
+    # consolidation run's prefix processes the queue in bounded batches:
+    # Phase 1 mechanically traverses the seed's ground (complete by
+    # construction) plus the entity-anchor backstop for cross-ground
+    # strays; Phase 2 renders one batched judgment verdict per candidate
+    # (supersede / rewrite / unaffected — over-supersession is the
+    # primary risk); Phase 3 applies verdicts through the framework
+    # write paths with the relevance-inheritance rule. Nothing here
+    # deletes; every change is [GREEN]-logged with the seed id.
+    # ------------------------------------------------------------------
+
+    def _load_sweep_events(self) -> List[Dict]:
+        raw = self.storage.get_metadata(_SWEEP_EVENTS_KEY)
+        if not raw:
+            return []
+        try:
+            events = json.loads(raw)
+            return events if isinstance(events, list) else []
+        except (json.JSONDecodeError, TypeError):
+            logger.warning(
+                "[GREEN] Sweep queue unreadable; dropping it.",
+                exc_info=True,
+            )
+            return []
+
+    def _save_sweep_events(self, events: List[Dict]):
+        self.storage.set_metadata(
+            _SWEEP_EVENTS_KEY, json.dumps(events, ensure_ascii=False)
+        )
+
+    def _record_sweep_event(self, seed_id: str, reason: str = ""):
+        """Queue a sweep event for a recorded supersession transition.
+
+        Called ONLY from the Phase B assimilation flow (the trigger is a
+        consolidation decision that changed stored state), so
+        sweep-attributed changes made by the sweep itself can never
+        recurse. Identical seeds deduplicate.
+        """
+        if not seed_id:
+            return
+        try:
+            events = self._load_sweep_events()
+            if any(
+                e.get("seed_id") == seed_id and e.get("status") != "given_up"
+                for e in events
+            ):
+                logger.info(
+                    "[GREEN] Sweep event for seed %s already queued;"
+                    " deduplicated.",
+                    seed_id[:8],
+                )
+                return
+            events.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "seed_id": seed_id,
+                    "reason": (reason or "")[:500],
+                    "attempts": 0,
+                    "first_seen_at": datetime.now(
+                        timezone.utc
+                    ).isoformat(),
+                    "processed_candidate_ids": [],
+                }
+            )
+            self._save_sweep_events(events)
+            logger.info(
+                "[GREEN] Sweep event queued (seed=%s, queue=%d).",
+                seed_id[:8],
+                len(events),
+            )
+        except Exception:
+            # Fail-forward: a failed recording never blocks the
+            # consolidation decision that triggered it.
+            logger.warning(
+                "[GREEN] Failed to record sweep event for seed %s.",
+                seed_id[:8],
+                exc_info=True,
+            )
+
+    def _sweep_corpus_index(self, current_memories: List[Dict]) -> List:
+        """Stem sets of all current memory texts, for anchor
+        document-frequency computation (prefix-tolerant matching, same
+        machinery as retrieval-side lexical coverage)."""
+        index = []
+        for mem in current_memories:
+            index.append(
+                frozenset(
+                    light_stem(tok)
+                    for tok in re.findall(r"[\w']+", mem.get("memory", ""))
+                    if len(tok) >= 3
+                )
+            )
+        return index
+
+    def _sweep_seed_anchors(
+        self, seed_text: str, corpus_index: List, max_df: float
+    ) -> List[str]:
+        """Rare content terms of the seed text (df fraction <= max_df
+        over the current corpus)."""
+        terms = content_terms(seed_text)
+        if not terms:
+            return []
+        n = len(corpus_index)
+        anchors = []
+        for term in terms:
+            df = sum(
+                1
+                for stems in corpus_index
+                if any(_terms_match(term, d) for d in stems)
+            )
+            if n and df / n <= max_df:
+                anchors.append(term)
+        return anchors
+
+    def _process_sweep_events(self):
+        """Prefix of the scheduled consolidation run: drain the sweep
+        queue in bounded batches (oldest first, per-run budget), under
+        the self-healing doctrine — per-run budget, attempts cap with a
+        given_up counter, fail-forward, [GREEN] trail. Never blocks the
+        new-messages pipeline that follows."""
+        events = self._load_sweep_events()
+        active = [e for e in events if e.get("status") != "given_up"]
+        if not active:
+            return
+        budget = config.get(
+            "user_profile.green_memories.sweep.events_per_run", 2
+        )
+        logger.info(
+            "[GREEN] Sweep: %d queued event(s), processing up to %d.",
+            len(active),
+            budget,
+        )
+        # Corpus index is computed once per run and reused across
+        # events; mid-run text rewrites only make it mildly stale,
+        # which is acceptable for anchor ranking.
+        with self.storage.conn:
+            current_rows = self.storage.conn.execute(
+                "SELECT id, topic, memory, relevance FROM user_memories"
+                " WHERE status = 'current'"
+            ).fetchall()
+        current_memories = [self._dict_from_row(r) for r in current_rows]
+        corpus_index = self._sweep_corpus_index(current_memories)
+
+        processed_any = False
+        for event in active[:budget]:
+            try:
+                completed = self._process_sweep_event(
+                    event, current_memories, corpus_index
+                )
+                processed_any = True
+                event["attempts"] = 0
+                if completed:
+                    events.remove(event)
+                    logger.info(
+                        "[GREEN] Sweep event %s (seed=%s) completed and"
+                        " drained.",
+                        event["id"][:8],
+                        event["seed_id"][:8],
+                    )
+            except Exception as exc:
+                event["attempts"] = event.get("attempts", 0) + 1
+                if event["attempts"] >= _SWEEP_ATTEMPTS_CAP:
+                    event["status"] = "given_up"
+                    logger.warning(
+                        "[GREEN] Sweep event %s (seed=%s) given up after"
+                        " %d failed attempts: %s",
+                        event["id"][:8],
+                        event["seed_id"][:8],
+                        event["attempts"],
+                        exc,
+                        exc_info=True,
+                    )
+                else:
+                    logger.warning(
+                        "[GREEN] Sweep event %s (seed=%s) attempt %d"
+                        " failed; will retry: %s",
+                        event["id"][:8],
+                        event["seed_id"][:8],
+                        event["attempts"],
+                        exc,
+                    )
+        if processed_any or any(
+            e.get("status") == "given_up" for e in events
+        ):
+            self._save_sweep_events(events)
+
+    def _process_sweep_event(
+        self,
+        event: Dict,
+        current_memories: List[Dict],
+        corpus_index: List,
+    ) -> bool:
+        """Run one sweep event through traversal -> judgment ->
+        application. Returns True when the event is fully drained
+        (no unjudged candidates remain). Raises on failure — the caller
+        owns the attempts/given_up accounting.
+        """
+        seed_id = event["seed_id"]
+        processed: List[str] = event.get("processed_candidate_ids", [])
+        processed_set = set(processed)
+
+        with self.storage.conn:
+            seed_row = self.storage.conn.execute(
+                "SELECT topic, memory FROM user_memories WHERE id = ?",
+                (seed_id,),
+            ).fetchone()
+        if seed_row is None:
+            logger.warning(
+                "[GREEN] Sweep seed %s no longer exists; event drained.",
+                seed_id[:8],
+            )
+            return True
+        seed_ground, seed_text = seed_row[0] or "", seed_row[1] or ""
+
+        # Phase 1 — mechanical traversal: the seed's whole ground
+        # (complete by construction) + the entity-anchor backstop for
+        # cross-ground strays sharing the seed's rare anchors.
+        anchor_max_df = config.get(
+            "user_profile.green_memories.sweep.anchor_max_df", 0.05
+        )
+        # 2, not 1: at 1 the backstop swept in 477 cross-ground
+        # candidates on the live store (broad crypto vocabulary);
+        # at 2 it is 74 and still reaches the story-ground members
+        # (validated against the token-cluster case).
+        min_anchors = config.get(
+            "user_profile.green_memories.sweep.min_anchors", 2
+        )
+        shortlist_cap = config.get(
+            "user_profile.green_memories.sweep.shortlist_cap", 25
+        )
+        anchors = self._sweep_seed_anchors(
+            seed_text, corpus_index, anchor_max_df
+        )
+        anchor_set = set(anchors)
+
+        candidates = []
+        for mem in current_memories:
+            mid = mem.get("id")
+            if mid == seed_id or mid in processed_set:
+                continue
+            in_ground = (mem.get("topic") or "") == seed_ground
+            if in_ground:
+                candidates.append(mem)
+                continue
+            if anchor_set:
+                stems = frozenset(
+                    light_stem(tok)
+                    for tok in re.findall(
+                        r"[\w']+", mem.get("memory", "")
+                    )
+                    if len(tok) >= 3
+                )
+                hits = sum(
+                    1
+                    for a in anchor_set
+                    if any(_terms_match(a, d) for d in stems)
+                )
+                if hits >= min_anchors:
+                    candidates.append(mem)
+
+        if not candidates:
+            logger.info(
+                "[GREEN] Sweep event (seed=%s): no unjudged candidates;"
+                " done.",
+                seed_id[:8],
+            )
+            return True
+
+        # Ranked shortlist: rare-anchor overlap first (best ranking per
+        # the increment-1 findings), then accumulated relevance (stale
+        # facts accumulate relevance while alive). The cap is a per-run
+        # bound, not a completeness bound — the remainder stays queued.
+        # Stem sets come from the corpus index (index-aligned with
+        # current_memories) — no re-tokenization here.
+        stems_by_id = {
+            mem["id"]: corpus_index[i]
+            for i, mem in enumerate(current_memories)
+        }
+
+        def _anchor_hits(mem: Dict) -> int:
+            stems = stems_by_id.get(mem["id"], frozenset())
+            return sum(
+                1
+                for a in anchor_set
+                if light_stem(a) in stems
+                or any(_terms_match(a, d) for d in stems)
+            )
+
+        candidates.sort(
+            key=lambda m: (
+                -_anchor_hits(m),
+                -(m.get("relevance") or 0),
+            )
+        )
+        shortlist = candidates[:shortlist_cap]
+        partial = len(candidates) > len(shortlist)
+
+        # Phase 2 — batched judgment over the visible shortlist.
+        verdicts, rewrites = self._judge_sweep_candidates(
+            seed_id, seed_ground, seed_text, event.get("reason", ""),
+            shortlist,
+        )
+
+        # Phase 3 — mechanical application, framework write paths only.
+        superseded_ids, rewrite_count, unaffected_count = [], 0, 0
+        shortlist_ids = {m["id"] for m in shortlist}
+        for mem in shortlist:
+            verdict = verdicts.get(mem["id"], "unaffected")
+            if verdict == "supersede":
+                superseded_ids.append(mem["id"])
+            elif verdict == "rewrite":
+                new_text = rewrites.get(mem["id"])
+                if new_text:
+                    self._update_memory(
+                        mem["id"],
+                        self._truncate_memory_text(new_text),
+                        increment=0,
+                    )
+                    rewrite_count += 1
+                else:
+                    # A rewrite verdict without usable text is treated
+                    # as unaffected (fail-safe: leave untouched).
+                    unaffected_count += 1
+            else:
+                unaffected_count += 1
+
+        if superseded_ids:
+            relevance_sum = sum(
+                (m.get("relevance") or 0)
+                for m in shortlist
+                if m["id"] in superseded_ids
+            )
+            self._set_memories_status(superseded_ids, "past")
+            transfer_cap = config.get(
+                "user_profile.green_memories.sweep"
+                ".relevance_transfer_cap",
+                5.0,
+            )
+            # The cap is per EVENT, not per run: a multi-run event
+            # (remainder stays queued) must not absorb the cap anew on
+            # every partial run.
+            already = event.get("relevance_transferred", 0.0)
+            transfer = min(
+                relevance_sum, max(0.0, transfer_cap - already)
+            )
+            if transfer > 0:
+                # Relevance inheritance: the correcting memory absorbs
+                # the accumulated relevance of what it superseded
+                # (bounded, capped) so truth never stays out-ranked by
+                # what it replaced.
+                self._reinforce_memory(seed_id, increment=transfer)
+                event["relevance_transferred"] = already + transfer
+
+        event["processed_candidate_ids"] = processed + list(
+            shortlist_ids
+        )
+        logger.info(
+            "[GREEN] Sweep seed=%s: %d superseded, %d rewritten,"
+            " %d unaffected (shortlist %d/%d%s).",
+            seed_id[:8],
+            len(superseded_ids),
+            rewrite_count,
+            unaffected_count,
+            len(shortlist),
+            len(candidates) + len(processed_set),
+            ", partial — remainder stays queued" if partial else "",
+        )
+        return not partial
+
+    def _judge_sweep_candidates(
+        self,
+        seed_id: str,
+        seed_ground: str,
+        seed_text: str,
+        reason: str,
+        candidates: List[Dict],
+    ) -> Tuple[Dict[str, str], Dict[str, str]]:
+        """One batched LLM judgment over the visible shortlist.
+        Returns ({memory_id: verdict}, {memory_id: rewritten_text}).
+        Anti-fabrication: verdict ids are validated against the
+        shortlist actually shown; unknown ids are dropped (logged);
+        candidates the LLM stayed silent about default to unaffected
+        (fail-safe: untouched)."""
+        prompt = self.template_manager.render(
+            "framework.green_memories.sweep_judgment",
+            {
+                "seed_ground": seed_ground,
+                "seed_text": seed_text,
+                "reason": reason,
+                "candidates": [
+                    {
+                        "id": m["id"],
+                        "topic": m.get("topic") or "",
+                        "text": m.get("memory") or "",
+                    }
+                    for m in candidates
+                ],
+            },
+        )
+
+        def _task(llm):
+            return llm.chat(
+                chat_history=[{"role": "user", "content": prompt}],
+                stream=False,
+            )
+
+        result, _provider_used = self._run_with_memory_llm(_task)
+        if result is self._ALL_MEMORY_PROVIDERS_FAILED:
+            raise RuntimeError(
+                "sweep judgment failed with all memory LLMs"
+            )
+
+        text = result.strip() if isinstance(result, str) else ""
+        if text.startswith("```"):
+            text = text.strip("`")
+            if text.startswith("json"):
+                text = text[4:]
+            text = text.strip()
+        try:
+            entries = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"sweep judgment output not valid JSON: {exc}")
+        if not isinstance(entries, list):
+            raise ValueError("sweep judgment output is not a JSON array")
+
+        valid_ids = {m["id"] for m in candidates}
+        text_by_id = {m["id"]: (m.get("memory") or "") for m in candidates}
+        verdicts: Dict[str, str] = {}
+        rewrites: Dict[str, str] = {}
+        dropped = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                dropped += 1
+                continue
+            mid = entry.get("id")
+            verdict = entry.get("verdict")
+            if mid not in valid_ids:
+                dropped += 1
+                continue
+            if verdict not in ("supersede", "rewrite", "unaffected"):
+                dropped += 1
+                continue
+            if verdict == "rewrite":
+                rewritten = entry.get("rewritten_text")
+                if (
+                    not isinstance(rewritten, str)
+                    or not rewritten.strip()
+                    or rewritten.strip() == text_by_id[mid].strip()
+                ):
+                    # Rewrite without usable/distinct text degrades to
+                    # unaffected (fail-safe).
+                    verdicts[mid] = "unaffected"
+                    continue
+                rewrites[mid] = rewritten.strip()
+            verdicts[mid] = verdict
+        if dropped:
+            logger.info(
+                "[GREEN] Sweep judgment: %d malformed entry/entries"
+                " dropped mechanically.",
+                dropped,
+            )
+        return verdicts, rewrites
 
     def _extract_candidates_holistically(
         self,
@@ -4457,6 +4959,7 @@ class GREENMemories:
             # the store's status either. Every proposal is validated
             # fail-closed against the context actually shown; the
             # framework executes the flips mechanically.
+            pending_sweep_past_ids: List[str] = []
             if action != "ignore":
                 # Mark as past: the conversation closed, canceled or
                 # contradicted a followed subject. The template teaches
@@ -4501,6 +5004,11 @@ class GREENMemories:
                         validated_past_ids[:5],
                     )
                     self._set_memories_status(validated_past_ids, "past")
+                    # Sweep trigger: a transition that changed stored
+                    # state. The seed (the decision's own memory) is
+                    # recorded by the action branches below, once it
+                    # exists (create) or is known (reinforce).
+                    pending_sweep_past_ids = validated_past_ids
 
             # Step 4: Execute the decided action
             if action == "ignore":
@@ -4622,6 +5130,19 @@ class GREENMemories:
                         memory_id_to_keep, increment=increment
                     )
 
+                # Sweep trigger: this decision marked memories past and
+                # this memory is the correction that did it.
+                if pending_sweep_past_ids:
+                    self._record_sweep_event(
+                        memory_id_to_keep,
+                        reason=new_text
+                        or (
+                            processed_memory.get("memory", "")
+                            if processed_memory
+                            else ""
+                        ),
+                    )
+
                 # Handle duplicates for deletion
                 if duplicates_to_delete:
                     self._delete_memories(
@@ -4633,9 +5154,15 @@ class GREENMemories:
 
             elif action == "create":
                 logger.info("LLM decided to create a new memory.")
-                return self._create_new_memory(
+                created = self._create_new_memory(
                     decision, source_ids=source_ids
                 )
+                if pending_sweep_past_ids and created:
+                    self._record_sweep_event(
+                        created.get("id", ""),
+                        reason=created.get("memory", ""),
+                    )
+                return created
 
             elif action == "retract":
                 # Accept both "memory_ids" (list) and "memory_id" (singular)
@@ -4673,6 +5200,11 @@ class GREENMemories:
                     + (f" Reason: {reason}" if reason else "")
                 )
                 self._retract_memory(retract_ids, reason=reason)
+                # Sweep trigger: a retraction changed stored state; the
+                # retracted memory's ground is the traversal seed.
+                self._record_sweep_event(
+                    retract_ids[0], reason=reason or ""
+                )
                 return None
 
             else:
