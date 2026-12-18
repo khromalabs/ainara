@@ -1,8 +1,11 @@
 # GREEN Memories — Two-Phase Consolidation
 
 How conversation history becomes persistent memory. Related:
-`ainara/framework/green_memories.py`, `docs/architecture/orakle-skills.md`
-(anti-fabrication contract), Deep Recall agent-tier refactor.
+`ainara/framework/green_memories.py`, `framework/grounds_bootstrap.py`,
+`docs/architecture/orakle-skills.md`
+(anti-fabrication contract), Deep Recall agent-tier refactor,
+`docs/proposals/green-supersession-sweep.md` (grounds & sweep design
+record; the implemented parts are documented here).
 
 ## The two phases
 
@@ -39,7 +42,7 @@ intermediate states never exist as memories at all.
 Each candidate goes through `_extract_and_assimilate_memory`:
 semantic search against the store, then the single fused decision
 `ignore / create / reinforce / retract`, validated status transitions,
-topic snapping. The fail-closed `_filter_transition_ids` validator,
+wide-ground snapping. The fail-closed `_filter_transition_ids` validator,
 retraction's high bar, duplicate consolidation and reserved-field
 contracts are untouched — Phase B is where store safety lives.
 
@@ -126,6 +129,109 @@ Failure shapes:
   staging journal: nothing persists between the phases, and there are
   no recovery loops by design.
 
+## Wide grounds: the topic contract
+
+Topic is a wide, inclusive concept naming an AREA of life or activity —
+"Employment", "User environment", "Ainara Project" — never a per-memory
+facet ("Domain Registration", "Token Naming"). The original intent was a
+common ground for memories; free-form per-memory minting drifted it into
+facet labels (~1 topic per 2-3 memories in the live store), which
+fragmented exactly the story clusters that supersession needs to traverse.
+The contract, restored:
+
+- **Write time (minting)**: Phase A's topic section assigns ONE wide
+  ground — reuse-widest from the rank-matched existing vocabulary, or
+  propose a new one only for a genuinely new important concept, phrased
+  wide. No abstain: anything that survived the ignore gates has a home
+  (standalone facts land in wide stable grounds). The minting prompt
+  reads the CONVERSATION, not the memory text alone — memories minted
+  mid-story inherit the story's ground even when their text names none
+  of the story's entities.
+- **Label identity is framework-owned**: `_snap_topic` merges
+  near-duplicate proposals onto the canonical string (embedding
+  similarity ≥ `topic_snap_min_similarity`). The LLM judges meaning; the
+  framework owns identity — the same split as every anti-fabrication
+  contract.
+- **Registry is derived**: the open grounds are simply the distinct
+  topic set of `current` memories — no registry table, no new persistent
+  structures. An explicit registry (with retirement states) is deferred
+  until ground churn makes it necessary.
+- **Bootstrap** (`_bootstrap_grounds`, flag `grounds_bootstrap_v1`,
+  idempotent, background thread after `_consolidate_topic_vocabulary`):
+  one-time heal of a fragmented vocabulary. Labels backed by ≥ 5
+  memories are ESTABLISHED wide grounds; every other label snaps onto
+  its nearest established ground at embedding similarity ≥ 0.6 (pure
+  planner: `framework/grounds_bootstrap.py`; validated on the live
+  store: 1,415 labels → 910 grounds, 423 mechanical snaps). Unsnapped
+  labels cluster among themselves (≥ 0.7) and are LLM-named in batched
+  calls (reuse established / propose wide / reject — fail-forward per
+  batch). Writes go through `_apply_topic_relabel` (SQLite + vector
+  mirror, logged, reversible). Unmatched labels keep their label; the
+  residual one-off tail ages out via relevance decay.
+
+The retrieval side is unchanged: session-topic detection stays free-form
+and ephemeral (correct for boost), and the lexical entity-anchor
+machinery remains the precision signal. The `topic` column keeps its
+name (schema stability); its contract is the ground label.
+
+## The supersession sweep
+
+Supersession used to be retrieval-bounded and voluntary: Phase B could
+enumerate `past_memory_ids`, but only for memories it happened to see
+(a recorded reversal left 12 of 14 stale plan memories invisible at the
+most generous retrieval window), and nothing mechanically guaranteed
+coverage. The sweep makes coverage a framework guarantee.
+
+- **Trigger (write time, Phase B only)**: a decision that CHANGES stored
+  state — non-empty `past_memory_ids` or a `retract` — records a sweep
+  event `{id, seed_id, reason, attempts, first_seen_at,
+  processed_candidate_ids}` under the `green_sweep.events` metadata key.
+  The seed is the correcting memory; identical seeds deduplicate.
+  Recursion is structurally impossible: the recorder's only call sites
+  live in the Phase B assimilation flow, so sweep-attributed changes
+  can never spawn events. Reinforces and plain creates never trigger.
+- **Orchestration**: `_process_sweep_events()` is the consolidation
+  run's prefix (before the new-messages pipeline, running even when
+  there are no new messages). Per-run budget (2 events, oldest first),
+  attempts cap 2 with a `given_up` counter, fail-forward throughout.
+  `processed_candidate_ids` makes the shortlist cap honest across runs:
+  judged candidates are never re-judged, the remainder stays queued,
+  and the event drains when traversal yields nothing new.
+- **Phase 1 — mechanical traversal (not search)**: ALL current memories
+  sharing the seed's ground — complete by construction, no thresholds,
+  no rankings — plus the entity-anchor backstop: cross-ground strays
+  sharing ≥ `min_anchors` (2) rare seed anchors (df fraction ≤ 0.05,
+  `lexical_boost` machinery). Ranked by anchor overlap, then
+  accumulated relevance; shortlist capped per run (25). The cap is a
+  per-run bound, not a completeness bound.
+- **Phase 2 — batched judgment**: one LLM call over the visible
+  shortlist, with the seed text and reversal reason in view, emitting
+  one verdict per candidate: **supersede** (asserts the dead state →
+  `past`), **rewrite** (compound: durable content welded to a dead claim
+  → mechanically apply an LLM-proposed rewrite shedding ONLY the dead
+  clause), **unaffected** (mere references → untouched).
+  Over-supersession is the primary risk; the three-verdict form and the
+  ground traversal that deliberately includes unaffected memories are
+  what prevent it. Anti-fabrication: verdict ids validated against the
+  shortlist actually shown (unknown dropped, logged); silence defaults
+  to unaffected (fail-safe: untouched); a rewrite without usable,
+  distinct text degrades to unaffected.
+- **Phase 3 — mechanical application**: framework write paths only
+  (`_set_memories_status`, `_update_memory`). The relevance-inheritance
+  rule: the correcting memory absorbs the accumulated relevance of what
+  it superseded — capped per EVENT across runs (`relevance_transfer_cap`),
+  so truth never stays out-ranked by what it replaced. Every
+  sweep-attributed change is `[GREEN]`-logged with the seed id. Nothing
+  is deleted; verdict reversal is manual via existing edit surfaces.
+- **Product policy**: sweeps never surface in conversation. The
+  user-visible outcome of a healthy sweep is simply that the assistant
+  stops suggesting cancelled things. Diagnostics only:
+  `get_processing_health()` reports `sweep_queued` / `sweep_given_up`.
+- **Seeding pre-existing corrections**: write-time triggers only fire on
+  new decisions; `scripts/evaluation/seed_sweep_events.py` queues the
+  store's pre-existing cancellation memories (copy-first by default,
+  `--live` deliberate).
+
 ## Processing-health ledger
 
 Every skip is visible — to the *system*, never to the conversation (this
@@ -134,7 +240,8 @@ solved by the system or quietly logged, never surfaced for user feedback).
 `_record_processing_loss()` writes cumulative metadata
 (`green_processing_health.loss_events`, `last_loss_at`,
 `last_loss_reason`); `get_processing_health()` exposes the ledger plus
-run state (`run_in_progress`, `run_started_at`) as a developer/support
+run state (`run_in_progress`, `run_started_at`) and the sweep queue
+counters (`sweep_queued`, `sweep_given_up`) as a developer/support
 diagnostics surface (same tier as the `[GREEN]` log tag). Manual recovery
 flows can build on the same keys later.
 

@@ -8,8 +8,14 @@ intent (a registry-backed common ground per memory) and promoted to the
 completeness mechanism for supersession. The sweep traverses grounds; it
 never searches. v3 (2026-12-19): registry starts derived (no new persistent
 structures); grounds are WIDE inclusive concepts with a no-abstain minting
-contract; width-vs-sweep-cost trade-off recorded. Implementation not yet
-scheduled.
+contract; width-vs-sweep-cost trade-off recorded. **IMPLEMENTED
+2026-12-19/20** (wide-ground minting contract, grounds bootstrap, sweep
+queue/traversal/judgment/application, seeding script): the durable design
+has been folded into `docs/architecture/green-memories-consolidation.md`
+(wide grounds + supersession sweep sections), which is now the canonical
+reference. This proposal remains only for the unimplemented remainder:
+the mechanical attribute ledger (§5 v1 special case) and running the
+seeding pass on the live store.
 Measurement note: when the sweep lands, its before/after effect should be
 gated by the memory benchmark
 (`docs/proposals/green-memory-benchmark.md`, `update` question type).
