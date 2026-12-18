@@ -10,6 +10,11 @@ and what remains open.
 Status: harness skeleton landed and offline-validated. No real-model
 runs yet.
 
+Related: `docs/proposals/green-memory-benchmark.md` — the memory-side
+sibling; together the two proposals form the project's two-track
+evaluation effort (routing + memory), sharing the stage-attribution
+and cost-honesty doctrine.
+
 ## Motivation
 
 The framework ships a provider-independent skill engine (semantic
