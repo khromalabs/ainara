@@ -1,12 +1,21 @@
-# Proposal: GREEN Memories — Supersession Sweep (strict past/wrong treatment)
+# Proposal: GREEN memory grounds & supersession sweep (topic → ground)
 
-**Status:** Draft — opened 2026-12-18 after live-store case studies; design
-agreed in discussion, implementation not yet scheduled
+**Status:** Draft v2 — opened 2026-12-18 after live-store case studies;
+redesigned the same day in discussion. v1 sketched a search-based Phase 1
+(full-store anchor/similarity union per sweep event); v2 replaces it with
+**memory grounds**: the existing topic layer, restored to its original
+intent (a registry-backed common ground per memory) and promoted to the
+completeness mechanism for supersession. The sweep traverses grounds; it
+never searches. Implementation not yet scheduled.
 **Related:** `docs/architecture/green-memories-consolidation.md` (canonical
-two-phase pipeline design), `docs/proposals/green-memories-self-healing.md`
-(queue/budget doctrine the sweep reuses),
-`docs/proposals/recall-retrieval-lexical-gap.md` (complementary retrieval fix,
-separately tracked), `ainara/framework/green_memories.py`
+two-phase pipeline design; Phase A already receives `topic_hint` — the
+registry-lookup contract below strengthens that existing input),
+`docs/proposals/green-memories-self-healing.md` (queue/budget doctrine the
+sweep reuses),
+`docs/proposals/recall-retrieval-lexical-gap.md` (complementary retrieval
+fix, separately tracked; its Stage-B machinery feeds the ground bootstrap,
+see §6), `ainara/framework/green_memories.py`,
+`scripts/evaluation/sweep_candidate_simulator.py` (evidence harness)
 
 ## 1. Motivation
 
@@ -15,7 +24,9 @@ user profile, which was the system's intended purpose. The weak link is the
 **treatment of superseded facts**: the `past`/`wrong` machinery exists and the
 Phase B LLM can enumerate `past_memory_ids`, but in practice stale state keeps
 surfacing because supersession is *retrieval-bounded* and *enumeration is
-voluntary*. Two live-store case studies (2026-12-18 inspection of
+voluntary*. The consequence: the assistant keeps bringing previously-corrected
+events into conversation as pending/current — which defeats the memory system.
+Two live-store case studies (2026-12-18 inspection of
 `~/.local/state/ainara/chat_memory.db`, 2,961 current memories) quantify this.
 
 ### Case study A: the age cluster
@@ -31,8 +42,9 @@ The 47-memory stayed `current` for 13 months. Note it is a **compound
 memory**: the stale volatile fact (age) is welded to durable content (vision
 health) — pure past-marking can never fix it, since the vision observation is
 still true. The identity block (name, birthdate, age, address, phone) is
-re-minted across four memories under four different topics. Incidentally the
-duplication enlarges PII surface.
+re-minted across four memories **under four different topics** — the
+fragmentation also enlarged PII surface and kept duplicates invisible to each
+other.
 
 ### Case study B: the token-migration decision cluster
 
@@ -62,6 +74,20 @@ embedding-far from the plan assertions that need superseding. Marking
 `past_memory_ids` cannot sweep memories the model never sees; no model
 discipline fixes that.
 
+### The third failure: ground fragmentation (the design's root cause)
+
+The token cluster is spread across **~15 topics** ("Token Migration Strategy",
+"Arbitrum token launch plan", "Domain Registration", "Token Naming",
+"Hyperliquid listing postponement", "Projects", "Ainara Project Vision",
+"$AINARA Token", "Kleros V2 Deployment", …). This is not a minting bug: each
+memory truthfully describes *its own facet*, and topic is minted free-form
+per memory from that memory's content. Per-memory facet labeling necessarily
+fragments a story that spans months of conversations. The system never had
+"the $AINARA token migration story" as an addressable object — so reversals
+had nothing to propagate through. Topic was meant to be a **common ground**
+for memories; the drift to per-memory facet labels is what broke
+supersession's natural carrier.
+
 ### Compounding factor: relevance inversion
 
 Superseded memories accumulate relevance while their claim is alive (every
@@ -73,6 +99,11 @@ to reverse the ranking.
 
 - **Facts are framework-computed; the model words the truth.** Supersession
   *coverage* must be a mechanical guarantee, not model discipline.
+- **One classification layer, not two.** Topic is restored to its original
+  intent (common ground) rather than adding a parallel thread/link layer on
+  top of it. The registry makes ground assignment *closed-list*; "no ground"
+  is legal (memories may abstain) — the property the stored topic vocabulary
+  lacked for retrieval is applied where it belongs (membership).
 - **Anti-fabrication pattern**: mechanical detection, model judgment on a
   fully visible set. Citations already obey a mechanical completeness
   contract (digest ⊆ returned ids); transitions have no symmetric contract —
@@ -80,34 +111,79 @@ to reverse the ranking.
 - **Fail-forward, never block** (self-healing proposal): bounded queues,
   attempts caps, per-run budgets, `[GREEN]` log trail. The sweep reuses that
   machinery — no new process, no new scheduler.
-- **Nothing is deleted**: `past` is reversible, `wrong` keeps text, rewrites
-  are logged. A wrong sweep verdict is recoverable; a stale fact resurfacing
-  for months is not.
+- **Nothing is deleted**: `past` is reversible, `wrong` keeps text, re-labels
+  and rewrites are logged. A wrong sweep verdict is recoverable; a stale fact
+  resurfacing for months is not.
 
-## 3. Design
+## 3. Part I — grounds (topic → ground)
+
+### Registry
+
+A mechanical registry of grounds replaces free-form topic minting:
+
+- `grounds` metadata table: `{ground_id, label, created_ts, status}` — same
+  discipline as `_consolidate_topic_vocabulary` (LLM proposes, registry
+  dedups by embedding + mechanical guard; ground labels churn far slower
+  than memories, so proliferation pressure is much lower than topics').
+- The `topic` column stays (schema stability); its contract changes from
+  "free-form facet label" to "registry ground, or empty". Concept surfaces
+  (docs, UI, diagnostics) use the new name; the column name is history.
+
+### Minting contract (write time)
+
+Phase A/B minting (which already receives `topic_hint` — the existing topic
+vocabulary — as input) is strengthened into a registry-lookup contract:
+
+- The minting prompt receives the open grounds (bounded: relevance/recency
+  capped — a real but bounded constraint) and assigns the new memory ONE
+  ground from the registry, proposes a new one, or assigns none.
+- Assignment rides the existing extraction/assimilation LLM passes — **no new
+  classifier call**. This is bounded, registered judgment, the same kind of
+  judgment topic minting already is — the difference is the closed
+  vocabulary.
+- Because grounds are story-scoped and assigned from conversation context
+  (not just memory text), a memory minted *during* the migration story gets
+  tagged even when its text names none of the story's entities (the
+  hazi/bizi domain-memory case that neither search nor a text-derived map
+  could reach). **The conversation is the richest connectivity source, and
+  only write-time assignment reads it.**
+
+### Retrieval side: unchanged machinery, better targets
+
+- Session-topic detection in chat_manager stays exactly as is (free-form,
+  ephemeral, cannot-abstain — correct for retrieval). Its boost now matches
+  ground labels: coarser grounds boost whole neighborhoods instead of
+  3-memory facet clusters.
+- The mechanical entity-anchor machinery (`lexical_boost` term extraction,
+  prefix-tolerant, rarity-aware — validated: "HAZIenda" does not match
+  "HAZI" at token level) remains as a **backstop signal** for cross-ground
+  strays, and as the bootstrap's clustering input (§5).
+
+## 4. Part II — supersession sweep
 
 ### Trigger: status transitions only
 
 Sweep events are recorded when a consolidation decision *changes* stored
 state: non-empty `past_memory_ids`, a `retract` action, or (v1 special case)
-the mechanical attribute ledger detecting a value conflict (§4). Reinforces
+the mechanical attribute ledger detecting a value conflict (§5). Reinforces
 and plain creates never trigger sweeps; transitions are rare, so the queue
 stays small.
 
-### Phase 1 — mechanical, exhaustive candidate generation
+### Phase 1 — mechanical, exhaustive candidate generation **by traversal**
 
-On a sweep event, the framework mechanically collects candidates over the
-**whole store** (not top-N): embed the seed memory, extract its rare lexical
-anchors (capitalized names, tickers, non-stopword terms), then union:
+On a sweep event, the framework mechanically collects candidates:
 
-- full-store cosine similarity above a threshold (one vector compare against
-  all stored embeddings — trivially cheap at this scale),
-- literal anchor-term match,
-- same-topic membership.
+- **All current memories sharing the seed's ground** — complete by
+  construction within the ground. No thresholds, no rankings, no per-event
+  search cost. This is the guarantee v1's search-based sketch was trying to
+  approximate.
+- **Entity-anchor backstop**: memories outside the ground sharing the seed's
+  rare entity anchors (mechanical, `lexical_boost` machinery). Catches
+  cross-ground strays and pre-bootstrap mis-assignments; parameters
+  (rarity cap) are fixed at bootstrap validation time, not re-tuned
+  per event.
 
-Ranked shortlist, capped (~25) by anchor-overlap; remainder stays queued.
-**Nothing escapes consideration** — this is the guarantee top-N retrieval
-could never give.
+Ranked shortlist capped per run; remainder stays queued (see §6, findings F5).
 
 ### Phase 2 — batched judgment over the visible shortlist
 
@@ -119,20 +195,21 @@ of three verdicts per candidate:
 - **rewrite** — the candidate is compound: durable content plus a dead claim →
   keep it, mechanically apply an LLM-proposed rewrite that sheds the dead
   clause ("is 47 years old and vision changes" → "experiencing initial vision
-  changes…"). This is the compound-memory cure that pure past-marking can
-  never deliver, and the reason "partially superseded" must exist as a
-  verdict.
+  changes…"). The compound-memory cure that pure past-marking can never
+  deliver.
 - **unaffected** — merely references the subject (Kleros-on-Arbitrum facts,
   bridge evaluations, USDC holdings after a migration cancellation) → leave
   untouched. **Over-supersession is the primary risk**: a naive
   "past-mark everything related" sweep destroys true facts; the three-verdict
-  judgment is what prevents it.
+  judgment is what prevents it. (The ground traversal deliberately includes
+  these — filtering happens by judgment, not by retrieval.)
 
 ### Phase 3 — mechanical application
 
-Framework-owned writes only: status transitions, text rewrites, and the
+Framework-owned writes only, through the framework sync path (never raw
+SQLite — see finding F6): status transitions, text rewrites, and the
 **relevance-inheritance rule** — the correcting memory absorbs the
-accumulated relevance of everything the sweep supersedes (bounded, e.g. capped
+accumulated relevance of everything the sweep supersedes (bounded, capped
 transfer), so truth never stays out-ranked by what it replaced. Every
 sweep-attributed change is logged with the triggering seed id.
 
@@ -144,17 +221,38 @@ scheduled consolidation run's `_heal_pending_losses` prefix processes them
 under the bounds already agreed there — per-run budget (1–2 sweep events,
 oldest first), attempts cap 2 with a `given_up` counter, fail-forward, then
 the normal new-messages pipeline. Sweep-produced transitions are marked
-sweep-attributed and **do not spawn new sweep events** (recursion guard —
-prevents cancelled-plan cascades). Identical seeds deduplicate.
+sweep-attributed and **do not spawn new sweep events** (recursion guard).
+Identical seeds deduplicate.
 
-### Bootstrap: one-time heal of the existing store
+### Product policy: sweeps never surface in conversation
 
-An idempotent full-store pass (same pattern as the
-`_consolidate_topic_vocabulary` migration — metadata flag) seeds sweep events
-from the *existing* supersession memories (e.g. the three token-cluster
-cancellations), letting the normal sweep queue clean the live clusters.
+Same doctrine as the self-healing proposal: sweep activity is a quiet,
+developer/support-facing surface (`[GREEN]` logs, `get_processing_health()`
+extension). The user-visible outcome of a healthy sweep is simply that the
+assistant stops suggesting cancelled things. No chat message, no feedback
+prompt; diagnostics-panel surfacing only, if ever.
 
-## 4. v1 mechanical special case: the attribute ledger
+## 5. Bootstrap: one-time heal of the existing store
+
+An idempotent full-store pass (metadata-flag guarded, same pattern as
+`_consolidate_topic_vocabulary`):
+
+1. **Cluster**: mechanical anchor-connectivity clustering over all stored
+   texts (the `sweep_candidate_simulator` machinery: content terms, rarity
+   filtering, prefix-tolerant matching) proposes ground groupings — the
+   token cluster is one connected component under this matching, empirically
+   verified.
+2. **Name & confirm**: one batched LLM call per proposed grouping names the
+   ground (or rejects the grouping). Registry seeded.
+3. **Re-label**: member memories re-labeled to the confirmed ground (logged,
+   reversible — nothing deleted). The 15-topic token cluster collapses into
+   "$AINARA token migration"; the 4-topic age cluster collapses into one
+   identity ground.
+4. **Seed sweep events** from the *existing* supersession memories (e.g. the
+   three token-cluster cancellations), letting the normal sweep queue clean
+   the live clusters.
+
+### v1 mechanical special case: the attribute ledger
 
 Age/birthdate is regex-trivial and demonstrates the mechanism end-to-end with
 zero semantic risk: a closed-set extractor ("age NN", "NN years old", "born …
@@ -167,50 +265,87 @@ intact. Other volatile identity attributes (residence, employer, relationship
 status) join the closed set later; anything not mechanically extractable waits
 for the general sweep.
 
-## 5. Product policy: sweeps never surface in conversation
+## 6. Evidence base: increment-1 simulator findings (2026-12-18)
 
-Same doctrine as the self-healing proposal: sweep activity is a quiet,
-developer/support-facing surface (`[GREEN]` logs, `get_processing_health()`
-extension). The user-visible outcome of a healthy sweep is simply that the
-assistant stops suggesting cancelled things. No chat message, no feedback
-prompt; diagnostics-panel surfacing only, if ever.
+Validated read-only against the real store (3,301 memories; seeds = the two
+known cancellation memories; golden classification 16 stale / 10 unaffected
+controls). Harness: `scripts/evaluation/sweep_candidate_simulator.py`;
+reports under `notes/`.
 
-## 6. Scope and non-goals
+- **F1 — the dense route alone reproduces the case study**: cluster recall
+  via pure similarity ranking 25% @25; threshold 0.55 catches ~6 docs.
+  Phase B's blindness is structural, confirming the replay measurement.
+- **F2 — mechanical anchor-union mostly delivers the completeness
+  guarantee**: 14/16 golden-stale memories present in the uncapped
+  anchor-union; best ranking is anchor-overlap count (44% @25, 56% @50).
+- **F3 — the periphery is unreachable from text alone**: the hazi/bizi
+  domain memories share zero anchors with any supersession memory (the
+  cancellation texts never name those tickers) — and no seed-driven search
+  or text-derived map can connect them. Only write-time ground assignment
+  from conversation context closes this gap — the reason Part I exists.
+- **F4 — one strict second hop reaches the periphery**: adopting candidates'
+  own rare terms at df ≤ 0.3% reaches 16/16 (with some noise anchors —
+  harmless under judgment). v2 keeps this as the *bootstrap* clustering
+  trick, not as runtime machinery; the backstop (§4 Phase 1) uses it.
+- **F5 — the cap is a per-run bound, not a completeness bound**: the
+  proposal's "remainder stays queued" semantics hold; shortlist ranking
+  affects time-to-clean, union coverage affects correctness.
+- **F6 — the Chroma relevance mirror is stale** (10.74 vs SQLite's 8.95 for
+  `f39773fe`): SQLite is the source of truth; all sweep writes must go
+  through the framework sync path.
 
-- **Complementary, separately tracked**: the hybrid literal OR-union retrieval
-  route (`recall-retrieval-lexical-gap.md` §B) fixes per-turn injection
-  ranking and improves Deep Recall; it does not provide a supersession
-  completeness contract and is not a dependency of the sweep (the sweep's
-  full-store scan makes it retrieval-independent by design). Implementing §B
-  remains worthwhile for the injection layer.
+## 7. Scope and non-goals
+
+- **Consumer audit (explicit work item)**: every `topic` consumer must be
+  verified under coarser, registry-backed grounds — `get_key_memories`
+  (reflex tier), `get_relevant_topics_for_context` / `get_topics_similar_to_label`
+  (session-topic boost), `count_memories_in_window`, profile summary
+  organization, `get_all_topics` / UI surfaces. Mechanical, but it is the
+  real work of the change; injection boost quality is harness-gated before
+  the migration is called done.
+- **Complementary, separately tracked**: the lexical-gap work
+  (`recall-retrieval-lexical-gap.md`) is independent — its Stage-B
+  full-store-scan machinery feeds the bootstrap clustering (§5) but the
+  sweep itself is retrieval-independent by design (traversal, not search).
+  Implementing its Stage B remains worthwhile for the injection layer.
 - **Rolling registers** for agenda/snapshot-class memories ("Pending tasks:
-  …" minted daily under event-topics like "Today's agenda") are a separate
-  small fix: singleton register with stable id, mechanically overwritten.
-  Mentioned here only as the third identified spread mechanism; not in scope.
+  …" minted daily) remain a separate small fix; not in scope.
 - No cascade of judgment: the sweep judges only candidates of the seed's
-  event; it never re-opens unrelated decisions.
-- No deletion ever; no automatic un-marking either (reversal of an erroneous
-  sweep verdict is manual, via existing memory-edit surfaces).
+  ground/backstop set; it never re-opens unrelated decisions.
+- No deletion ever; no automatic un-marking (reversal of an erroneous sweep
+  verdict is manual, via existing memory-edit surfaces).
+- No second classification layer: no link tables, no entity graph, no
+  thread-vs-topic duality. One ground field, one registry, one consolidation
+  machinery. (Multi-ground membership via a link table is the upgrade path
+  if single membership proves insufficient — deliberately deferred.)
 
-## 7. Success criteria
+## 8. Success criteria
 
-- Token cluster: after bootstrap sweep, zero `current` memories assert the
-  Arbitrum migration or an alternative ticker; `134dbb6b` (the authoritative
-  state) holds the cluster's top relevance. Verifiable by the SQL inspection
-  used for the case studies.
+- Token cluster: after bootstrap, all cluster memories share ONE ground;
+  after the seeded sweep, zero `current` memories assert the Arbitrum
+  migration or an alternative ticker; `134dbb6b` (the authoritative state)
+  holds the cluster's top relevance. Verifiable by the SQL inspection used
+  for the case studies.
 - Age cluster: no `current` memory states a derived age; the anchor (born
   1978) appears once, canonical.
-- Reversal behavior: a recorded decision reversal followed by conversation no
-  longer surfaces the dead plan in per-turn injection within one scheduled
-  run.
+- Reversal behavior: a recorded decision reversal followed by conversation
+  no longer surfaces the dead plan in per-turn injection within one
+  scheduled run.
 - Over-supersession guard: memories that merely reference the swept subject
   (Kleros-on-Arbitrum class) remain `current` after the sweep.
+- Ground integrity: no regression in session-topic boost quality
+  (harness-gated); ground registry stable (no proliferation after N
+  consolidation runs).
+- New-memory assignment: memories minted during an ongoing story inherit its
+  ground even when their text names none of the story's entities (the
+  hazi/bizi class).
 
-## 8. Later / out of scope
+## 9. Later / out of scope
 
+- Multi-ground membership (link table) if single membership proves
+  insufficient in practice.
 - Extending the attribute ledger beyond the closed identity set via LLM
   proposed keys.
-- Mechanical decision-key registration at write time (canonical decision
-  topics as ledger index) — the seeded sweep makes it optional; revisit if
-  shortlists grow.
-- Rolling registers (§6) as their own change.
+- Mechanical decision-key registration at write time — largely absorbed:
+  the ground IS the decision key; the entity-anchor backstop covers strays.
+- Rolling registers (§7) as their own change.

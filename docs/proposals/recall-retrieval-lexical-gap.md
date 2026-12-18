@@ -9,9 +9,10 @@ guardrail. See "Implementation decisions" below. Stage B DESIGNED
 sketch), not yet implemented. Real-session validation pending.
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
-`docs/proposals/green-supersession-sweep.md` (§B here benefits GREEN's Phase B
-assimilation retrieval, but the sweep's full-store scan is deliberately
-retrieval-independent),
+`docs/proposals/green-supersession-sweep.md` (complementary, separately
+tracked; its supersession sweep now traverses memory grounds rather than
+searching, and its bootstrap reuses this proposal's Stage-B machinery,
+see §6)
 `ainara/framework/deep_recall.py`, `ainara/framework/chat_memory.py`,
 `ainara/framework/green_memories.py`
 
@@ -212,7 +213,11 @@ Phase-1 candidate-generation philosophy from
 whole store), applied to RANKING instead of that proposal's judgment
 verdicts. The sweep remains a separate, complementary fix: it needs
 LLM judgment because its actions mutate state; §B needs only ranking
-— no LLM in the loop, doctrine-clean.
+— no LLM in the loop, doctrine-clean. (2026-12-18 update: the sweep
+was redesigned around memory grounds and now traverses rather than
+searches — this full-store-scan machinery feeds that proposal's
+bootstrap clustering instead of its runtime; the ranking role here is
+unchanged.)
 
 Mechanism, all inside `LexicalBoostStorage` (same seam, every
 consumer inherits):
