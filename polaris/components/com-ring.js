@@ -929,24 +929,26 @@ class ComRing extends BaseComponent {
             }
 
             if (this.currentView === 'document' && event.key === this.config.get('shortcuts.hide', 'Escape')) {
+                // Embedded composer (stage 3): Esc while typing in the
+                // surface's own composer closes it, abandoning the draft —
+                // and it must do so even with an exchange in flight: typing
+                // Esc is an EDIT gesture, not a playback-axis one (the
+                // stream keeps flowing underneath; Ctrl+C remains the run
+                // stopper, and the mute/hold gesture is reachable again on
+                // the next Esc once the composer is closed). The view
+                // switch waits for a second Esc.
+                if (!event.repeat && this.documentView.composerTyping) {
+                    this.documentView.composerClose();
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                }
                 if (this.state.isProcessingLLM || this.isProcessingMessage || this.messageQueue.length > 0) {
                     this.onEscapeDuringExchange(event);
                 } else if (!event.repeat) {
                     // A pending consent offer (#26) dies first: the
                     // user's hand dismissing it outranks the view switch.
                     if (this.documentView.dismissPendingConsent()) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        return;
-                    }
-                    // Embedded composer (stage 3): Esc while typing in the
-                    // surface's own composer closes it (abandoning the
-                    // draft, matching the floating bar's semantics) — the
-                    // view switch waits for a second Esc. An exchange in
-                    // flight never reaches here: the mute branch above
-                    // already consumed the key.
-                    if (this.documentView.composerTyping) {
-                        this.documentView.composerClose();
                         event.preventDefault();
                         event.stopPropagation();
                         return;
@@ -996,7 +998,14 @@ class ComRing extends BaseComponent {
                 const isTypingMode = this.isTypingMode ||
                     await ipcRenderer.invoke('get-typing-mode-state');
 
-                if (event.key === 'Tab' && !isTypingMode) {
+                if (event.key === 'Tab' &&
+                    // Tab while the document composer holds the caret is an
+                    // explicit exit gesture: it switches back to the ring
+                    // (abandoning the draft — switchToRingView closes the
+                    // composer) instead of being swallowed by typing mode.
+                    (!isTypingMode ||
+                     (this.currentView === 'document' &&
+                      this.documentView.composerTyping))) {
                     event.preventDefault();
                     event.stopPropagation();
                     // #19 item 3: view switching is never gated on the window-
@@ -2602,20 +2611,18 @@ Visit our project site at: https://ainara.app
             this.documentView.setPinned(false);
             ipcRenderer.send('document-pin:set', { pinned: false });
         }
-        // Composer state migration (stage 3): the embedded composer's
-        // draft and history mirror back into the floating bar before the
-        // view switches — the input surface follows the user across views.
-        // A stash born of an interrupted edit earns the recovery hint.
+        // Reset the format mirror: docFormat only changes inside document
+        // view, so leaving it must clear it — a stale 'chat-history' here
+        // made the setView guard swallow every later code-block switch
+        // (document view never appeared from the ring again).
+        this.docFormat = 'text';
+        // Leaving document view abandons the embedded composer's draft:
+        // Esc/Tab are exit gestures, not migrations — the box and its
+        // stash clear here, so no discarded text resurfaces when the
+        // document surface is summoned again later (the composer-state
+        // seam stays one-directional: float → document on entry).
         if (this.documentView.composerTyping) {
-            const state = this.documentView.composerExportState();
-            if (state) {
-                ipcRenderer.send('composer-state:to-chat-display', state);
-                if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
-                    this.hasStashedDraft = true;
-                    this.showDraftRecoveryHint();
-                }
-            }
-            this.documentView.composerClose(true);
+            this.documentView.composerClose();
         }
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
@@ -3440,14 +3447,18 @@ Visit our project site at: https://ainara.app
             case 'setView':
                 if (event.type === 'ui' && event.content.view === 'document') {
                     // Chat-history is a deliberate user mode: an incoming
-                    // setView must never steal the surface (it used to
-                    // switch the view out AND close the history via
-                    // switchToDocumentView's non-history guard). The
-                    // answer's text and blocks already land in the
-                    // history when the exchange completes; the 'full'
-                    // handler drops blocks while history is open, so no
-                    // stale workspace is built behind the user's back.
-                    if (this.docFormat === 'chat-history') {
+                    // setView must never steal the surface while the user
+                    // is READING it (it used to switch the view out AND
+                    // close the history via switchToDocumentView's
+                    // non-history guard). The answer's text and blocks
+                    // already land in the history when the exchange
+                    // completes; the 'full' handler drops blocks while
+                    // history is open, so no stale workspace is built
+                    // behind the user's back. Live state, not the raw
+                    // mirror: a stale docFormat must not suppress the
+                    // switch once the user has left history (Esc/Tab).
+                    if (this.currentView === 'document' &&
+                        this.docFormat === 'chat-history') {
                         break;
                     }
                     // Only clear documents if we are starting a new document view session

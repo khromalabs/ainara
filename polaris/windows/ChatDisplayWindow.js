@@ -347,17 +347,13 @@ class ChatDisplayWindow extends BaseWindow {
         });
 
         // Composer state migration (document-view composer proposal,
-        // stage 3): the renderer answers the export pull; an import from
-        // the document surface is forwarded into the floating bar's
-        // chat-display component.
+        // stage 3): the renderer answers the export pull — the seam is
+        // one-directional (float → document on view entry); there is no
+        // draft migration back out of the document surface.
         ipcMain.on('composer-state:export', (event, state) => {
             if (this.composerStateResolve) {
                 this.composerStateResolve(state);
             }
-        });
-
-        ipcMain.on('composer-state:to-chat-display', (event, state) => {
-            this.send('composer-state:import', state);
         });
 
         ipcMain.on('focus-chat-display', () => {

@@ -2022,11 +2022,13 @@ class DocumentView extends BaseComponent {
 
     /**
      * Close the composer. Explicit send or Escape abandons the draft
-     * (floating-bar semantics); a view switch passes keepDraft to leave
-     * the box content in place — composerExportState() has already
-     * mirrored it into the other surface.
+     * (floating-bar semantics): the box and its stash clear here, so no
+     * discarded text resurfaces on the next summon. Exit gestures own the
+     * discard — there is no draft migration OUT of the document surface;
+     * the composer-state seam is one-directional (float → document on
+     * entry).
      */
-    async composerClose(keepDraft = false) {
+    async composerClose() {
         if (!this.composerTyping) return;
         this.composerTyping = false;
         this.emitEvent('composer-toggled', { active: false });
@@ -2036,11 +2038,9 @@ class DocumentView extends BaseComponent {
         }
         await electronModule.ipcRenderer.invoke('set-typing-mode-state', false);
         this.composerArea.classList.remove('active');
-        if (!keepDraft) {
-            this.composerInput.value = '';
-            this.stashedDraft = null;
-            this.autoResizeComposer();
-        }
+        this.composerInput.value = '';
+        this.stashedDraft = null;
+        this.autoResizeComposer();
         this.invalidateStagedReference();
     }
 
@@ -2223,22 +2223,14 @@ class DocumentView extends BaseComponent {
     }
 
     /**
-     * Composer state migration across view switches (stage 3): FULL
-     * history mirror — both surfaces are the same conversational input,
-     * so ArrowUp recall and the draft stash follow the user in either
-     * direction. The box content travels as the draft; on the receiving
-     * side it sits in the stash (recoverable with ArrowDown) rather than
-     * claiming the box, which stays empty until the next summons.
+     * Composer state migration across view switches (stage 3): the
+     * embedded composer adopts the floating bar's FULL history mirror —
+     * both surfaces are the same conversational input, so ArrowUp recall
+     * and the draft stash follow the user INTO document view. The box
+     * content sits in the stash (recoverable with ArrowDown) rather than
+     * claiming the box, which stays empty until the next summons. There
+     * is no reverse migration: leaving document view abandons the draft.
      */
-    composerExportState() {
-        return {
-            messageHistory: this.messageHistory,
-            historyIndex: this.historyIndex,
-            stashedDraft: this.stashedDraft,
-            draft: this.composerInput.value,
-        };
-    }
-
     composerImportState(state) {
         if (!state || typeof state !== 'object') return;
         if (Array.isArray(state.messageHistory)) {
