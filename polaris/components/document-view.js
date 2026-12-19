@@ -1621,6 +1621,127 @@ class DocumentView extends BaseComponent {
         }
     }
 
+    /**
+     * Blocks workspace (accumulating surface): every framework-generated
+     * block from the stream parser (code, shell, plaintext, ...) becomes
+     * a labeled SECTION of ONE workspace document per document session.
+     * Blocks pile up across answers for as long as the session lives —
+     * leaving document view (Esc/Tab) or closing the item starts a fresh
+     * one on the next setView (the 'clear on enter from ring' rule in
+     * com-ring's setView handler owns that reset). The container z-stack
+     * stays exclusive to Nexus panels and view surfaces (chat-history,
+     * filebrowser, consent).
+     */
+    appendWorkspaceBlock(content, format = 'text') {
+        let workspaceItem = this.container.querySelector(
+            '.document-item[data-format="workspace"]'
+        );
+        let contentArea;
+        if (!workspaceItem) {
+            workspaceItem = document.createElement('div');
+            workspaceItem.className = 'document-item';
+            workspaceItem.dataset.format = 'workspace';
+
+            const header = document.createElement('div');
+            header.className = 'document-header';
+
+            const docInfo = document.createElement('div');
+            docInfo.className = 'doc-info';
+            const titleElement = document.createElement('span');
+            titleElement.className = 'doc-title';
+            titleElement.textContent = 'Workspace';
+            titleElement.title =
+                'Generated blocks accumulate here until you exit document view';
+            docInfo.appendChild(titleElement);
+            header.appendChild(docInfo);
+
+            const controls = document.createElement('div');
+            controls.className = 'doc-controls';
+
+            // Pin button: same mode-level property as every document
+            // item — all instances mirror the main-process state. Pinned,
+            // the surface stays visible on focus loss; unpinned, it hides
+            // (the session itself survives either way).
+            const pinButton = document.createElement('button');
+            pinButton.className = 'pin-button'
+                + (this.documentPinned ? ' pinned' : '');
+            pinButton.innerHTML = `
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 17v5"></path>
+                <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"></path>
+              </svg>
+            `;
+            pinButton.title = 'Pin — keep this view up when focus moves away';
+            pinButton.addEventListener('click', () => {
+                this.setPinned(!this.documentPinned);
+                this.emitEvent('pin-toggled', { pinned: this.documentPinned });
+            });
+            controls.appendChild(pinButton);
+
+            const closeButton = document.createElement('button');
+            closeButton.className = 'close-button';
+            closeButton.innerHTML = '&times;';
+            closeButton.title = 'Close';
+            closeButton.addEventListener('click', () => {
+                workspaceItem.remove();
+                if (!this.container.firstElementChild) {
+                    this.emitEvent('empty');
+                }
+            });
+            controls.appendChild(closeButton);
+
+            header.appendChild(controls);
+            workspaceItem.appendChild(header);
+
+            contentArea = document.createElement('div');
+            contentArea.className = 'document-content workspace-content';
+            contentArea.tabIndex = 0;
+            workspaceItem.appendChild(contentArea);
+            this.container.appendChild(workspaceItem);
+        } else {
+            contentArea = workspaceItem.querySelector('.workspace-content');
+        }
+
+        const section = document.createElement('div');
+        section.className = 'code-section';
+
+        const sectionHeader = document.createElement('div');
+        sectionHeader.className = 'code-section-header';
+        const langLabel = document.createElement('span');
+        langLabel.className = 'code-section-lang';
+        langLabel.textContent = format;
+        sectionHeader.appendChild(langLabel);
+
+        const copyButton = document.createElement('button');
+        copyButton.className = 'copy-button';
+        copyButton.textContent = 'Copy';
+        copyButton.addEventListener('click', () => {
+            this.copyToClipboard(content);
+            copyButton.textContent = 'Done!';
+            setTimeout(() => (copyButton.textContent = 'Copy'), 1200);
+        });
+        sectionHeader.appendChild(copyButton);
+        section.appendChild(sectionHeader);
+
+        // textContent, never innerHTML: block content is model output and
+        // must render literally, not as markup (the legacy addDocument
+        // pre path predates this rule — do not copy it here).
+        const pre = document.createElement('pre');
+        pre.className = 'language-' + format;
+        pre.textContent = content;
+        section.appendChild(pre);
+
+        // Stick-to-bottom unless the user scrolled away: reviewing an
+        // earlier section must not be hijacked by new arrivals.
+        const nearBottom =
+            contentArea.scrollHeight - contentArea.scrollTop
+                - contentArea.clientHeight < 48;
+        contentArea.appendChild(section);
+        if (nearBottom) {
+            contentArea.scrollTop = contentArea.scrollHeight;
+        }
+    }
+
     appendDocumentContent(content, format = 'text') {
         console.log(`[DocTrace] appendDocumentContent: ${content ? content.length : 0} chars (${format})`);
         if (format !== 'chat-history') {

@@ -105,11 +105,12 @@ class WindowManager extends EventEmitter {
                         // opt-in: only a PINNED document surface stays up on
                         // focus loss (the user may be comparing against
                         // another app). Unpinned document view behaves like
-                        // the ring — hide all; the renderer reverts the view
-                        // to ring mode on window-hide, so the next summon is
-                        // the minimal surface. An in-flight capture is
-                        // stopped without dissolving in the pinned branch,
-                        // matching ComRingWindow.onBlur.
+                        // the ring — hide all; the DOCUMENT SESSION itself
+                        // survives the hide (the renderer no longer reverts
+                        // to ring mode on window-hide), so the next summon
+                        // restores the accumulated workspace. An in-flight
+                        // capture is stopped without dissolving in the
+                        // pinned branch, matching ComRingWindow.onBlur.
                         const comRing = this.getWindow('comRing');
                         if (comRing && comRing.isDocumentView
                             && comRing.documentPinned) {

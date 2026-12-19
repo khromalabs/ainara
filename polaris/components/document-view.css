@@ -478,6 +478,59 @@ code {
     flex-wrap: wrap;
 }
 
+/* Blocks workspace: one accumulating document item per document
+   session; each parser block (code, shell, ...) is a labeled section.
+   Sections stack vertically and scroll inside the item — the container
+   grid stack stays exclusive to Nexus panels and view surfaces. */
+.workspace-content {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin: 16px;
+    padding: 4px;
+}
+
+.code-section {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.code-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+}
+
+/* Nudge the Copy button a touch above the label line: optically it sits
+   better flush with the section top than centered on the text. */
+.code-section-header .copy-button {
+    transform: translateY(-5px);
+}
+
+.code-section-lang {
+    font-family: 'Menlo', 'Consolas', monospace;
+    font-size: 12px;
+    font-weight: bold;
+    text-transform: uppercase;
+    color: #fff;
+}
+
+.code-section pre {
+    margin: 0;
+    padding: 10px 12px;
+    background-color: #141414;
+    border-radius: 8px;
+    font-family: 'Menlo', 'Consolas', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-x: auto;
+    color: #d4d4d4;
+}
+
 .nexus-frame {
     flex-grow: 1;
     border: none;

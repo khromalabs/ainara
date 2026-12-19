@@ -53,10 +53,13 @@ class ComRingWindow extends BaseWindow {
                 // Yield-on-blur stays a ring-mode default. In document
                 // view the window only stays up when the user PINNED it
                 // (pin button next to the document close button):
-                // persistence is opt-in per surface visit. Unpinned
-                // document view falls through to the ring-mode hide.
-                // Either way, an in-flight capture must not survive
-                // focus loss (#19 item 5).
+                // visibility on focus loss is opt-in. Unpinned document
+                // view falls through to the ring-mode hide — the WINDOW
+                // hides, but the document session survives it (the
+                // renderer no longer reverts to ring mode on
+                // window-hide), so the next summon restores the
+                // accumulated workspace. Either way, an in-flight capture
+                // must not survive focus loss (#19 item 5).
                 if (window.isDocumentView && window.documentPinned) {
                     window.window.webContents.send('stopRecording');
                     window.stopPTTKeyWatch();

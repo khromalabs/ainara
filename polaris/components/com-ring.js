@@ -521,28 +521,21 @@ class ComRing extends BaseComponent {
         ipcRenderer.on('window-hide', () => {
             console.log('ComRing: Received window-hide event');
             this.isWindowVisible = false;
-            // Un-pinned document view hides like the ring (#19
-            // follow-up): revert to ring mode so the next summon is the
-            // minimal surface. The voice keeps flowing in the
-            // background and the surfaces return on the next summon.
-            // Pinned surfaces never reach here (blur does not hide
-            // them). switchToRingView flips currentView synchronously,
-            // so a duplicate window-hide is a no-op.
+            // Hide is NOT dismissal: an unpinned document view hides like
+            // the ring, but the document SESSION survives it — workspace
+            // blocks included — and the next summon restores the expanded
+            // surface exactly as it was (main keeps isDocumentView, so
+            // bounds and the embedded composer persist too). Only the
+            // explicit exits end a session: Esc/Tab back to ring, or
+            // closing the last document item ('documentview-empty'). The
+            // pin stays an independent opt-in for keeping the window
+            // VISIBLE on focus loss, not for preserving content.
             //
-            // Skipped while a resize animation is running: the
-            // post-animation fixMouse hide/show trick (animateBounds)
-            // fires this same 'window-hide' echo as a side effect of a
-            // view switch in progress — reverting on it would cancel
-            // every Tab/summon into document view. Real hides still
-            // revert: hideAll's beforeHide sends 'window-hide'
-            // regardless of animation state.
-            if (
-                this.currentView === 'document'
-                && !this.documentPinned
-                && !this.onAnimation
-            ) {
-                this.switchToRingView();
-            }
+            // The old revert-to-ring here is gone: it turned a plain blur
+            // into 'the blocks view is lost', forcing the user through
+            // chat history to recover a still-alive surface. A duplicate
+            // window-hide echo from animateBounds' fixMouse hide/show
+            // trick is now a no-op by construction.
             console.log('window-hide: isWindowVisible false');
             if (this.state.isRecording) {
                 console.log('Window hidden while recording - stopping recording');
@@ -3567,10 +3560,18 @@ Visit our project site at: https://ainara.app
                     if (this.currentView === 'document' &&
                         // avoid injecting new documents if chat-history is opened
                         this.docFormat != 'chat-history') {
-                        const title =
-                            event.content.title ||
-                            this.docFormat.charAt(0).toUpperCase() + this.docFormat.slice(1);
-                        this.documentView.addDocument(event.content.content, this.docFormat, title);
+                        // Blocks workspace: every parser block (code,
+                        // shell, plaintext, ...) becomes a labeled section
+                        // of ONE accumulating workspace item. Blocks pile
+                        // up across answers for as long as the document
+                        // session lives; leaving document view (Esc/Tab)
+                        // starts a fresh one on the next setView. The
+                        // container z-stack stays exclusive to Nexus
+                        // panels and view surfaces (chat-history,
+                        // filebrowser, consent).
+                        this.documentView.appendWorkspaceBlock(
+                            event.content.content, this.docFormat
+                        );
                     } else {
                         console.warn('Received full content but not in document view. Ignoring.');
                     }
