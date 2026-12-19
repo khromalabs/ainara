@@ -3439,6 +3439,17 @@ Visit our project site at: https://ainara.app
 
             case 'setView':
                 if (event.type === 'ui' && event.content.view === 'document') {
+                    // Chat-history is a deliberate user mode: an incoming
+                    // setView must never steal the surface (it used to
+                    // switch the view out AND close the history via
+                    // switchToDocumentView's non-history guard). The
+                    // answer's text and blocks already land in the
+                    // history when the exchange completes; the 'full'
+                    // handler drops blocks while history is open, so no
+                    // stale workspace is built behind the user's back.
+                    if (this.docFormat === 'chat-history') {
+                        break;
+                    }
                     // Only clear documents if we are starting a new document view session
                     // from the main ring. This allows accumulating documents.
                     if (this.currentView !== 'document') {
