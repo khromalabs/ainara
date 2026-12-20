@@ -29,7 +29,10 @@ import litellm
 import pkg_resources
 
 from ainara.framework.config import ConfigManager
-from ainara.framework.utils import strip_command_trace_records
+from ainara.framework.utils import (
+    reflex_artifact_provider_message,
+    strip_command_trace_records,
+)
 
 from .base import LLMBackend
 
@@ -556,6 +559,14 @@ class LiteLLM(LLMBackend):
                     for k, v in msg.items()
                     if k not in ("tokens", "sticky")
                 }
+                if clean_msg.get("role") == "reflex_profile":
+                    # Reflex Recall artifact (framework/topic_profile.py):
+                    # advisory context, never user/assistant speech —
+                    # carried as a user-role message wrapped in
+                    # <system_hint> tags (the markup the system prompt
+                    # teaches); framework metadata dropped. See
+                    # framework.utils.reflex_artifact_provider_message.
+                    clean_msg = reflex_artifact_provider_message(clean_msg)
                 if (
                     clean_msg.get("role") == "assistant"
                     and isinstance(clean_msg.get("content"), str)
@@ -782,6 +793,11 @@ class LiteLLM(LLMBackend):
                     for k, v in msg.items()
                     if k not in ("tokens", "sticky")
                 }
+                if clean_msg.get("role") == "reflex_profile":
+                    # Reflex Recall artifact: same sanitization as the
+                    # main chat() path above — user-role message in
+                    # <system_hint> tags, metadata keys dropped.
+                    clean_msg = reflex_artifact_provider_message(clean_msg)
                 if (
                     clean_msg.get("role") == "assistant"
                     and isinstance(clean_msg.get("content"), str)

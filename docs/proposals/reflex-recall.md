@@ -1,7 +1,12 @@
 # Reflex Recall — ambient topic-profile layer
 
-**Status:** Draft — design agreed 2026-12 in a working session; not yet
-implemented.
+**Status:** Phase 1 implemented on `dev012` (2026-12): engine, gates,
+single-flight, history-artifact injection, provider sanitization, config
+schema, offline component tests (`scripts/test_topic_profile.py`).
+Remaining: `citation_topic_boost` (phase 2), Polaris card surface
+(phase 3), the evaluation plan below (the feature ships `enabled: false`
+until benchmarked). Agreed deviations from the draft are recorded in the
+"Deviations" section at the bottom.
 **Related:** `docs/architecture/green-memories-consolidation.md`,
 `docs/proposals/green-context-clusters.md`,
 `docs/proposals/recall-retrieval-lexical-gap.md` (its golden-set harness
@@ -162,22 +167,40 @@ addition:
   speech; the injection layer is mechanical context, so silence is the
   natural failure mode.
 
-### Persistence: session-scoped cache, never a corpus entry
+### Persistence: in-context artifact, never a corpus entry (revised)
 
-The profile lives in a session-scoped cache keyed by subject
-(similarity-keyed, not string-keyed). It is **never persisted into GREEN
-or chat logs**. Chat logs are a Deep Recall corpus (`chat_memory` is fed
-from `chat_history`): a stored report would make later investigations
-cite their own byproducts — the echo chamber enters through the back
-door. "In context, absent from corpora" is the layer's permanent
-contract.
+The profile is injected as a **`reflex_profile` artifact entry in
+`chat_history`** (own role + `[Reflex profile: <subject>]` header).
+This replaced the draft's "session-scoped cache + rebuilt injection
+section" design: the history entry *is* the session state, and it is
+better on every axis the draft cared about —
 
-**Visibility (later phase).** Eventually the report may be visible in
-Polaris chat history as a third kind of conversation artifact — not a
-context block, not a message: a UI-attached card on the turn (like the
-existing skill cards), with the mechanical injection as its shadow copy
-into the context window. Ship context-only first; the UI surface must
-not block the retrieval value.
+- **Visibility**: the entry is part of the conversation, so a UI surface
+  (NDJSON `reflex_profile` event + Polaris card) attaches naturally
+  instead of needing a separate shadow-copy mechanism.
+- **Summary folding**: the artifact flows through the ordinary trimming
+  buffer, so manual `/compact` folds it into the summary pass
+  automatically — no summarizer change needed (the draft's "one
+  mechanical input note").
+- **Never persisted**: `chat_memory.add_entry()` is called explicitly
+  per user/assistant record, so the artifact is structurally absent
+  from every corpus. "In context, absent from corpora" holds by
+  construction, and the echo-chamber back door stays shut.
+
+The LLM backends sanitize the role at call time (`reflex_profile` →
+`user`, content wrapped in `<system_hint>` tags — the mechanical-context
+markup the system prompt already teaches — following the
+`strip_command_trace_records` precedent). The `user` mapping is
+provider-broad: strict local chat templates can reject a
+mid-conversation `system` message, while user-role context injections
+are the established channel (function results, Anthropic tool results).
+
+The draft's **report-text cache is dropped entirely**: when trimming
+removes the artifact, the background is genuinely missing from context
+and the corpus may have consolidated since — re-profiling from scratch
+is the correct (and accepted) response, so there is nothing to cache.
+The draft's future "cached profile + reference" idea for auto-shrink
+remains a note for that design, not a mechanism here.
 
 ### Retrieval integration: query-side only, never corpus-side
 
@@ -207,53 +230,31 @@ extraction-authored, and it would change what later investigations
 find. GREEN consolidation (Phase A) owns episode formation. If ever
 pursued: separate, separately-benchmarked decision.
 
-### Lifecycle across compaction
+### Lifecycle across compaction (v1: out of scope)
 
-`/compact` (and the future auto-shrink it seeds) raises the question of
-what happens to a live profile when the conversation is compacted —
-possibly *at* a topic change, which is exactly when these profiles
-exist. The contract follows from one property: **profiles are
-regenerable derived data.** Messages, once compacted, are irrecoverable
-without a pull; a profile can be re-derived from GREEN at any time for
-the cost of one trigger. That asymmetry decides the lifecycle:
+Compaction is manual today, so the user knowingly shrinks the context
+window into a summary — and with the history-artifact placement below,
+the profile folds into that summary automatically through the ordinary
+trimming buffer. No special machinery ships in v1.
 
-- A profile lives while its subject is live — the apply-time staleness
-  gate already implements this.
-- On compaction of the outgoing topic, the profile is **folded into the
-  summary pass** (the summarizer receives it with the outgoing
-  exchanges — one mechanical input note) and then **dropped from the
-  injection section**. This preserves what is genuinely unique in the
-  profile — the *cross-session* consolidated history of the subject,
-  which the session summary alone cannot reconstruct — while shrinking
-  the context. Nothing is lost that one trigger cannot regenerate.
-- The session-scoped cache survives the compaction: if the subject
-  comes back later in the same session, the cached report is re-injected
-  after the staleness gate without re-computation (and re-profiling
-  from scratch is acceptable anyway — the corpus may have consolidated
-  more since).
+What remains true and worth keeping for the future auto-shrink design:
+profiles are **regenerable derived data** — messages, once compacted,
+are irrecoverable without a pull; a profile can be re-derived from GREEN
+at any time for the cost of one trigger. Compaction at a topic change
+destroys session detail for the outgoing subject; the Reflex layer
+restores consolidated background for the incoming one, making
+ topic-change compaction *safer* with this layer than without it.
+(Converse, speculative: if the embedding probe finds no memory history
+for a subject, compaction of its exchanges is less safe to automate —
+little could be re-derived later without a pull.)
 
-Synergy worth noting for the future auto-shrink design: compaction at a
-topic change destroys session detail for the outgoing subject; the
-Reflex layer restores consolidated background for the incoming one.
-The two features cover each other's weakness, which makes topic-change
-compaction *safer* with this layer present than without it. (Converse,
-speculative: if the embedding probe finds no memory history for a
-subject, compaction of its exchanges is less safe to automate — little
-could be re-derived later without a pull.)
-
-Forward note for the auto-shrink design (not this proposal's scope):
-instead of *dropping* compacted profiles outright, a later iteration
-could **cache them and leave a reference** — profiles remain valuable
-for a compacted conversation, they are just too expensive to keep in
-context wholesale. A reference (even a passive line naming the cached
-subject) turns re-entry into instant retrieval: the cached report is
-re-injected on demand instead of the conversation discovering mid-flight
-that the background is missing and paying for a re-profile or a pull.
-The exact mechanism — where the reference lives, how re-injection is
-requested, cache eviction — is open and belongs to the auto-shrink
-design when it matures. Reflex Recall's own contracts (session-scoped
-cache, staleness gate, regenerability) are the substrate it would build
-on.
+Forward note for auto-shrink (not this proposal's scope): instead of
+dropping compacted profiles outright, a later iteration could cache them
+and leave a reference, turning subject re-entry into instant
+re-injection instead of a mid-flight re-profile or pull. The mechanism
+belongs to the auto-shrink design when it matures; Reflex Recall's own
+contracts (staleness gate, regenerability) are the substrate it would
+build on.
 
 ### Relationship with Deep Recall: conditional, not suppressive
 
@@ -312,7 +313,9 @@ possible.
 Under `memory.injection.topic_profile.*`, following the
 `session_topic` precedent:
 
-- `enabled` (default `false` until benchmarked)
+- `enabled` (default flipped to `true` after live-session validation
+  on 2026-12-20 — see Deviations #8; threshold tuning stays
+  benchmark-gated)
 - `probe.min_similarity` — the embedding-probe gate
 - `dedupe.min_similarity` — subject dedupe vs. already-profiled set
 - `report_max_chars`
@@ -349,3 +352,54 @@ against the benchmark, never tuned by feel.
 - No consolidation consumption of profiles (explicitly out of scope).
 - No user-facing CLI; configuration surfaces through the wizard per
   Polaris conventions when the feature leaves draft status.
+
+## Deviations agreed in the implementation discussion (2026-12)
+
+1. **Artifact placement** (revised Persistence section above): history
+   entry instead of a rebuilt injection section; the report-text cache
+   and the "cache survives compaction" clause are dropped.
+2. **Dedupe is derivable, not stored**: gate 2 scans the conversation
+   history for reflex artifacts and similarity-tests their subjects —
+   zero registry state in the engine. A subject becomes **re-eligible
+   for profiling once its report has been trimmed out of context**
+   (background genuinely missing; corpus may have consolidated since).
+   This relaxes the draft's strict "never twice per session" rule.
+3. **Explicit `staleness.min_similarity` config key** — the draft listed
+   probe and dedupe thresholds but left the apply-time gate's threshold
+   unspecified; "still the same subject" is not the same question as
+   "worth profiling", so it gets its own key.
+4. **Probe implemented as topic-vocabulary similarity**
+   (`get_topics_similar_to_label` with `probe.min_similarity`) plus the
+   content retrieval that synthesis needs anyway — memories are
+   topic-snapped, so a label that maps to no stored topic means no
+   consolidated history. No separate probe call exists.
+5. **Citation contract extracted** to `framework/citations.py` (syntax,
+   handle iteration, registry/validator); Deep Recall delegates to it.
+   The Reflex validator is *stricter* than the draft implied: a report
+   citing nothing fails the contract (topic pinning depends on
+   citations existing).
+6. **Compaction lifecycle out of scope for v1** (revised section above);
+   the manual-`/compact` fused topic still triggers profiling through
+   the ordinary gates.
+7. **Wire format**: the artifact sanitizes to a `user`-role message
+   wrapped in `<system_hint>` tags (not `system`), for blanket
+   compatibility with strict local chat templates; the wrapper is
+   applied at prompt-build time only (stored text stays clean), and the
+   chat-memory guarantee is structural — no `chat_memory.add_entry`
+   call site can ever receive the artifact (asserted by
+   `scripts/test_topic_profile.py`).
+8. **Default enabled before the formal benchmark** (owner decision after
+   the 2026-12-20 live session): the safety case rests on the design's
+   fail-to-silence structure, not on benchmark numbers — no user-visible
+   latency (1.6–2.1s turnaround observed), the anti-fabrication gate
+   rejected a fabricated report in production and the provider chain
+   recovered, dedupe skipped the repeat trigger, zero Deep Recall pulls
+   in-session. The formal benchmark still gates the threshold tuning
+   (dedupe 0.75 / probe 0.3 / staleness 0.5) and the second stage
+   (tightened per-turn injection).
+9. **Budget measured post-expansion**: `report_max_chars` bounds the
+   INJECTED text — handle→real-id citation expansion inflates the draft
+   (observed live: 4521 chars injected against a 4000 budget), so the
+   condense pass targets the measured inflation ratio and a validated
+   report is never dropped for residual overshoot (advisory context is
+   not a wrong claim).

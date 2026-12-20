@@ -64,6 +64,37 @@ def strip_command_trace_records(text):
     return COMMAND_TRACE_RECORD_RE.sub("", text)
 
 
+# Wire-format marker of a Reflex Recall profile artifact (see
+# framework/topic_profile.py): the stored history entry keeps clean
+# text (UI event, summaries and the dedupe scan consume it); the tags
+# are added only here, at prompt-build time.
+REFLEX_ARTIFACT_ROLE = "reflex_profile"
+
+
+def reflex_artifact_provider_message(msg: dict) -> dict:
+    """Provider-side sanitization of a Reflex Recall artifact history
+    entry (the wire-format counterpart of strip_command_trace_records).
+
+    The framework-internal role maps to `user` — the only role accepted
+    by every backend family this project talks to (strict local chat
+    templates can reject a mid-conversation `system` message) — with
+    the content wrapped in <system_hint> tags: the established
+    mechanical-context markup the system prompt already teaches the
+    model to treat as per-turn dynamic info, never as user speech.
+    Framework metadata keys (e.g. the subject used by the dedupe gate)
+    are dropped.
+
+    Chat-memory guarantee: the artifact lives only in the conversation
+    history — chat_memory.add_entry() is never called for it, so it is
+    structurally absent from every long-term corpus ("in context,
+    absent from corpora")."""
+    content = msg.get("content", "")
+    return {
+        "role": "user",
+        "content": f"<system_hint>\n{content}\n</system_hint>",
+    }
+
+
 def load_spacy_model(model_name="en_core_web_sm"):
     """
     Load a spaCy model, handling bundled models in frozen environments.

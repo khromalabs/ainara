@@ -460,6 +460,60 @@
                                     "description": "Turns the session topic stays active without fresh background confirmation before it stops boosting retrieval."
                                 }
                             }
+                        },
+                        "topic_profile": {
+                            "type": "object",
+                            "description": "Reflex Recall: ambient topic-profile layer. When the background session-topic classifier produces a real label, a single-pass profile of what the memory corpus holds about that subject is synthesized in the background and injected as an advisory context section while the subject stays live. Background only, never user-visible latency; fail to silence.",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean",
+                                    "default": true,
+                                    "description": "Enable the Reflex Recall engine. Fail-to-silence by design (a dropped or failed profile never surfaces); default enabled after live-session validation, threshold tuning remains benchmark-gated (see docs/proposals/reflex-recall.md)."
+                                },
+                                "probe": {
+                                    "type": "object",
+                                    "properties": {
+                                        "min_similarity": {
+                                            "type": "number",
+                                            "minimum": 0.0,
+                                            "maximum": 1.0,
+                                            "default": 0.3,
+                                            "description": "Topic-vocabulary probe gate: the subject label must map to at least one stored memory topic above this embedding similarity, or there is no consolidated history worth profiling."
+                                        }
+                                    }
+                                },
+                                "dedupe": {
+                                    "type": "object",
+                                    "properties": {
+                                        "min_similarity": {
+                                            "type": "number",
+                                            "minimum": 0.0,
+                                            "maximum": 1.0,
+                                            "default": 0.75,
+                                            "description": "Subject dedupe: a subject whose report artifact is still in the conversation history and whose label matches the current one above this embedding similarity is never profiled again while it stays in context. Similarity-keyed, never string equality (LLM labels drift in wording)."
+                                        }
+                                    }
+                                },
+                                "staleness": {
+                                    "type": "object",
+                                    "properties": {
+                                        "min_similarity": {
+                                            "type": "number",
+                                            "minimum": 0.0,
+                                            "maximum": 1.0,
+                                            "default": 0.5,
+                                            "description": "Apply-time staleness gate: the finished report injects only if its subject still matches the CURRENT session topic above this embedding similarity; a topic degraded to none/small talk counts as stale. No extra LLM call."
+                                        }
+                                    }
+                                },
+                                "report_max_chars": {
+                                    "type": "integer",
+                                    "minimum": 500,
+                                    "maximum": 20000,
+                                    "default": 4000,
+                                    "description": "Budget for the synthesized profile, measured on the INJECTED text (after citation-handle expansion). Over-budget reports are condensed on the memory-tier LLM; the [M:id] citations (the mechanical anti-fabrication trail) must survive condensing."
+                                }
+                            }
                         }
                     }
                 }

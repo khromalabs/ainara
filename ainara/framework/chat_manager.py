@@ -39,6 +39,10 @@ from ainara.framework.capability_digest import build_capability_digest
 from ainara.framework.chat_memory import ChatMemory
 from ainara.framework.config import config
 from ainara.framework.deep_recall import DeepRecallEngine
+from ainara.framework.topic_profile import (
+    ARTIFACT_ROLE,
+    TopicProfileEngine,
+)
 from ainara.framework.green_memories import GREENMemories
 from ainara.framework.loading_animation import LoadingAnimation
 from ainara.framework.orakle_client import call_skill
@@ -310,6 +314,22 @@ class ChatManager:
                 self.green_memories, self.chat_memory
             )
             register_service("deep_recall_engine", self.deep_recall_engine)
+
+        # Reflex Recall engine (ambient topic-profile layer): profiles
+        # what the memory corpus holds about the live session topic in
+        # the background (docs/proposals/reflex-recall.md). Single-pass
+        # synthesis over GREEN memories only, single-flight per
+        # subject, fail to silence. Default enabled after live-session
+        # validation (2026-12-20); threshold tuning remains
+        # benchmark-gated.
+        self.topic_profile_engine = None
+        if self.memory_enabled and self.green_memories:
+            self.topic_profile_engine = TopicProfileEngine(
+                self.green_memories
+            )
+            self.topic_profile_engine.set_artifact_subjects_provider(
+                self._reflex_artifact_subjects
+            )
 
         self.llm.add_msg(self.system_message, self.chat_history, "system")
 
@@ -880,6 +900,12 @@ class ChatManager:
                             "Fused session topic from summary pass:"
                             f" {llm_topic}"
                         )
+                    # Reflex Recall fires at computation time: the
+                    # label is computed during the user's composing
+                    # window so the report is ready before the next
+                    # turn is answered (gates + single-flight inside
+                    # the engine).
+                    self._trigger_topic_profile(llm_topic)
 
             except Exception as e:
                 logger.error(f"Error in background summary task: {e}")
@@ -893,6 +919,51 @@ class ChatManager:
 
         # Submit the task to our executor
         self.summary_executor.submit(_background_summary_task)
+
+    def _trigger_topic_profile(self, label: str) -> None:
+        """Fire the Reflex Recall background profile for a freshly
+        computed session-topic label (both fusion sites and the manual
+        /compact pass route through here). The engine owns the gates
+        and the single-flight executor; this call never blocks."""
+        if self.topic_profile_engine:
+            self.topic_profile_engine.trigger(label)
+
+    def _append_topic_profile_artifact(self, report: dict) -> None:
+        """Append a finished Reflex Recall report to the conversation
+        history as a reflex_profile artifact: visible to the
+        conversation and the UI (NDJSON event), trimmed and folded
+        into the summary like any other exchange, never persisted into
+        the memory corpus. The subject rides on the entry as metadata
+        — the derivable dedupe set scans it."""
+        text = (
+            f"[Reflex profile: {report['subject']}]\n\n"
+            f"{report['report']}"
+        )
+        self.llm.add_msg(text, self.chat_history, "reflex_profile")
+        if self.chat_history and isinstance(self.chat_history[-1], dict):
+            self.chat_history[-1]["subject"] = report["subject"]
+        logger.info(
+            "Reflex Recall profile injected as"
+            f" {ARTIFACT_ROLE} artifact: '{report['subject']}'"
+            f" ({len(report['report'])} chars,"
+            f" {len(report['citations'])} citations, pinned topics:"
+            f" {report.get('topics') or []})"
+        )
+
+    def _reflex_artifact_subjects(self) -> list:
+        """Subjects of the reflex-profile artifacts currently present
+        in the conversation history — the derivable dedupe set of the
+        Reflex Recall engine. No registry state: when trimming removes
+        an artifact, its subject becomes eligible for re-profiling,
+        because the background is genuinely missing from context and
+        the corpus may have consolidated since."""
+        return [
+            msg.get("subject")
+            for msg in self.chat_history
+            if isinstance(msg, dict)
+            and msg.get("role") == "reflex_profile"
+            and msg.get("subject")
+        ]
 
     def _update_session_topic_in_background(self):
         """Trigger the background per-turn session-topic update.
@@ -965,6 +1036,9 @@ class ChatManager:
                         logger.info(
                             f"Background topic classifier: {label[:60]}"
                         )
+                # Reflex Recall fires at computation time (see the
+                # summary-pass site for the timing argument).
+                self._trigger_topic_profile(label)
             except Exception as e:
                 logger.error(f"Error in background topic task: {e}")
 
@@ -1021,6 +1095,8 @@ class ChatManager:
             self.decay_executor.shutdown(wait=True)
         if self.topic_executor:
             self.topic_executor.shutdown(wait=True)
+        if self.topic_profile_engine:
+            self.topic_profile_engine.shutdown()
 
     def _trigger_memory_decay_in_background(self):
         """Trigger background task to decay memory relevance."""
@@ -1568,6 +1644,10 @@ class ChatManager:
             with self.session_topic_lock:
                 if self.new_session_topic is None:
                     self.new_session_topic = llm_topic
+            # Manual compaction: the folded summary pass computed a
+            # topic too — the Reflex gates decide whether the (possibly
+            # same) subject still deserves a profile.
+            self._trigger_topic_profile(llm_topic)
 
         new_history = []
         if system_message is not None:
@@ -2248,6 +2328,33 @@ class ChatManager:
                         )
                         self.current_session_topic = None
                         self.session_topic_age = 0
+
+            # --- Reflex Recall (topic profile): atomic apply at turn
+            # start, mirroring the summary/topic applies above.
+            # take_ready_report runs the mechanical staleness gate
+            # (report subject vs. the just-applied session topic; a
+            # topic degraded to none/small talk counts as stale) and
+            # drops stale reports silently — fail to silence. The
+            # artifact is appended to the conversation history:
+            # visible to the conversation, trimmed and summarized like
+            # any exchange, but never persisted into the memory corpus
+            # (in context, absent from corpora).
+            if self.topic_profile_engine:
+                profile_report = (
+                    self.topic_profile_engine.take_ready_report(
+                        self.current_session_topic
+                    )
+                )
+                if profile_report:
+                    self._append_topic_profile_artifact(profile_report)
+                    yield ndjson(
+                        "message",
+                        "reflex_profile",
+                        {
+                            "subject": profile_report["subject"],
+                            "report": profile_report["report"],
+                        },
+                    )
 
             # ============================================================
             # PHASE 1: Build system_hint_content (per-turn dynamic content)

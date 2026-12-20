@@ -24,7 +24,10 @@ import ollama
 from litellm import token_counter
 
 from ainara.framework.config import ConfigManager
-from ainara.framework.utils import strip_command_trace_records
+from ainara.framework.utils import (
+    reflex_artifact_provider_message,
+    strip_command_trace_records,
+)
 
 from .base import DEFAULT_LOCAL_CONTEXT_WINDOW, LLMBackend
 
@@ -264,9 +267,19 @@ class OllamaLLM(LLMBackend):
         for msg in chat_history:
             if "role" in msg and "content" in msg:
                 content = msg["content"]
-                if msg["role"] == "assistant" and isinstance(content, str):
+                role = msg["role"]
+                if role == "reflex_profile":
+                    # Reflex Recall artifact (framework/topic_profile.py):
+                    # advisory context, never user/assistant speech —
+                    # user-role message wrapped in <system_hint> tags,
+                    # framework metadata dropped. See
+                    # framework.utils.reflex_artifact_provider_message.
+                    return_dict = reflex_artifact_provider_message(msg)
+                    messages.append(return_dict)
+                    continue
+                if role == "assistant" and isinstance(content, str):
                     content = strip_command_trace_records(content)
-                messages.append({"role": msg["role"], "content": content})
+                messages.append({"role": role, "content": content})
         return messages
 
     def chat(
