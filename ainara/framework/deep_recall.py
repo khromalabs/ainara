@@ -52,6 +52,10 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
+from ainara.framework.citations import (
+    CITATION_RE as _CITATION_RE,
+    CitationRegistry,
+)
 from ainara.framework.config import config
 from ainara.framework.storage.time_bounds import resolve_date_bound
 from ainara.framework.template_manager import TemplateManager
@@ -117,36 +121,11 @@ _FINAL_RE = re.compile(r"<final>(.*)</final>", re.DOTALL)
 # misplace old facts; log excerpts carry their timestamp), so a
 # digest that leaves the engine can always place each fact on a
 # timeline. With comma-separated lists inside one bracket tolerated
-# ([L:4, L:5]).
-# Production incident 2026-11-30: gemini-3.8-flash writes citation
-# lists; the old per-handle regex ([^\]\s@]+) parsed the trailing
-# comma into the handle ("4,") and every valid digest was rejected as
-# fabricated, burning the provider. The bracket-content regex plus
-# _iter_citation_handles check each listed handle individually.
-# Handles are the short per-attempt integers the tools advertise; the
-# registry expands them to real ids before the digest leaves the
-# engine (the optional @ part is tolerated on input, rewritten on
-# expansion).
-_CITATION_RE = re.compile(r"\[([ML]):([^\]]+)\]")
-
-
-def _iter_citation_handles(content: str):
-    """Yield the individual handles inside one citation bracket,
-    tolerating comma-separated lists ([L:4, L:5]) and an optional
-    '@ timestamp' suffix per item."""
-    for item in content.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        # Tolerated '@ timestamp' suffix goes before any kind prefix
-        # split ("7 @ 2026-09-17T09:01:00": the timestamp carries
-        # colons).
-        item = item.split("@", 1)[0].strip()
-        # Subsequent list items repeat the kind prefix ("4, L:5").
-        if ":" in item:
-            item = item.split(":", 1)[1].strip()
-        if item:
-            yield item
+# The citation contract (syntax regex, handle iteration, the
+# registry/validator) is shared machinery extracted to
+# framework/citations.py — the Reflex Recall topic-profile engine
+# consumes the same contracts. Engine-specific machinery (surrender
+# guards, nudges, evidence budgets) stays here.
 
 
 _NUDGE_NOTE = (
@@ -204,87 +183,29 @@ _NUDGE_PERSISTENCE_NOTE = (
 
 
 class _Attempt:
-    """Per-attempt mechanical state: the citation-handle registry and
-    the evidence-budget counter.
+    """Per-attempt mechanical state: the shared citation-handle
+    registry (framework/citations.py) and the evidence-budget counter.
 
-    Tools register each evidence hit under a short sequential handle
-    ([M:1], [L:2], ...) so the model cites trivially-copyable integers
-    instead of transcribing long ids — citation fabrication becomes a
-    copy error instead of a recall failure (the dominant production
-    rejection). The registry expands handles back to real ids before
-    the digest leaves the engine, so the trail and the interpretation
-    keep real citations. Also owns the evidence-budget accounting
+    The registry half is the shared citation contract; this class adds
+    only the pull-specific evidence-budget accounting
     (MAX_EVIDENCE_CHARS).
     """
 
     def __init__(self):
-        self._by_handle = {}  # handle str -> (kind, real_id, ts)
-        self._counter = 0  # one keyspace: handles are globally unique
+        self.citations = CitationRegistry()
         self.evidence_chars = 0
 
     def register(self, kind: str, real_id, ts=None) -> str:
-        """Map a real evidence id to (or return its existing) short
-        handle."""
-        for handle, (k, rid, _) in self._by_handle.items():
-            if k == kind and rid == real_id:
-                return handle
-        self._counter += 1
-        handle = str(self._counter)
-        self._by_handle[handle] = (kind, real_id, ts)
-        return handle
-
-    def _resolve(self, kind: str, handle: str):
-        entry = self._by_handle.get(str(handle))
-        return entry if entry and entry[0] == kind else None
+        return self.citations.register(kind, real_id, ts)
 
     def valid_citations(self, found) -> bool:
-        """True when every (kind, handle) pair the digest cites was
-        actually registered from a tool result. Comma-separated lists
-        inside one bracket are expanded before checking."""
-        return all(
-            self._resolve(kind, handle)
-            for kind, content in found
-            for handle in _iter_citation_handles(content)
-        )
+        return self.citations.valid_citations(found)
 
     def handle_list(self) -> str:
-        """All registered handles as mechanical text (for repair
-        nudges)."""
-        def _sort_key(item):
-            handle, (kind, _, _) = item
-            try:
-                return (kind, int(handle))
-            except ValueError:
-                return (kind, 0)
-        return ", ".join(
-            f"{kind}:{handle}"
-            for handle, (kind, _, _) in sorted(
-                self._by_handle.items(), key=_sort_key
-            )
-        )
+        return self.citations.handle_list()
 
     def expand(self, digest: str) -> str:
-        """Rewrite handle citations back to real ids (the digest that
-        leaves the engine always carries real citations). A list
-        bracket expands into one full citation per item."""
-        def _repl(match):
-            kind = match.group(1)
-            parts = []
-            for handle in _iter_citation_handles(match.group(2)):
-                entry = self._resolve(kind, handle)
-                if not entry:
-                    parts.append(f"{kind}:{handle}")
-                    continue
-                _, real_id, ts = entry
-                # Both kinds carry their date when one exists: the
-                # digest is the interpretation pass's only view of the
-                # past, and an undated fact reads as recent.
-                if ts:
-                    parts.append(f"[{kind}:{real_id} @ {ts}]")
-                else:
-                    parts.append(f"[{kind}:{real_id}]")
-            return " ".join(parts) if parts else match.group(0)
-        return _CITATION_RE.sub(_repl, digest)
+        return self.citations.expand(digest)
 
 
 class DeepRecallEngine:
