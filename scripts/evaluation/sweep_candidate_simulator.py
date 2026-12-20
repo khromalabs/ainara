@@ -14,8 +14,9 @@
 
 """Read-only simulator for the GREEN supersession sweep, Phase 1.
 
-Validates the mechanical full-store candidate generation designed in
-docs/proposals/green-supersession-sweep.md §3 (Phase 1) against the
+Validates mechanical full-store candidate generation (the sweep's
+original Phase-1 design; the shipped sweep traverses memory grounds —
+docs/architecture/green-memories-consolidation.md) against the
 REAL live store, without touching it:
 
 - SQLite (chat_memory.db) is opened with ``mode=ro``.
@@ -120,7 +121,7 @@ def default_golden_path():
 
 
 # Known cancellation/supersession memories from the 2026-12-18 live-store
-# case studies (docs/proposals/green-supersession-sweep.md §1).
+# case studies.
 DEFAULT_SEEDS = ["134dbb6b", "9c1b93ab"]
 
 THRESHOLDS = [0.35, 0.45, 0.55]

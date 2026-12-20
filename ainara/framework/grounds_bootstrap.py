@@ -25,8 +25,8 @@ clusters). Store access, LLM naming and write-back live in
 simulator (``scripts/evaluation/grounds_bootstrap_simulator.py``)
 exercises this module against a copy of the real store.
 
-Design: docs/proposals/green-supersession-sweep.md §5 (v3 — registry
-starts derived; grounds are wide, inclusive concepts; the snap direction
+Design: docs/architecture/green-memories-consolidation.md ("Wide
+grounds" — registry starts derived; grounds are wide, inclusive concepts; the snap direction
 always points at an established label, so the procedure is
 proliferation-proof by construction).
 """

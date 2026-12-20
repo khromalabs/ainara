@@ -14,8 +14,8 @@
 
 """Read-only dry-run simulator for the GREEN wide-ground bootstrap.
 
-Plans the grounds bootstrap (docs/proposals/green-supersession-sweep.md
-§5 v3 — label-space snap + residue clustering) against the REAL live
+Plans the grounds bootstrap (docs/architecture/green-memories-consolidation.md
+"Wide grounds" — label-space snap + residue clustering) against the REAL live
 store without touching it: the SQLite database is COPIED to a temp dir
 first (default), and the plan is computed from the copy. --apply
 re-labels the COPY only (never the live store) so the post-bootstrap
@@ -57,7 +57,7 @@ DEFAULT_DB = os.path.expanduser(
 )
 
 # Known fragmented labels from the 2026-12-18 token-migration case
-# study (docs/proposals/green-supersession-sweep.md §1) — their fate
+# study — their fate
 # under the plan is the acceptance check.
 TOKEN_CLUSTER_LABELS = [
     "Token Migration Strategy",

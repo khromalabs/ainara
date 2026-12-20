@@ -3,9 +3,9 @@
 **Status:** Draft — design agreed 2026-12, implementation deferred until the
 timestamp-first pipeline has been observed in daily use
 **Related:** `docs/architecture/green-memories-consolidation.md` (canonical
-design of the implemented two-phase pipeline),
-`docs/proposals/green-supersession-sweep.md` (reuses this proposal's queue,
-budget and fail-forward doctrine for past/wrong supersession sweeps)
+design of the implemented two-phase pipeline; the supersession sweep
+reuses this proposal's queue, budget and fail-forward doctrine for
+past/wrong supersession sweeps)
 
 > **Recall note:** the original proposal
 > `green-memories-two-phase-consolidation.md` was folded into

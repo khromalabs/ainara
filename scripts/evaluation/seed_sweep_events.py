@@ -13,7 +13,8 @@
 # This notice must be preserved in all copies or substantial portions of the code.
 
 """Seed the GREEN supersession-sweep queue from existing supersession
-memories (docs/proposals/green-supersession-sweep.md §5 step 4).
+memories (design: docs/architecture/green-memories-consolidation.md,
+"The supersession sweep").
 
 The sweep's write-time triggers only fire on NEW consolidation
 decisions; the store's PRE-EXISTING corrections (e.g. the token-migration

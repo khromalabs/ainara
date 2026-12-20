@@ -3,9 +3,7 @@
 How conversation history becomes persistent memory. Related:
 `ainara/framework/green_memories.py`, `framework/grounds_bootstrap.py`,
 `docs/architecture/orakle-skills.md`
-(anti-fabrication contract), Deep Recall agent-tier refactor,
-`docs/proposals/green-supersession-sweep.md` (grounds & sweep design
-record; the implemented parts are documented here).
+(anti-fabrication contract), Deep Recall agent-tier refactor.
 
 ## The two phases
 

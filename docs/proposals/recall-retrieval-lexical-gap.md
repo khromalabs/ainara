@@ -7,12 +7,10 @@ protocol + mechanical zero/thin-hit hints + strengthened surrender
 guardrail. See "Implementation decisions" below. Stage B DESIGNED
 (2026-12-18, full-store scan variant — supersedes the two-route §B
 sketch), not yet implemented. Real-session validation pending.
-**Related:** `docs/architecture/green-memories-consolidation.md`,
-`docs/proposals/green-context-clusters.md`,
-`docs/proposals/green-supersession-sweep.md` (complementary, separately
-tracked; its supersession sweep now traverses memory grounds rather than
-searching, and its bootstrap reuses this proposal's Stage-B machinery,
-see §6)
+**Related:** `docs/architecture/green-memories-consolidation.md` (the
+supersession sweep traverses memory grounds rather than searching, and
+its grounds bootstrap reuses this proposal's Stage-B machinery, see
+§6), `docs/proposals/green-context-clusters.md`,
 `ainara/framework/deep_recall.py`, `ainara/framework/chat_memory.py`,
 `ainara/framework/green_memories.py`
 
@@ -209,16 +207,15 @@ Retrieval-set dilution (§ analysis above) has a floor: what never
 enters the window can never climb.
 
 **Redesign: full-store candidate generation in the wrapper** — the
-Phase-1 candidate-generation philosophy from
-`green-supersession-sweep.md` (mechanical, exhaustive, over the
-whole store), applied to RANKING instead of that proposal's judgment
+Phase-1 candidate-generation philosophy the supersession sweep
+validated against the live store (mechanical, exhaustive, over the
+whole store), applied to RANKING instead of the sweep's judgment
 verdicts. The sweep remains a separate, complementary fix: it needs
 LLM judgment because its actions mutate state; §B needs only ranking
 — no LLM in the loop, doctrine-clean. (2026-12-18 update: the sweep
 was redesigned around memory grounds and now traverses rather than
-searches — this full-store-scan machinery feeds that proposal's
-bootstrap clustering instead of its runtime; the ranking role here is
-unchanged.)
+searches — this full-store-scan machinery feeds the grounds bootstrap
+instead of the sweep's runtime; the ranking role here is unchanged.)
 
 Mechanism, all inside `LexicalBoostStorage` (same seam, every
 consumer inherits):

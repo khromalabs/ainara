@@ -194,8 +194,9 @@ _HEALTH_LAST_LOSS_REASON_KEY = "green_processing_health.last_loss_reason"
 _HEALTH_RUN_IN_PROGRESS_KEY = "green_processing_health.run_in_progress"
 _HEALTH_RUN_STARTED_AT_KEY = "green_processing_health.run_started_at"
 
-# Supersession sweep queue (storage metadata key; see §4 of
-# docs/proposals/green-supersession-sweep.md). Events are recorded on
+# Supersession sweep queue (storage metadata key; design:
+# docs/architecture/green-memories-consolidation.md, "The supersession
+# sweep"). Events are recorded on
 # status transitions only and processed in bounded batches by the
 # scheduled consolidation run's prefix — fail-forward, attempts cap,
 # given_up counter. Sweep-attributed changes never spawn new events
@@ -1521,8 +1522,8 @@ class GREENMemories:
 
     def _bootstrap_grounds(self):
         """One-time heal of the topic vocabulary's fragmentation into
-        WIDE grounds (docs/proposals/green-supersession-sweep.md §5,
-        v3). Years of per-event facet minting left ~1 topic per 2-3
+        WIDE grounds (docs/architecture/green-memories-consolidation.md,
+        "Wide grounds"). Years of per-event facet minting left ~1 topic per 2-3
         memories; the live store validated the shape (1,415 labels over
         2,961 memories, 78% minted exactly once).
 
@@ -4288,7 +4289,8 @@ class GREENMemories:
         self.storage.set_metadata(_HEALTH_RUN_IN_PROGRESS_KEY, "false")
 
     # ------------------------------------------------------------------
-    # Supersession sweep (docs/proposals/green-supersession-sweep.md §4)
+    # Supersession sweep (docs/architecture/green-memories-consolidation.md,
+    # "The supersession sweep")
     #
     # A consolidation decision that CHANGES stored state (non-empty
     # past_memory_ids, a retract) records a sweep event. The scheduled
