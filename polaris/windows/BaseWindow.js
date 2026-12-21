@@ -83,6 +83,21 @@ class BaseWindow {
             Logger.log(`${this.name} lost focus`);
         });
 
+        // Diagnosis: a WM/compositor-initiated minimize currently leaves NO
+        // trace anywhere (no listener existed) while isVisible() keeps
+        // returning true - the suspected "UI vanished but window still
+        // there" state behind the com-ring auto-disappear reports.
+        // Trace both transitions so it is attributable on reproduction.
+        this.window.on('minimize', () => {
+            Logger.log(`[MinimizeTrace] ${this.name} minimized`, {
+                stack: new Error().stack,
+            });
+        });
+
+        this.window.on('restore', () => {
+            Logger.log(`[MinimizeTrace] ${this.name} restored from minimize`);
+        });
+
         this.window.on('focus', () => {
             Logger.log(`[${this.name}] gained focus - window state:`, {
                 isVisible: this.window.isVisible(),
@@ -101,6 +116,14 @@ class BaseWindow {
 
         this.window.webContents.on('crashed', () => {
             Logger.error(`[${this.name}] Renderer process crashed`);
+        });
+
+        // Diagnosis: a renderer (or GPU-backed surface) dying can leave a
+        // transparent window mapped but painting nothing - UI "vanishes"
+        // while the window (and its taskbar entry) stays. 'crashed' alone
+        // misses details; render-process-gone carries reason/exitCode.
+        this.window.webContents.on('render-process-gone', (event, details) => {
+            Logger.error(`[${this.name}] Renderer process gone:`, JSON.stringify(details));
         });
 
         this.window.webContents.on('did-finish-load', () => {
@@ -184,6 +207,10 @@ class BaseWindow {
 
     isFocused() {
         return this.window.isFocused();
+    }
+
+    isMinimized() {
+        return !this.window.isDestroyed() && this.window.isMinimized();
     }
 
     send(channel, ...args) {

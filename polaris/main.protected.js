@@ -681,6 +681,22 @@ function appSetupShortcuts() {
         shortcutRegistered = globalShortcut.register(
             shortcutKey,
             () => {
+                // [F1Trace] diagnosis: log which branch the summon takes and
+                // the full visibility/minimized/focus state of both windows
+                // at the moment of the keypress. The reported bug leaves the
+                // UI invisible while Electron still considers it visible, so
+                // this snapshot decides between the repair branches.
+                const comRingTrace = windowManager.getWindow('comRing');
+                const chatDisplayTrace = windowManager.getWindow('chatDisplay');
+                const winState = (w) => w
+                    ? `${w.isVisible() ? 'visible' : 'hidden'}`
+                        + `${w.isMinimized() ? '+minimized' : ''}`
+                        + `${w.isFocused() ? '+focused' : ''}`
+                    : 'missing';
+                Logger.log('[F1Trace] shortcut pressed:'
+                    + ` appWindowFocused=${windowManager.isAnyApplicationWindowFocused()}`
+                    + ` ring=${winState(comRingTrace)}`
+                    + ` float=${winState(chatDisplayTrace)}`);
                 if (windowManager.isAnyApplicationWindowFocused()) {
                     Logger.log('Show shortcut ignored: Polaris already has focus');
                     return;
@@ -1230,6 +1246,13 @@ function initializeAutoUpdater() {
 }
 
 function appSetupEventHandlers() {
+    // Diagnosis: a dying GPU/utility/helper process can leave transparent
+    // windows mapped but painting nothing - UI "vanishes", taskbar entry
+    // stays. Log reason/exitCode so such a death is attributable.
+    app.on('child-process-gone', (event, details) => {
+        Logger.error('[ChildProcGone] helper process died:', JSON.stringify(details));
+    });
+
     // Add handler for Wake Word status updates from com-ring
     ipcMain.on('wakeword-status', (event, status) => {
         // // status can be: 'listening', 'active' (recording), 'inactive'
