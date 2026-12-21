@@ -13,6 +13,7 @@ provider. Run:
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -303,6 +304,34 @@ def test_budget_post_expansion():
     app_config.set("memory.injection.topic_profile.report_max_chars", 4000)
 
 
+def test_transition_gate():
+    print("transition gate (trigger_on_transition):")
+    green = StubGreenMemories()
+    engine = make_engine(green)
+    engine._executor = ThreadPoolExecutor(max_workers=1)
+    fired = []
+    engine.trigger = lambda label: fired.append(label)
+    engine._already_profiled = lambda label: False
+
+    # Same subject, re-worded label (cos ~0.95 >= 0.7): no fire.
+    engine.trigger_on_transition(
+        "japan vacation prep", "trip to japan planning"
+    )
+    check("re-wording of live subject does not fire", fired == [])
+    # Genuine transition (cos 0.0 < 0.7): fires.
+    engine.trigger_on_transition("cooking pasta", "trip to japan planning")
+    check("genuine transition fires", fired == ["cooking pasta"])
+    # First computation (no previous label): always a transition.
+    engine.trigger_on_transition("trip to japan planning", None)
+    check("first computation fires",
+          fired == ["cooking pasta", "trip to japan planning"])
+    # Artifact-dedupe backstop still blocks repeats.
+    engine._already_profiled = lambda label: True
+    engine.trigger_on_transition("cooking pasta", "trip to japan planning")
+    check("already-profiled backstop blocks", len(fired) == 2)
+    engine._executor.shutdown(wait=True)
+
+
 def test_single_flight():
     print("single-flight / pending slot:")
     green = StubGreenMemories()
@@ -424,6 +453,7 @@ def main():
     test_budget_condense()
     test_budget_post_expansion()
     test_staleness()
+    test_transition_gate()
     test_single_flight()
     test_artifact_role_sanitize()
     test_artifact_never_persisted()

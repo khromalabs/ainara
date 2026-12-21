@@ -463,12 +463,41 @@
                         },
                         "topic_profile": {
                             "type": "object",
-                            "description": "Reflex Recall: ambient topic-profile layer. When the background session-topic classifier produces a real label, a single-pass profile of what the memory corpus holds about that subject is synthesized in the background and injected as an advisory context section while the subject stays live. Background only, never user-visible latency; fail to silence.",
+                            "description": "Reflex Recall: ambient topic-profile layer. When the background big-picture topic tracker detects a subject TRANSITION (a label dissimilar from the current big-picture topic), a single-pass profile of what the memory corpus holds about that subject is synthesized in the background and injected as an advisory context section while the subject stays live. Triggering is decoupled from the reactive session-topic classifier, whose label re-words every turn and is reserved for GREEN's topic boost. Background only, never user-visible latency; fail to silence.",
                             "properties": {
                                 "enabled": {
                                     "type": "boolean",
                                     "default": true,
                                     "description": "Enable the Reflex Recall engine. Fail-to-silence by design (a dropped or failed profile never surfaces); default enabled after live-session validation, threshold tuning remains benchmark-gated (see docs/proposals/reflex-recall.md)."
+                                },
+                                "transition": {
+                                    "type": "object",
+                                    "properties": {
+                                        "min_similarity": {
+                                            "type": "number",
+                                            "minimum": 0.0,
+                                            "maximum": 1.0,
+                                            "default": 0.7,
+                                            "description": "Transition gate: a freshly computed big-picture label at or above this embedding similarity against the current big-picture topic is the SAME subject still live, so no profile fires. First computation (no previous label) is always a transition. Without an embedding model the gate fails open to the artifact-dedupe backstop."
+                                        }
+                                    }
+                                },
+                                "big_picture": {
+                                    "type": "object",
+                                    "properties": {
+                                        "first_compute_turns": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "default": 6,
+                                            "description": "Turns into a session before the first big-picture topic computation. Shorter sessions stay profile-free (the context window owns the recents)."
+                                        },
+                                        "heartbeat_turns": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "default": 12,
+                                            "description": "Turns between big-picture topic recomputes once one exists. The big-picture track is deliberately slow: its label is the stable session subject, unlike the reactive per-turn classifier."
+                                        }
+                                    }
                                 },
                                 "probe": {
                                     "type": "object",
@@ -502,7 +531,7 @@
                                             "minimum": 0.0,
                                             "maximum": 1.0,
                                             "default": 0.5,
-                                            "description": "Apply-time staleness gate: the finished report injects only if its subject still matches the CURRENT session topic above this embedding similarity; a topic degraded to none/small talk counts as stale. No extra LLM call."
+                                            "description": "Apply-time staleness gate: the finished report injects only if its subject still matches the CURRENT big-picture topic above this embedding similarity; no big-picture topic counts as stale. No extra LLM call."
                                         }
                                     }
                                 },

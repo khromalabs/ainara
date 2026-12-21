@@ -174,6 +174,38 @@ class ChatManager:
         self.session_topic_age = 0
         self.session_topic_lock = threading.Lock()
 
+        # --- Big-picture topic (Reflex Recall trigger signal) ---
+        # A second, deliberately SLOW topic track: the stable subject
+        # the session revolves about. The reactive session topic above
+        # keeps feeding GREEN's topic boost — it wants the last
+        # concepts, and its label re-words itself on every exchange.
+        # This track exists ONLY as the Reflex Recall trigger: the
+        # engine fires on a big-picture TRANSITION (dissimilar label),
+        # never on every re-wording of a stable subject — one profile
+        # per subject by construction. Recomputed on a turn heartbeat
+        # (its only producer; sessions that never trim still get
+        # profiles this way). Session-lifetime: no decay, unlike the
+        # reactive topic.
+        self.big_picture_first_compute_turns = config.get(
+            "memory.injection.topic_profile.big_picture"
+            ".first_compute_turns",
+            6,
+        )
+        self.big_picture_heartbeat_turns = config.get(
+            "memory.injection.topic_profile.big_picture.heartbeat_turns",
+            12,
+        )
+        self.current_big_picture_topic: Optional[str] = None
+        self.new_big_picture_topic: Optional[str] = None
+        self.big_picture_age = 0
+        self.session_turn_count = 0
+        # Guard against double submission across back-to-back turns
+        # (a pending slot only appears when the background task
+        # finishes; without this flag, two consecutive turn-end calls
+        # could both see first_due and submit duplicate computations —
+        # a wasted LLM call and a double profile fire).
+        self._big_picture_in_progress = False
+
         self.max_guardrail_retries = config.get("guardrails.max_retries", 2)
         self._orakle_trailing_text_violation = False
         # Per-turn Orakle syntax reminder (see system_hint block in
@@ -900,12 +932,6 @@ class ChatManager:
                             "Fused session topic from summary pass:"
                             f" {llm_topic}"
                         )
-                    # Reflex Recall fires at computation time: the
-                    # label is computed during the user's composing
-                    # window so the report is ready before the next
-                    # turn is answered (gates + single-flight inside
-                    # the engine).
-                    self._trigger_topic_profile(llm_topic)
 
             except Exception as e:
                 logger.error(f"Error in background summary task: {e}")
@@ -920,13 +946,124 @@ class ChatManager:
         # Submit the task to our executor
         self.summary_executor.submit(_background_summary_task)
 
-    def _trigger_topic_profile(self, label: str) -> None:
-        """Fire the Reflex Recall background profile for a freshly
-        computed session-topic label (both fusion sites and the manual
-        /compact pass route through here). The engine owns the gates
-        and the single-flight executor; this call never blocks."""
-        if self.topic_profile_engine:
-            self.topic_profile_engine.trigger(label)
+    def _recent_topic_window_lines(self) -> List[str]:
+        """Recent-exchange window for topic detection (shared by the
+        reactive classifier and the big-picture tracker): role-prefixed,
+        truncated lines, oldest first."""
+        window_msgs = [
+            msg
+            for msg in self.chat_history[-self.session_topic_window:]
+            if isinstance(msg, dict)
+            and msg.get("role") in ("user", "assistant")
+            and msg.get("content")
+        ]
+        if not window_msgs:
+            return []
+        window_lines = []
+        for msg in window_msgs:
+            content = " ".join(msg["content"].split())
+            if len(content) > self.session_topic_max_msg_chars:
+                content = (
+                    content[: self.session_topic_max_msg_chars].rstrip()
+                    + "…"
+                )
+            window_lines.append(f"{msg['role']}: {content}")
+        return window_lines
+
+    def _update_big_picture_topic_in_background(self) -> None:
+        """Trigger the background big-picture topic update.
+
+        The big-picture topic is the stable subject the session
+        revolves about — the Reflex Recall trigger signal. It is
+        deliberately slow: turn-count gated (first computation after
+        ``first_compute_turns`` turns, then recomputed every
+        ``heartbeat_turns``), never per turn like the reactive
+        session-topic classifier, whose label re-words itself on every
+        exchange and would multiply profiles of the same subject.
+
+        Firing is transition-based: the engine triggers a profile only
+        when the new label is dissimilar from the current big-picture
+        topic (and not already profiled in history) — one profile per
+        subject by construction. The label itself is computed during
+        the user's composing window; the pending slot is applied at the
+        start of the next turn (same pattern as new_session_topic)."""
+        if not (self.memory_enabled and self.green_memories):
+            return
+        if not self.topic_executor or not self.topic_profile_engine:
+            return
+        with self.session_topic_lock:
+            first_due = (
+                self.current_big_picture_topic is None
+                and self.new_big_picture_topic is None
+                and self.session_turn_count
+                >= self.big_picture_first_compute_turns
+            )
+            heartbeat_due = (
+                self.current_big_picture_topic is not None
+                and self.big_picture_age
+                >= self.big_picture_heartbeat_turns
+            )
+            due = (first_due or heartbeat_due) and (
+                not self._big_picture_in_progress
+            )
+            if due:
+                self._big_picture_in_progress = True
+        if not due:
+            return
+
+        window_lines = self._recent_topic_window_lines()
+        if not window_lines:
+            return
+        template_context = {
+            "previous_topic": self.current_big_picture_topic or "none",
+            "conversation_window": "\n".join(window_lines),
+        }
+        if self.current_summary and self.current_summary != "-":
+            template_context["current_summary"] = self.current_summary
+        prompt = self.template_manager.render(
+            "framework.chat_manager.big_picture_topic", template_context
+        )
+
+        def _background_big_picture_task():
+            try:
+                temp_history = []
+                self.llm.add_msg(
+                    "You are a helpful assistant.", temp_history, "system"
+                )
+                self.llm.add_msg(prompt, temp_history, "user")
+                raw = self.llm.chat(chat_history=temp_history, stream=False)
+                label = (raw or "").strip().strip("'\"")
+                if re.fullmatch(
+                    r"(none|n/?a|unknown|no( clear)? topic)[.!\"]*",
+                    label,
+                    re.IGNORECASE,
+                ):
+                    return
+                if not label:
+                    return
+                label = label[:60]
+                # Reflex fires at computation time, gated on
+                # TRANSITION: only a label dissimilar from the current
+                # big-picture topic (and not already profiled in
+                # history) starts a profile run.
+                self.topic_profile_engine.trigger_on_transition(
+                    label, self.current_big_picture_topic
+                )
+                with self.session_topic_lock:
+                    if self.new_big_picture_topic is None:
+                        self.new_big_picture_topic = label
+                        logger.info(
+                            f"Background big-picture topic: {label}"
+                        )
+            except Exception as e:
+                logger.error(
+                    f"Error in background big-picture task: {e}"
+                )
+            finally:
+                with self.session_topic_lock:
+                    self._big_picture_in_progress = False
+
+        self.topic_executor.submit(_background_big_picture_task)
 
     def _append_topic_profile_artifact(self, report: dict) -> None:
         """Append a finished Reflex Recall report to the conversation
@@ -982,25 +1119,9 @@ class ChatManager:
         if not self.topic_executor or not self.session_topic_classifier_enabled:
             return
 
-        window_msgs = [
-            msg
-            for msg in self.chat_history[-self.session_topic_window:]
-            if isinstance(msg, dict)
-            and msg.get("role") in ("user", "assistant")
-            and msg.get("content")
-        ]
-        if not window_msgs:
+        window_lines = self._recent_topic_window_lines()
+        if not window_lines:
             return
-        window_lines = []
-        for msg in window_msgs:
-            content = " ".join(msg["content"].split())
-            if len(content) > self.session_topic_max_msg_chars:
-                content = (
-                    content[: self.session_topic_max_msg_chars].rstrip()
-                    + "…"
-                )
-            window_lines.append(f"{msg['role']}: {content}")
-
         template_context = {
             "previous_topic": self.current_session_topic or "none",
             "conversation_window": "\n".join(window_lines),
@@ -1036,9 +1157,6 @@ class ChatManager:
                         logger.info(
                             f"Background topic classifier: {label[:60]}"
                         )
-                # Reflex Recall fires at computation time (see the
-                # summary-pass site for the timing argument).
-                self._trigger_topic_profile(label)
             except Exception as e:
                 logger.error(f"Error in background topic task: {e}")
 
@@ -1639,15 +1757,13 @@ class ChatManager:
             self.current_summary = summary
 
         # Fused session-topic from the summary pass: same discipline as
-        # the background tasks — never clobber a pending update.
+        # the background tasks — never clobber a pending update. The
+        # Reflex trigger lives on the big-picture track only; the
+        # reactive label never starts a profile.
         if llm_topic:
             with self.session_topic_lock:
                 if self.new_session_topic is None:
                     self.new_session_topic = llm_topic
-            # Manual compaction: the folded summary pass computed a
-            # topic too — the Reflex gates decide whether the (possibly
-            # same) subject still deserves a profile.
-            self._trigger_topic_profile(llm_topic)
 
         new_history = []
         if system_message is not None:
@@ -2329,20 +2445,38 @@ class ChatManager:
                         self.current_session_topic = None
                         self.session_topic_age = 0
 
+            # --- Big-picture topic (slow track, Reflex trigger signal) ---
+            # Same pending-slot pattern, but session-lifetime: no decay.
+            # The age counter only gates the heartbeat recompute.
+            with self.session_topic_lock:
+                self.session_turn_count += 1
+                if self.new_big_picture_topic:
+                    self.current_big_picture_topic = (
+                        self.new_big_picture_topic
+                    )
+                    self.new_big_picture_topic = None
+                    self.big_picture_age = 0
+                    logger.info(
+                        "Applied new big-picture topic:"
+                        f" {self.current_big_picture_topic}"
+                    )
+                elif self.current_big_picture_topic:
+                    self.big_picture_age += 1
+
             # --- Reflex Recall (topic profile): atomic apply at turn
             # start, mirroring the summary/topic applies above.
             # take_ready_report runs the mechanical staleness gate
-            # (report subject vs. the just-applied session topic; a
-            # topic degraded to none/small talk counts as stale) and
-            # drops stale reports silently — fail to silence. The
-            # artifact is appended to the conversation history:
-            # visible to the conversation, trimmed and summarized like
-            # any exchange, but never persisted into the memory corpus
-            # (in context, absent from corpora).
+            # (report subject vs. the just-applied big-picture topic;
+            # no big-picture topic counts as stale) and drops stale
+            # reports silently — fail to silence. The artifact is
+            # appended to the conversation history: visible to the
+            # conversation, trimmed and summarized like any exchange,
+            # but never persisted into the memory corpus (in context,
+            # absent from corpora).
             if self.topic_profile_engine:
                 profile_report = (
                     self.topic_profile_engine.take_ready_report(
-                        self.current_session_topic
+                        self.current_big_picture_topic
                     )
                 )
                 if profile_report:
@@ -2991,6 +3125,10 @@ class ChatManager:
             # Trigger background session-topic detection (runs every turn;
             # cheap embedding inference while the user composes the next one)
             self._update_session_topic_in_background()
+
+            # Big-picture topic tracker (Reflex Recall trigger signal):
+            # turn-count gated, computes at most every heartbeat_turns.
+            self._update_big_picture_topic_in_background()
 
             # --- Memory Decay ---
             if self.memory_enabled and self.memory_decay_interval > 0:

@@ -34,15 +34,21 @@ There is no middle ground: nothing proactively gives the conversation a
 discussion. The gap-filling instinct this creates (trigger the pull
 skill, make the user wait) is exactly the cost Reflex Recall removes.
 
-The trigger already exists and is already paid for: ChatManager computes
-a session topic every turn in the background (per-turn classifier +
-fused assistant-evaluated topic from the summary pass), precisely to
-boost retrieval quality. The topic label is a ready-made query. This
-proposal spends it on a third layer: a **topic profile** — a cited,
-synthesis-generated report of what the memory corpus holds about the
-current subject, produced in the background during the user's
-composing window and injected into the next turn as a separate context
-section.
+The trigger already exists and is already paid for: ChatManager
+computes a session topic every turn in the background (per-turn
+classifier + fused assistant-evaluated topic from the summary pass),
+precisely to boost retrieval quality. The reactive label is a ready
+query for the PROFILE itself — but not the right TRIGGER: it re-words
+itself on every exchange, so triggering on it profiled the same
+subject once per wording (2026-12-20 live session: ~91% of turns
+triggered, 74% injected, ~8 profiles of one session theme under
+different labels). The trigger signal is instead a deliberately slow
+**big-picture topic** track — the stable subject the session revolves
+about — and profiles fire only on its transitions.
+This proposal spends all of it on a third layer: a **topic profile** —
+a cited, synthesis-generated report of what the memory corpus holds
+about the current subject, produced in the background and injected
+into the conversation as a separate context section.
 
 ### The three-layer stack (the frame this proposal fixes)
 
@@ -110,37 +116,53 @@ at first and enrich as consolidation catches up. Not a bug — the stack
 covers it (context window carries the recents) — but the evaluation
 below must weight *established-subject* recall accordingly.
 
-### Trigger: fire at generation, gate at application
+### Trigger: the big-picture track, fire on transition, gate at application
 
-The timing argument from the code: the session-topic background tasks
-fire immediately after the assistant's answer completes — the label is
-*computed* during the user's composing window and only *applied* at the
-start of the next turn. The Reflex trigger fires at **computation**
-time (the same background moment the classifier runs, end of turn N),
-so the report is ready before turn N+1 is answered. The apply-time
-check is not the trigger — it is only the staleness gate for reports
-that land late.
+Two topic tracks with opposite freshness requirements, one per
+consumer (revised after the 2026-12-20 live session — see Deviations
+#10):
+
+| Track | Cadence | Semantics | Consumer |
+|---|---|---|---|
+| Reactive session topic (existing) | per turn | "what is being discussed RIGHT NOW" | GREEN `topic_boost` |
+| Big-picture topic (new) | turn-count gated (first compute + heartbeat) | "the stable subject this session is about" | Reflex trigger + staleness gate |
+
+The reactive label keeps feeding GREEN untouched: its reactivity is
+exactly right for retrieval boosting and exactly wrong for triggering
+profiles. The big-picture tracker (ChatManager) computes a stable
+subject label from the summary + recent window; the engine's
+`trigger_on_transition` fires only when the new label is dissimilar
+(embedding similarity below `transition.min_similarity`) from the
+current big-picture topic — one profile per subject by construction,
+with the artifact dedupe demoted to a backstop. Timing follows the
+computation-time argument: the label is computed during the user's
+composing window and applied at the start of the next turn, so the
+report is typically ready within a turn or two of the transition. The
+apply-time check is not the trigger — it is only the staleness gate
+for reports that land late.
 
 Gating chain, cheapest checks first:
 
-1. Label is a real topic (not `none`/small talk — the classifier
-   already abstains there).
-2. **Similarity dedupe**: LLM labels drift in wording for the same
-   subject. Test "is this subject already profiled this session?" with
+1. Label is a real topic (not `none` — the big-picture tracker
+   abstains on small talk / no stable subject, same as the reactive
+   classifier).
+2. **Transition gate**: embedding similarity of the new label against
+   the current big-picture topic. Similar = same subject still live →
+   no trigger. First computation is always a transition.
+3. **Similarity dedupe (backstop)**: LLM labels drift in wording.
+   Test "is this subject already profiled this session?" with
    embedding similarity against the set of already-investigated
-   subjects (reuse the `get_topics_similar_to_label` machinery) — never
-   string equality. Same subject is never profiled twice per session.
-3. **Embedding probe**: one semantic retrieval probe against GREEN with
+   subjects (reuse the `get_topics_similar_to_label` machinery) —
+   never string equality.
+4. **Embedding probe**: one semantic retrieval probe against GREEN with
    the topic label. Top-k similarity below threshold → no history to
-   profile → skip. Nearly free; expected to kill the majority of
-   triggers.
-4. Submit to a dedicated single-flight executor.
+   profile → skip. Nearly free.
+5. Submit to a dedicated single-flight executor.
 
-Immediate firing (no stabilization debounce) is safe *because* (2) and
-the single-flight executor exist: churn on unstable labels costs at
-most one in-flight run plus pending-slot overwrites. Sessions may still
-tune a short debounce via config if the benchmark shows label
-flip-flopping matters in practice.
+The heartbeat recompute (every `heartbeat_turns`) means a mid-session
+pivot is detected within at most one heartbeat window — acceptable
+latency for an ambient layer whose subject is, by definition, already
+live for several turns.
 
 ### Concurrency contract
 
@@ -156,10 +178,9 @@ addition:
   start of the next turn alongside the summary).
 - **Stale-on-arrival, decided at apply time**: when the report lands,
   a *mechanical* check (embedding similarity, no extra LLM) between the
-  report's subject and the *current* session topic / recent turns.
-  Above threshold → inject at next turn start, stamped with its topic.
-  Below → drop silently. A topic that degraded to `none` (small talk
-  while the run was in flight) counts as stale.
+  report's subject and the *current big-picture topic*. Above
+  threshold → inject at next turn start, stamped with its topic.
+  Below → drop silently. No big-picture topic counts as stale.
 - **No cancellation** of in-flight runs — LiteLLM calls are not cheaply
   cancellable, users circle back, and the apply-time gate already
   decides. Let it land; the gate decides.
@@ -316,6 +337,10 @@ Under `memory.injection.topic_profile.*`, following the
 - `enabled` (default flipped to `true` after live-session validation
   on 2026-12-20 — see Deviations #8; threshold tuning stays
   benchmark-gated)
+- `transition.min_similarity` — the transition gate vs. the current
+  big-picture topic
+- `big_picture.first_compute_turns` / `big_picture.heartbeat_turns` —
+  big-picture track cadence
 - `probe.min_similarity` — the embedding-probe gate
 - `dedupe.min_similarity` — subject dedupe vs. already-profiled set
 - `report_max_chars`
@@ -379,8 +404,9 @@ against the benchmark, never tuned by feel.
    citing nothing fails the contract (topic pinning depends on
    citations existing).
 6. **Compaction lifecycle out of scope for v1** (revised section above);
-   the manual-`/compact` fused topic still triggers profiling through
-   the ordinary gates.
+   the manual-`/compact` pass does not itself trigger profiling — it
+   feeds the reactive session topic only. The big-picture heartbeat
+   covers compaction-caused background gaps.
 7. **Wire format**: the artifact sanitizes to a `user`-role message
    wrapped in `<system_hint>` tags (not `system`), for blanket
    compatibility with strict local chat templates; the wrapper is
@@ -403,3 +429,23 @@ against the benchmark, never tuned by feel.
    condense pass targets the measured inflation ratio and a validated
    report is never dropped for residual overshoot (advisory context is
    not a wrong claim).
+10. **Big-picture trigger track** (2026-12-20, after a full day of
+    live use): triggering on the reactive session-topic label fired on
+    ~91% of turns and injected on ~74% — the same session theme got
+    profiled ~8 times under different label wordings, because LLM
+    label drift sits well below the 0.75 dedupe threshold. The label
+    the reactive classifier produces is, by its own template,
+    "RIGHT NOW"-semantics — the correct signal for GREEN's topic
+    boost, the wrong one for a per-subject profile layer. The trigger
+    now runs on a dedicated slow **big-picture topic** track (stable
+    subject, turn-count gated: first compute after
+    `big_picture.first_compute_turns`, recompute every
+    `big_picture.heartbeat_turns`), and the engine fires only on
+    transitions (`transition.min_similarity` vs. the current
+    big-picture topic). Same-theme re-wordings no longer reach the
+    gates; the artifact dedupe is a backstop, not the primary gate.
+    The staleness gate compares against the big-picture topic too
+    (the reactive comparison made it vacuous: 0 stale drops in a full
+    day). GREEN's ranking is untouched. Expected effect: injection
+    rate from ~74% of turns to single digits — measured in the next
+    live session before any threshold tuning.

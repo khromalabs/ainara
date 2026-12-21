@@ -23,11 +23,19 @@ The memory system has two retrieval layers at opposite ends of the
 cost/depth spectrum: per-turn embedding injection (GREEN, cheap and
 pointwise) and Deep Recall (deliberative, exhaustive, user-visible
 latency). Reflex Recall is the middle layer: when the background
-session-topic classifier produces a real topic label, this engine
+big-picture topic tracker detects a subject TRANSITION, this engine
 profiles what the GREEN memory corpus holds about that subject — one
 or two semantic retrievals and one synthesis pass over the memory-tier
 LLM chain — and the finished report is injected as advisory context
 while the subject stays live. No user wait, no investigation loop.
+
+Triggering is deliberately decoupled from the reactive session-topic
+classifier: that label re-words itself on every exchange (its consumer,
+GREEN's topic boost, wants exactly that) and triggering profiles on it
+fired on ~91% of turns, profiling the same subject once per wording.
+The trigger signal is instead the slow big-picture topic track
+(ChatManager), and trigger_on_transition fires only on dissimilar
+labels — one profile per subject by construction.
 
 Contracts inherited from the Deep Recall sibling (via
 framework/citations.py): the citation format, the mechanical
@@ -80,13 +88,14 @@ _MAX_EVIDENCE_CHARS_PER_HIT = 600
 class TopicProfileEngine:
     """Ambient single-pass profiler over GREEN memories.
 
-    Lifecycle per subject: trigger(label) → gates (subject dedupe,
-    topic-vocabulary probe, content probe) → one synthesis pass on the
-    memory-tier chain → report parked in the ready slot. ChatManager
-    takes it at the next turn start (take_ready_report), applies the
-    mechanical staleness gate against the current session topic, and
-    appends the artifact to the conversation history. Every failure
-    path returns None / drops silently: fail to silence.
+    Lifecycle per subject: trigger_on_transition(big-picture label) →
+    gates (subject dedupe, topic-vocabulary probe, content probe) →
+    one synthesis pass on the memory-tier chain → report parked in the
+    ready slot. ChatManager takes it at the next turn start
+    (take_ready_report), applies the mechanical staleness gate against
+    the current big-picture topic, and appends the artifact to the
+    conversation history. Every failure path returns None / drops
+    silently: fail to silence.
     """
 
     def __init__(self, green_memories):
@@ -129,8 +138,8 @@ class TopicProfileEngine:
         self._artifact_subjects_provider = provider
 
     def trigger(self, label: str) -> None:
-        """Fire a profile run for a freshly computed session-topic
-        label. Called from the background topic/summary threads —
+        """Fire a profile run for a subject label. Called from the
+        background big-picture thread (via trigger_on_transition) —
         never blocks, never raises.
 
         Single-flight per subject: a trigger while one run is in
@@ -154,15 +163,61 @@ class TopicProfileEngine:
         )
         self._executor.submit(self._worker, label)
 
+    def trigger_on_transition(
+        self, label: str, previous_label: Optional[str]
+    ) -> None:
+        """Transition-gated trigger: fire only when the freshly
+        computed big-picture label represents a subject change, not a
+        re-wording of the current one. Called from the background
+        big-picture thread — never blocks, never raises.
+
+        The gate is mechanical (embedding similarity, no LLM): a label
+        similar to the previous big-picture label is the SAME subject
+        still live → no trigger. First computation (no previous label)
+        is always a transition. Without an embedding model the gate
+        fails open to the artifact-dedupe backstop inside trigger():
+        the mechanical surface of this layer is advisory context, so a
+        rare extra profile beats silencing genuine transitions."""
+        if not self._executor or not label or not label.strip():
+            return
+        if previous_label and previous_label.strip():
+            min_sim = config.get(
+                "memory.injection.topic_profile.transition.min_similarity",
+                0.7,
+            )
+            label_vec = self._embed(label)
+            prev_vec = self._embed(previous_label)
+            if label_vec is not None and prev_vec is not None:
+                sim = self._cosine(label_vec, prev_vec)
+                if sim >= min_sim:
+                    logger.info(
+                        f"TOPIC_PROFILE: big-picture label matches the"
+                        f" current subject (similarity {sim:.2f} >="
+                        f" {min_sim}), no transition, skipped:"
+                        f" {label[:60]}"
+                    )
+                    return
+            # No embedding model: fall through to trigger(); the
+            # artifact-dedupe backstop still limits duplicates.
+        # Backstop: never re-profile a subject whose artifact is still
+        # in the conversation history (gate 2 also re-checks at run
+        # time; this early check avoids submitting doomed runs).
+        if self._already_profiled(label):
+            logger.info(
+                f"TOPIC_PROFILE: subject already profiled, skipped:"
+                f" {label[:60]}"
+            )
+            return
+        self.trigger(label)
+
     def take_ready_report(
         self, current_topic: Optional[str]
     ) -> Optional[Dict[str, Any]]:
         """Atomically take the finished report, if any, and apply the
         mechanical staleness gate: the report injects only if the
-        session topic it was profiled for is still the session topic
-        now (embedding similarity, no extra LLM). A topic that
-        degraded to none/small talk counts as stale. Called once per
-        turn start by ChatManager."""
+        big-picture subject it was profiled for is still the current
+        big-picture topic now (embedding similarity, no extra LLM).
+        Called once per turn start by ChatManager."""
         with self._lock:
             report = self._ready
             self._ready = None
@@ -283,6 +338,9 @@ class TopicProfileEngine:
                     f" chars, {len(report['citations'])} citations):"
                     f" {label[:60]}"
                 )
+                logger.info(
+                    f"TOPIC_PROFILE: report (full): {report}"
+                )
             return report
         except Exception:
             logger.exception(
@@ -344,8 +402,8 @@ class TopicProfileEngine:
         run was in flight) counts as stale."""
         if not current_topic:
             logger.debug(
-                "TOPIC_PROFILE: staleness gate: no current session topic"
-                " (degraded to none/small talk) -> stale"
+                "TOPIC_PROFILE: staleness gate: no current big-picture"
+                " topic -> stale"
             )
             return False
         subject_vec = self._embed(subject)
