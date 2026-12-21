@@ -1102,6 +1102,54 @@ class ChatManager:
             and msg.get("subject")
         ]
 
+    def _reflex_artifact_entries(self) -> list:
+        """The reflex_profile entries currently in chat_history — the
+        same dicts, in history order (oldest first). Input to the
+        engine's artifact-cap eviction decision."""
+        return [
+            msg
+            for msg in self.chat_history
+            if isinstance(msg, dict)
+            and msg.get("role") == "reflex_profile"
+        ]
+
+    def _enforce_reflex_artifact_cap(self, incoming_subject: str) -> bool:
+        """Artifact-cap policy at injection time (GREEN-style adaptive
+        sizing, decided by TopicProfileEngine.artifact_cap): makes room
+        for the incoming artifact by evicting the least relevant
+        in-history report — the one whose subject drifted furthest from
+        the current big-picture topic (engine-decided via
+        plan_artifact_evictions, mechanically applied here). An evicted
+        subject becomes re-profileable by design (the dedupe set is
+        derived from history). Returns False when the incoming report
+        must not inject (cap 0: Reflex Recall silent in-context) — the
+        report is already consumed from the ready slot, so this is a
+        silent drop (fail to silence)."""
+        cap = self.topic_profile_engine.artifact_cap(
+            self.llm.get_context_window() if self.llm else None
+        )
+        if cap <= 0:
+            logger.info(
+                "Reflex Recall artifact cap is 0: report dropped without"
+                f" injection: '{incoming_subject}'"
+            )
+            return False
+        entries = self._reflex_artifact_entries()
+        evictions = self.topic_profile_engine.plan_artifact_evictions(
+            entries, cap, self.current_big_picture_topic
+        )
+        for entry in evictions:
+            subject = entry.get("subject") or "?"
+            self.chat_history[:] = [
+                msg for msg in self.chat_history if msg is not entry
+            ]
+            logger.info(
+                f"Reflex Recall artifact evicted by cap policy (cap"
+                f" {cap}): '{subject}' (its subject becomes"
+                f" re-profileable)"
+            )
+        return True
+
     def _update_session_topic_in_background(self):
         """Trigger the background per-turn session-topic update.
 
@@ -2479,7 +2527,12 @@ class ChatManager:
                         self.current_big_picture_topic
                     )
                 )
-                if profile_report:
+                if (
+                    profile_report
+                    and self._enforce_reflex_artifact_cap(
+                        profile_report["subject"]
+                    )
+                ):
                     self._append_topic_profile_artifact(profile_report)
                     yield ndjson(
                         "message",

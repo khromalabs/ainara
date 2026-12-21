@@ -511,6 +511,36 @@
                                         }
                                     }
                                 },
+                                "content_relevance": {
+                                    "type": "object",
+                                    "description": "Gate 3c, after retrieval: embedding similarity is relative, so retrieval almost never returns zero hits and a subject the corpus cannot cover still retrieves its tangential neighbors. Without this floor those neighbors are synthesized into hollow 'we know nothing about this' reports that pollute the context window.",
+                                    "properties": {
+                                        "min_similarity": {
+                                            "type": "number",
+                                            "minimum": 0.0,
+                                            "maximum": 1.0,
+                                            "default": 0.35,
+                                            "description": "A retrieved candidate counts as genuinely relevant only if its consolidated topic (or content, when untopicked) embeds at or above this similarity against the subject label. Fails open without an embedding model."
+                                        },
+                                        "min_hits": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "default": 3,
+                                            "description": "Minimum genuinely relevant candidates required to synthesize a profile; fewer means the corpus holds no real coverage of the subject and the run is dropped (fail to silence)."
+                                        }
+                                    }
+                                },
+                                "artifacts": {
+                                    "type": "object",
+                                    "properties": {
+                                        "max": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "default": 0,
+                                            "description": "Hard cap on reflex_profile artifacts concurrently present in the conversation history (reports are 2-4 KB of advisory context each). 0 (default) = adaptive sizing from the active model's context window, mirroring GREEN's context-window tiers: 1 for <=8k, 2 for <=32k, 3 above. At cap, the least relevant in-history artifact (subject drift vs the current big-picture topic) is evicted to make room for the incoming report; an evicted subject becomes re-profileable. To keep Reflex Recall fully silent in-context, disable the engine instead (enabled: false)."
+                                        }
+                                    }
+                                },
                                 "dedupe": {
                                     "type": "object",
                                     "properties": {

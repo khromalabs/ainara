@@ -51,6 +51,7 @@ class StubEmbedder:
         "japan vacation prep": [0.95, 0.31],  # cosine ~0.95 vs japan
         "cooking pasta": [0.0, 1.0],
         "baking bread": [0.1, 0.99],
+        "japan travel": [1.0, 0.0],
     }
 
     def embed(self, texts):
@@ -192,6 +193,12 @@ def run_gate(engine, label):
 
 def test_gates():
     print("gates:")
+    from ainara.framework.config import config as app_config
+    # The default stub corpus holds only 2 hits; keep gate 3c from
+    # skipping below its production default of 3.
+    app_config.set(
+        "memory.injection.topic_profile.content_relevance.min_hits", 2
+    )
     green = StubGreenMemories()
     engine = make_engine(green)
 
@@ -224,6 +231,127 @@ def test_gates():
     green.get_relevant_memories = lambda query, top_k=None, topic_boost=False: []
     report, _ = run_gate(engine, "japan vacation prep")
     check("empty retrieval skips", report is None)
+    app_config.set(
+        "memory.injection.topic_profile.content_relevance.min_hits", 3
+    )
+
+
+def test_content_relevance_floor():
+    print("gate 3c content-relevance floor:")
+    from ainara.framework.config import config as app_config
+    green = StubGreenMemories()
+    engine = make_engine(green)
+    synthesis_called = []
+
+    def fail_synthesize(subject, hits):
+        synthesis_called.append((subject, hits))
+        return {"subject": subject, "report": "r", "citations": [],
+                "topics": []}
+
+    engine._synthesize = fail_synthesize
+
+    # (a) The corpus retrieves only tangential neighbors (cooking
+    # topics against a japan subject, cosine ~0.31/0.40 < 0.35): the
+    # run must be dropped BEFORE synthesis — no hollow report.
+    green.hits = [
+        {"id": "mem-c1", "topic": "cooking pasta",
+         "created_at": "2026-09-17T09:01:00",
+         "content": "User cooks pasta on Sundays."},
+        {"id": "mem-c2", "topic": "cooking pasta",
+         "created_at": "2026-09-18T09:01:00",
+         "content": "User bakes sourdough on weekends."},
+        {"id": "mem-c3", "topic": "cooking pasta",
+         "created_at": "2026-09-19T09:01:00",
+         "content": "User prefers fresh pasta over dried."},
+    ]
+    report = engine._profile("japan vacation prep")
+    check("tangential-only retrieval skips before synthesis",
+          report is None and synthesis_called == [])
+
+    # (b) Mixed retrieval: only genuinely relevant candidates reach
+    # synthesis.
+    green.hits = green.hits + [
+        {"id": "mem-j1", "topic": "japan travel",
+         "created_at": "2026-09-17T09:01:00",
+         "content": "User plans a two-week trip to Japan in spring."},
+        {"id": "mem-j2", "topic": "japan travel",
+         "created_at": "2026-10-02T14:00:00",
+         "content": "User prefers rural stays over city hotels."},
+    ]
+    app_config.set(
+        "memory.injection.topic_profile.content_relevance.min_hits", 2
+    )
+    report = engine._profile("japan vacation prep")
+    check("mixed retrieval synthesizes", report is not None)
+    check("only relevant candidates reached synthesis",
+          synthesis_called
+          and {h["id"] for h in synthesis_called[0][1]}
+          == {"mem-j1", "mem-j2"},
+          str(synthesis_called and [h["id"]
+                                    for h in synthesis_called[0][1]]))
+
+    # (c) Fail open: without an embedding model the floor cannot run
+    # and every candidate passes (advisory layer; a rare extra profile
+    # beats silencing genuine coverage).
+    green.topic_matcher_model = None
+    green.hits = green.hits[:3]  # the cooking-only trio again
+    synthesis_called.clear()
+    report = engine._profile("japan vacation prep")
+    check("no embedding model fails open",
+          report is not None and len(synthesis_called[0][1]) == 3)
+    app_config.set(
+        "memory.injection.topic_profile.content_relevance.min_hits", 3
+    )
+
+
+def test_artifact_cap_policy():
+    print("artifact cap (adaptive sizing + eviction plan):")
+    from ainara.framework.config import config as app_config
+    green = StubGreenMemories()
+    engine = make_engine(green)
+
+    check("adaptive cap <=8k window", engine.artifact_cap(4096) == 1)
+    check("adaptive cap <=32k window", engine.artifact_cap(16384) == 2)
+    check("adaptive cap >32k window", engine.artifact_cap(65536) == 3)
+    check("missing window defaults conservative",
+          engine.artifact_cap(None) == 1)
+    app_config.set("memory.injection.topic_profile.artifacts.max", 5)
+    check("explicit override wins", engine.artifact_cap(4096) == 5)
+    app_config.set("memory.injection.topic_profile.artifacts.max", 0)
+
+    japan = {"role": "reflex_profile", "subject": "trip to japan planning",
+             "content": "[Reflex profile: trip to japan planning]"}
+    cooking = {"role": "reflex_profile", "subject": "cooking pasta",
+               "content": "[Reflex profile: cooking pasta]"}
+
+    # Room available: nothing evicted.
+    check("under cap evicts nothing",
+          engine.plan_artifact_evictions([japan], 2, "japan vacation prep")
+          == [])
+
+    # At cap: the drifted subject (cooking, cosine 0.31 vs the live
+    # japan topic) goes first — the incoming report is, by the
+    # staleness gate, the live subject.
+    evict = engine.plan_artifact_evictions(
+        [japan, cooking], 2, "japan vacation prep")
+    check("drifted subject evicted first", evict == [cooking], str(evict))
+
+    # Cap 1 with two in history: both go (room for one incoming).
+    evict = engine.plan_artifact_evictions(
+        [japan, cooking], 1, "japan vacation prep")
+    check("shrunken cap evicts down to room", set(map(id, evict))
+          == {id(japan), id(cooking)})
+
+    # Without an embedding model: degrade to oldest-first.
+    green.topic_matcher_model = None
+    evict = engine.plan_artifact_evictions(
+        [japan, cooking], 2, "japan vacation prep")
+    check("no embedder degrades to oldest-first", evict == [japan])
+    # No current topic: same degradation.
+    green.topic_matcher_model = StubEmbedder()
+    evict = engine.plan_artifact_evictions(
+        [japan, cooking], 2, None)
+    check("no current topic degrades to oldest-first", evict == [japan])
 
 
 def test_anti_fabrication():
@@ -449,12 +577,14 @@ def main():
     test_citation_contract()
     test_deep_recall_delegation()
     test_gates()
+    test_content_relevance_floor()
     test_anti_fabrication()
     test_budget_condense()
     test_budget_post_expansion()
     test_staleness()
     test_transition_gate()
     test_single_flight()
+    test_artifact_cap_policy()
     test_artifact_role_sanitize()
     test_artifact_never_persisted()
     print()

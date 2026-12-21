@@ -449,3 +449,25 @@ against the benchmark, never tuned by feel.
     day). GREEN's ranking is untouched. Expected effect: injection
     rate from ~74% of turns to single digits — measured in the next
     live session before any threshold tuning.
+11. **Context hygiene: relevance floor (gate 3c) + adaptive artifact cap**
+    (2026-12-21, after live-session analysis of 2026-12-21 13:23–15:29):
+    two gaps surfaced. (a) A subject the corpus cannot cover
+    (`Suspensión de cuenta de GitHub`) passed the vocabulary probe on a
+    weak topical neighbor (`Git Centralization View`), and retrieval —
+    whose similarity is relative, so it almost never returns zero hits —
+    handed 20 tangential memories to synthesis, which compiled a hollow
+    "we know nothing about this" report into the context window. Gate 3c
+    (`content_relevance.min_similarity` 0.35 / `min_hits` 3) now drops
+    candidates whose consolidated topic embeds below the floor against
+    the subject label and skips the run below `min_hits` — the corpus
+    cannot cover the subject, so there is nothing to report (fail to
+    silence). Fails open without an embedding model. (b) In-history
+    artifacts had no cap: every new subject appended a 2–4 KB report and
+    only history trimming bounded them. An adaptive artifact cap
+    (`artifacts.max`, 0 = adaptive) mirrors GREEN's context-window
+    tiers — 1 for ≤8k windows, 2 for ≤32k, 3 above; at cap the least
+    relevant in-history artifact (subject drift vs the current
+    big-picture topic, `plan_artifact_evictions`) is evicted to make
+    room, and its subject becomes re-profileable by the derived-dedupe
+    design. Decision is engine-side and pure; ChatManager applies the
+    history removal. Offline tests in `scripts/test_topic_profile.py`.

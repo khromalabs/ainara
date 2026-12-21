@@ -57,7 +57,14 @@ time; a new trigger coalesces into a latest-wins pending slot — never
 queued), mechanical staleness gate at apply time, no cancellation of
 in-flight runs. Persistence: none — profiles live in the conversation
 context and are never written to any corpus ("in context, absent from
-corpora" is the layer's permanent contract).
+corpora" is the layer's permanent contract). Context hygiene: a
+mechanical content-relevance floor (gate 3c) refuses to synthesize
+when the corpus holds no genuine coverage of the subject (embedding
+retrieval is relative and almost never returns zero hits — without
+this gate tangential memories compile into hollow reports that
+pollute the context window), and an adaptive artifact cap keeps the
+number of concurrent in-history reports proportional to the model's
+capability, mirroring GREEN's context-window tiers.
 """
 
 import logging
@@ -89,13 +96,14 @@ class TopicProfileEngine:
     """Ambient single-pass profiler over GREEN memories.
 
     Lifecycle per subject: trigger_on_transition(big-picture label) →
-    gates (subject dedupe, topic-vocabulary probe, content probe) →
-    one synthesis pass on the memory-tier chain → report parked in the
-    ready slot. ChatManager takes it at the next turn start
-    (take_ready_report), applies the mechanical staleness gate against
-    the current big-picture topic, and appends the artifact to the
-    conversation history. Every failure path returns None / drops
-    silently: fail to silence.
+    gates (subject dedupe, topic-vocabulary probe, content probe,
+    content-relevance floor) → one synthesis pass on the memory-tier
+    chain → report parked in the ready slot. ChatManager takes it at
+    the next turn start (take_ready_report), applies the mechanical
+    staleness gate against the current big-picture topic, and appends
+    the artifact to the conversation history under the artifact-cap
+    policy (artifact_cap / plan_artifact_evictions). Every failure
+    path returns None / drops silently: fail to silence.
     """
 
     def __init__(self, green_memories):
@@ -234,6 +242,63 @@ class TopicProfileEngine:
             return None
         return report
 
+    # -- artifact cap policy ---------------------------------------------
+
+    def artifact_cap(self, context_window: Optional[int] = None) -> int:
+        """Max reflex_profile artifacts allowed concurrently in the
+        conversation history. GREEN-style adaptive sizing (mirrors
+        green_memories' context-window tiers): small context windows
+        get a tiny allowance, capable models a few more — reports are
+        2-4 KB of advisory context and several live subjects compound
+        cognitive load and cost. A configured
+        memory.injection.topic_profile.artifacts.max >= 1 overrides the
+        adaptive tiers; 0/absent means adaptive."""
+        override = config.get(
+            "memory.injection.topic_profile.artifacts.max", 0
+        )
+        if override and int(override) >= 1:
+            return int(override)
+        window = context_window or 4096
+        if window <= 8192:
+            cap = 1
+        elif window <= 32768:
+            cap = 2
+        else:
+            cap = 3
+        return cap
+
+    def plan_artifact_evictions(
+        self,
+        entries: List[Dict[str, Any]],
+        cap: int,
+        current_topic: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """Pure eviction decision for the artifact-cap policy: which
+        in-history artifacts must go so the incoming report fits under
+        `cap` (entries in history order, oldest first; each carries its
+        subject). Eviction is relevance-aware: the artifact whose
+        subject is least similar to the CURRENT big-picture topic goes
+        first — its subject has drifted, while the incoming report is,
+        by the staleness gate, the live subject. Without an embedding
+        model or topic the decision degrades to oldest-first. ChatManager
+        applies the removal from history; an evicted subject becomes
+        re-profileable by design (the dedupe set is derived from
+        history)."""
+        room_needed = len(entries) - cap + 1  # +1: the incoming report
+        if room_needed <= 0:
+            return []
+        candidates = list(entries)
+        topic_vec = self._embed(current_topic) if current_topic else None
+        if topic_vec is not None:
+            def drift(entry: Dict[str, Any]) -> float:
+                vec = self._embed(entry.get("subject") or "")
+                if vec is None:
+                    return -1.0
+                return self._cosine(vec, topic_vec)
+
+            candidates.sort(key=drift)  # least similar first
+        return candidates[:room_needed]
+
     def shutdown(self) -> None:
         if self._executor:
             self._executor.shutdown(wait=True)
@@ -326,6 +391,54 @@ class TopicProfileEngine:
                 f"TOPIC_PROFILE: gates passed; retrieved"
                 f" {len(hits)} memory candidates for synthesis"
             )
+
+            # Gate 3c — content-relevance floor (mechanical, no LLM):
+            # embedding similarity is relative, so retrieval above
+            # almost never returns zero hits — a subject the corpus
+            # cannot cover still retrieves its tangential neighbors,
+            # and synthesizing them yields a hollow "we know nothing
+            # about this" report that only pollutes the context
+            # window. Require a minimum number of candidates whose
+            # consolidated topic (content when untopicked) is genuinely
+            # similar to the subject label; skip below it. Without an
+            # embedding model the gate fails open (advisory layer: a
+            # rare extra profile beats silencing genuine coverage).
+            min_relevant = config.get(
+                "memory.injection.topic_profile.content_relevance"
+                ".min_hits",
+                3,
+            )
+            relevance_min_sim = config.get(
+                "memory.injection.topic_profile.content_relevance"
+                ".min_similarity",
+                0.35,
+            )
+            subject_vec = self._embed(label)
+            if subject_vec is not None:
+                relevant = []
+                for hit in hits:
+                    basis = hit.get("topic") or hit.get("content") or ""
+                    vec = self._embed(str(basis))
+                    if vec is not None and self._cosine(
+                        subject_vec, vec
+                    ) >= relevance_min_sim:
+                        relevant.append(hit)
+                dropped = len(hits) - len(relevant)
+                if dropped:
+                    logger.info(
+                        f"TOPIC_PROFILE: gate 3c relevance floor dropped"
+                        f" {dropped}/{len(hits)} candidates below"
+                        f" similarity {relevance_min_sim}"
+                    )
+                hits = relevant
+            if len(hits) < min_relevant:
+                logger.info(
+                    f"TOPIC_PROFILE: gate 3c relevance floor: only"
+                    f" {len(hits)} genuinely relevant candidate(s) for"
+                    f" {label[:60]} (minimum {min_relevant}), skipped —"
+                    f" the corpus holds no real coverage of this subject"
+                )
+                return None
 
             report = self._synthesize(label, hits)
             if report:
