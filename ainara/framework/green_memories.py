@@ -488,13 +488,18 @@ class GREENMemories:
             # retrieval: candidates whose SEMANTIC COMPONENT falls below this
             # cosine-similarity floor are pruned regardless of importance,
             # recency or boosts. Deliberately gated on the semantic component
-            # only and deliberately LOW — prune egregious noise, never gate on
-            # the combined score (which conflates importance/recency; a floor
-            # there removes unimportant memories, not unrelated ones, and the
-            # high-value recalls are semantically distant by nature). 0
-            # disables the floor (1.0 legacy behaviour).
+            # only — never gate on the combined score (which conflates
+            # importance/recency; a floor there removes unimportant memories,
+            # not unrelated ones, and the high-value recalls are semantically
+            # distant by nature). 0 disables the floor (1.0 legacy behaviour).
+            # Tuned 0.15 → 0.30 (2026-12-23 log review): at 0.15 the floor
+            # was inert (typical pruning 1-2/45) while the injected block
+            # sat at mean sem 0.397 with ~3.6 sub-0.35 near-noise entries
+            # per block — the trace surface (memory.injection.trace) is
+            # the instrument to keep this honest; see
+            # docs/architecture/memory-tuning-runbook.md.
             "semantic_floor": config.get(
-                "memory.injection.semantic_floor", 0.15
+                "memory.injection.semantic_floor", 0.30
             ),
             # Per-retrieval injection trace (CONTEXTUAL INJECTION INFO
             # line): the observability surface for tuning the floor.

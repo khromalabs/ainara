@@ -376,7 +376,7 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 1,
-                            "description": "GREEN 2.0 (issue #33): semantic-only floor for contextual memory injection. Candidates whose cosine-similarity component falls below this value are pruned regardless of importance/recency. Weak gate by design: prune egregious noise only; 0 disables."
+                            "description": "GREEN 2.0 (issue #33): semantic-only floor for contextual memory injection. Candidates whose cosine-similarity component falls below this value are pruned regardless of importance/recency. Weak gate by design: 0 disables. Default 0.30 (tuned from 0.15 on the 2026-12-23 log review — see docs/architecture/memory-tuning-runbook.md; the CONTEXTUAL INJECTION trace is the instrument to keep the value honest)."
                         },
                         "trace": {
                             "type": "boolean",
