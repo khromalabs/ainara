@@ -29,9 +29,11 @@ import shutil
 import signal
 import sys
 import time
+import wave
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
 import requests
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 from flask_cors import CORS
@@ -1091,6 +1093,45 @@ def create_app():
         logger.info("Wake word socket connected")
         cooldown_until = 0
 
+        # [WakeWordProbe] opt-in diagnostics (stt-pipeline-rework
+        # investigation): keep a rolling capture of the audio the backend
+        # actually receives and log its level, to discriminate "the model is
+        # deaf" from "the frames arrive attenuated". OFF by default — it
+        # buffers raw user voice in memory and dumps it to /tmp — enable
+        # only with AINARA_WW_PROBE=1 while reproducing a capture issue.
+        ww_probe = os.environ.get("AINARA_WW_PROBE") == "1"
+        probe_buf = bytearray()
+        probe_max = 16000 * 2 * 60      # 60s of 16-bit mono @16k
+        probe_last_rms = [time.time(), 0.0, 0]
+
+        def probe_note(data):
+            if not ww_probe:
+                return
+            probe_buf.extend(data)
+            del probe_buf[:-probe_max]
+            samples = np.frombuffer(data, dtype=np.int16).astype(np.float64)
+            rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+            st = probe_last_rms
+            st[1] += rms
+            st[2] += 1
+            now = time.time()
+            if now - st[0] >= 2.0:
+                logger.info(f"[WakeWordProbe] received {st[2]} chunks in "
+                            f"{now - st[0]:.1f}s, avg RMS={st[1] / max(st[2], 1):.0f}")
+                st[0], st[1], st[2] = now, 0.0, 0
+
+        def probe_dump():
+            if not ww_probe or len(probe_buf) < 16000:
+                return
+            path = f"/tmp/ww_dump_{int(time.time())}.wav"
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(bytes(probe_buf))
+            logger.info(f"[WakeWordProbe] dumped {len(probe_buf) / 32000:.1f}s of "
+                        f"received audio to {path}")
+
         try:
             while True:
                 data = ws.receive()
@@ -1099,6 +1140,9 @@ def create_app():
                     break
 
                 if hasattr(app, 'wakeword') and app.wakeword:
+                    # [WakeWordProbe] record what the model is actually fed
+                    # (opt-in via AINARA_WW_PROBE=1 — buffers user voice)
+                    probe_note(data)
                     # Process audio chunk to keep model state updated (flush buffers)
                     scores = app.wakeword.process_chunk(data)
 
@@ -1122,6 +1166,16 @@ def create_app():
                             # Set cooldown (2 seconds) to ignore subsequent buffered chunks
                             cooldown_until = time.time() + 4.0
 
+                            # Phase D item 4 (stt-pipeline-rework): the model's
+                            # rolling feature buffers must be cleared after a
+                            # firing, or state drags over between utterances.
+                            try:
+                                app.wakeword.model.reset()
+                            except Exception:
+                                pass
+
+                            probe_dump()
+
                             ws.send(json.dumps({
                                 "detected": True,
                                 "model": model_name,
@@ -1132,6 +1186,7 @@ def create_app():
         except Exception as e:
             logger.warning(f"Wake word socket Exception: {e}")
         finally:
+            probe_dump()
             logger.debug("Wake word socket disconnected")
 
     # ------------------------------------------------------------------

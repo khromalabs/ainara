@@ -1074,7 +1074,13 @@
                 "threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
                 "models": {"type": "array", "items": {"type": "string"}},
                 "inference_framework": {"type": "string", "default": "onnx"},
-                "enable_speex_noise_suppression": {"type": "boolean", "default": true}
+                "enable_speex_noise_suppression": {"type": "boolean", "default": true},
+                "echoCancellation": {"type": "boolean", "default": true,
+                    "description": "Chromium mic echoCancellation flag. Chromium's AEC ducks capture hard after TTS playback while the mic stream stays open (wake-word mode); set false if the wake word stops hearing normal speech after the first conversation."},
+                "noiseSuppression": {"type": "boolean", "default": true},
+                "autoGainControl": {"type": "boolean", "default": true},
+                "debugWatch": {"type": "boolean", "default": false,
+                    "description": "Emit the [WakeWordWatch] 10s capture-health sampler (context/socket/track/RMS discriminators) to the Electron log. Event markers always log."}
             }
         }
     },

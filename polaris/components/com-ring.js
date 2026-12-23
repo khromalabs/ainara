@@ -1522,14 +1522,37 @@ class ComRing extends BaseComponent {
             if (this.mediaStream) return; // Already initialized
 
             console.log('ComRing: Initializing persistent audio stream...');
-            this.mediaStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                }
-            });
+            // DSP flags are config-driven (stt-pipeline-rework §7 test 1).
+            // Bare `false` values are only `ideal` constraints — Chromium may
+            // still run its APM (AEC3) and duck capture after TTS playback.
+            // `{exact: false}` forbids it; retry with plain values if the
+            // platform rejects the exact form.
+            const flag = (v, name) => {
+                if (v === false) return { exact: false };
+                if (v === true) return true;
+                console.warn(`[WakeWordWatch] invalid wakeword.${name}:`, v);
+                return true;
+            };
+            const audioConstraints = {
+                channelCount: 1,
+                echoCancellation: flag(this.config.get('wakeword.echoCancellation', true), 'echoCancellation'),
+                noiseSuppression: flag(this.config.get('wakeword.noiseSuppression', true), 'noiseSuppression'),
+                autoGainControl: flag(this.config.get('wakeword.autoGainControl', true), 'autoGainControl')
+            };
+            console.log('[WakeWordWatch] getUserMedia constraints:', JSON.stringify(audioConstraints));
+            try {
+                this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+            } catch (err) {
+                console.warn('[WakeWordWatch] exact DSP constraints rejected, retrying plain:', err.message);
+                this.mediaStream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        channelCount: 1,
+                        echoCancellation: this.config.get('wakeword.echoCancellation', true) === false ? false : true,
+                        noiseSuppression: this.config.get('wakeword.noiseSuppression', true) === false ? false : true,
+                        autoGainControl: this.config.get('wakeword.autoGainControl', true) === false ? false : true
+                    }
+                });
+            }
 
             this.audioContext = new AudioContext();
             this.analyser = this.audioContext.createAnalyser();
@@ -1584,8 +1607,13 @@ class ComRing extends BaseComponent {
 
                 console.log(`WakeWord: Detected (${data.score})`);
                 this.triggerWakeWordActivation();
-            } else if (data.detectd) {
-                console.log(`WakeWord: Detected (${data.score}) but bad environment: wizardActive: ${this.wizardActive}`);
+            } else if (data.detected) {
+                // [WakeWordWatch] server fired but the client suppressed it;
+                // the old code had a `data.detectd` typo here so this case
+                // (stuck flags swallowing real detections) was invisible.
+                console.log(`[WakeWordWatch] server detected (${data.score}) but suppressed: ` +
+                    `recording=${this.state.isRecording} processingLLM=${this.state.isProcessingLLM} ` +
+                    `awaiting=${this.state.isAwaitingResponse} wizard=${this.wizardActive}`);
             }
         };
 
@@ -1604,6 +1632,44 @@ class ComRing extends BaseComponent {
         this.audioProcessor.onaudioprocess = (e) => {
             const inputData = e.inputBuffer.getChannelData(0);
 
+            // [WakeWordWatch] measure what WebAudio actually delivers
+            // (post-APM): discriminates Chromium-capture attenuation from
+            // JS-path loss.
+            this._wwSumSq = (this._wwSumSq || 0) + inputData.reduce((a, v) => a + v * v, 0);
+            this._wwNSamples = (this._wwNSamples || 0) + inputData.length;
+            // Layer discriminators: dropouts (zero-fraction/max) vs uniform
+            // attenuation; channel-2 presence (downmix/cancellation) vs the
+            // independent analyser tap (node graph vs track/service).
+            let z = 0, m = 0;
+            for (let i = 0; i < inputData.length; i++) {
+                const v = inputData[i];
+                if (v === 0) z++;
+                const av = v < 0 ? -v : v;
+                if (av > m) m = av;
+            }
+            this._wwZero = (this._wwZero || 0) + z;
+            this._wwMax = Math.max(this._wwMax || 0, m);
+            let in2 = null;
+            try {
+                in2 = e.inputBuffer.getChannelData(1);
+            } catch { /* mono input buffer - no channel 2 */ }
+            if (in2) {
+                this._wwSq1 = (this._wwSq1 || 0) + in2.reduce((a, v) => a + v * v, 0);
+                this._wwN1 = (this._wwN1 || 0) + in2.length;
+                let dot = 0;
+                for (let i = 0; i < in2.length; i++) dot += inputData[i] * in2[i];
+                this._wwDot = (this._wwDot || 0) + dot;
+            }
+            if (this.analyser) {
+                if (!this._wwAnBuf) {
+                    this._wwAnBuf = new Float32Array(this.analyser.fftSize);
+                }
+                this.analyser.getFloatTimeDomainData(this._wwAnBuf);
+                this._wwAnSumSq = (this._wwAnSumSq || 0) +
+                    this._wwAnBuf.reduce((a, v) => a + v * v, 0);
+                this._wwAnN = (this._wwAnN || 0) + this._wwAnBuf.length;
+            }
+
             // Only send if we are listening (socket is open/intended)
             // We REMOVE the checks for isRecording/isProcessingLLM/isAwaitingResponse
             // to ensure continuous stream to server, preventing timeouts and buffer issues.
@@ -1615,11 +1681,113 @@ class ComRing extends BaseComponent {
 
             if (this.wakeWordSocket && this.wakeWordSocket.readyState === WebSocket.OPEN) {
                 this.wakeWordSocket.send(downsampled);
+                this._wwFramesSent++;
             }
         };
 
         source.connect(this.audioProcessor);
         this.audioProcessor.connect(this.audioContext.destination); // Necessary for the processor to run
+
+        // [WakeWordWatch] temporary diagnostics for the mid-session wake-word
+        // death (stt-pipeline-rework investigation). Logs the health of every
+        // link in the capture chain: context, mic track, socket, send rate.
+        // The periodic sampler is noisy (one line per 10s) — gated behind
+        // `wakeword.debugWatch`; the event markers above always run.
+        this._wwFramesSent = 0;
+        this._wwLastFrames = 0;
+        if (this._wwWatch) clearInterval(this._wwWatch);
+        this._wwWatchEnabled = this.config.get('wakeword.debugWatch', false);
+        this.audioContext.onstatechange = () => {
+            console.log(`[WakeWordWatch] audioContext state -> ${this.audioContext.state}`);
+        };
+        const wwTrack = this.mediaStream && this.mediaStream.getAudioTracks()[0];
+        if (wwTrack) {
+            wwTrack.onended = () => console.log('[WakeWordWatch] mic track ENDED');
+            wwTrack.onmute = () => console.log('[WakeWordWatch] mic track MUTED');
+            wwTrack.onunmute = () => console.log('[WakeWordWatch] mic track unmuted');
+            // Chromium fires configurationchange when the browser renegotiates
+            // the track (processing flags, channel layout, rate). If the duck
+            // coincides with this event, the capture pipeline changed under us.
+            if (typeof wwTrack.onconfigurationchange !== 'undefined') {
+                wwTrack.onconfigurationchange = () => {
+                    console.log('[WakeWordWatch] track CONFIGURATION CHANGED: ' +
+                        JSON.stringify(wwTrack.getSettings()));
+                };
+            }
+        }
+        if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+            navigator.mediaDevices.addEventListener('devicechange', () => {
+                console.log('[WakeWordWatch] media device change');
+            });
+        }
+        // Immediate in-band markers so RMS anomalies correlate with the exact
+        // pipeline event (recording / TTS playback) in the same log stream.
+        this.logWatchMarker = (label) => {
+            const t = this.mediaStream && this.mediaStream.getAudioTracks()[0];
+            console.log(`[WakeWordWatch] marker=${label} ` +
+                `track=${t ? t.readyState : 'null'} recording=${this.state.isRecording} ` +
+                `processingLLM=${this.state.isProcessingLLM}`);
+        };
+        // [WakeWordWatch] Chromium audio-service workaround candidate
+        // (stt-pipeline-rework investigation, 2026-12-23): holding a MediaRecorder
+        // open did NOT prevent the capture duck (refuted, see
+        // docs/proposals/wakeword-capture-duck-forensics.md) — not kept.
+        this._wwWatch = setInterval(() => {
+            if (!this._wwWatchEnabled) return;
+            const track = this.mediaStream && this.mediaStream.getAudioTracks()[0];
+            const sent = this._wwFramesSent - this._wwLastFrames;
+            this._wwLastFrames = this._wwFramesSent;
+            const inRms = (this._wwNSamples > 0)
+                ? Math.sqrt(this._wwSumSq / this._wwNSamples) * 32767
+                : 0;
+            const sq0 = this._wwSumSq;
+            const zeroPct = (this._wwNSamples > 0)
+                ? (100 * this._wwZero / this._wwNSamples).toFixed(1) : '0.0';
+            const maxAbs = ((this._wwMax || 0) * 32767).toFixed(0);
+            this._wwSumSq = 0;
+            this._wwNSamples = 0;
+            this._wwZero = 0;
+            this._wwMax = 0;
+            // Channel-2 + analyser discriminators (may be absent in mono paths)
+            let ch1Info = '';
+            if (this._wwN1 > 0) {
+                const ch1Rms = Math.sqrt(this._wwSq1 / this._wwN1) * 32767;
+                const corr = (this._wwSq1 > 0 && sq0 > 0)
+                    ? (this._wwDot / Math.sqrt(sq0 * this._wwSq1)).toFixed(2)
+                    : 'n/a';
+                ch1Info = ` ch1RMS=${ch1Rms.toFixed(0)} corr=${corr}`;
+                this._wwSq1 = 0; this._wwN1 = 0; this._wwDot = 0;
+            }
+            let anInfo = '';
+            if (this._wwAnN > 0) {
+                const anRms = Math.sqrt(this._wwAnSumSq / this._wwAnN) * 32767;
+                anInfo = ` anRMS=${anRms.toFixed(0)}`;
+                this._wwAnSumSq = 0; this._wwAnN = 0;
+            }
+            // Track settings: log only when they change (renegotiation detector)
+            let settingsInfo = '';
+            if (track && typeof track.getSettings === 'function') {
+                const s = track.getSettings();
+                const sig = JSON.stringify({
+                    ch: s.channelCount, sr: s.sampleRate,
+                    ec: s.echoCancellation, ns: s.noiseSuppression,
+                    agc: s.autoGainControl, vi: s.voiceIsolation
+                });
+                if (sig !== this._wwLastSettingsSig) {
+                    this._wwLastSettingsSig = sig;
+                    settingsInfo = ` settings=${sig}`;
+                }
+            }
+            console.log('[WakeWordWatch] ' +
+                `ctx=${this.audioContext ? this.audioContext.state : 'null'} ` +
+                `ws=${this.wakeWordSocket ? this.wakeWordSocket.readyState : 'null'} ` +
+                `listening=${this.isListeningForWakeWord} framesSent(10s)=${sent} ` +
+                `inputRMS(10s)=${inRms.toFixed(0)} z%=${zeroPct} max=${maxAbs}` +
+                `${ch1Info}${anInfo}${settingsInfo} ` +
+                `track=${track ? `${track.readyState} muted=${track.muted} enabled=${track.enabled}` : 'null'} ` +
+                `recording=${this.state.isRecording} awaiting=${this.state.isAwaitingResponse} ` +
+                `processingLLM=${this.state.isProcessingLLM}`);
+        }, 10000);
     }
 
     // NEW: Downsampling Utility
@@ -1747,6 +1915,7 @@ class ComRing extends BaseComponent {
             this.mediaRecorder.onstop = async () => {
                 console.log('MediaRecorder stopped, processing audio...');
                 const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+                console.log(`[WakeWordWatch] rec blob size=${audioBlob.size}`);
 
                 // Send to STT (Passive Mode)
                 try {
@@ -1791,6 +1960,7 @@ class ComRing extends BaseComponent {
             };
 
             this.mediaRecorder.start();
+            if (this.logWatchMarker) this.logWatchMarker('rec-start');
 
             // Visuals
             const ringContainer = this.shadowRoot.querySelector('.ring-container');
@@ -1866,6 +2036,7 @@ class ComRing extends BaseComponent {
     // NEW: Helper to stop only the TTS output without killing input resources
     stopTTSPlayback() {
         if (this.currentAudio) {
+            if (this.logWatchMarker) this.logWatchMarker('tts-abort');
             this.closeTTSAudioContext(this.currentAudio);
             this.currentAudio.pause();
             this.currentAudio.src = '';
@@ -1968,6 +2139,7 @@ class ComRing extends BaseComponent {
         // Stop MediaRecorder
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
             this.mediaRecorder.stop();
+            if (this.logWatchMarker) this.logWatchMarker('rec-stop');
         }
 
         // UI Updates
@@ -2944,6 +3116,7 @@ Visit our project site at: https://ainara.app
                     // Set up audio completion handler
                     audio.onended = () => {
                         console.log(`Audio completed for: ${messageId}`);
+                        if (this.logWatchMarker) this.logWatchMarker(`tts-end id=${messageId}`);
 
                         // Clear the timeout when audio ends
                         if (this.audioTimeouts.has(messageId)) {
@@ -3006,6 +3179,7 @@ Visit our project site at: https://ainara.app
 
                     // Start playing the audio
                     this.currentAudio = audio;
+                    if (this.logWatchMarker) this.logWatchMarker(`tts-start id=${messageId}`);
                     audio.play().catch(error => {
                         console.error(`Error playing audio for message ${messageId}:`, error);
 

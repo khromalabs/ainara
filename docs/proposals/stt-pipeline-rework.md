@@ -19,7 +19,7 @@ half for closing the Samantha-style conversational loop. Guiding principle:
 everything that can run locally, runs locally (privacy by design,
 sovereignty).
 
-Current state: STT only works in a silent environment. General diagnosis:
+Current state: STT only works in a mostly silent environment. General diagnosis:
 **it is not the model, it is the capture and transport architecture.** The
 proof: `faster_whisper.py` already has Silero `vad_filter`,
 `condition_on_previous_text=False` and reasonable parameters — the chain

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html>
+<body>
+<pre id="log" style="font-size:12px"></pre>
+<script>
+const logEl = document.getElementById('log');
+const lines = [];
+function log(msg) {
+    lines.push(msg);
+    if (lines.length > 14) lines.shift();
+    logEl.textContent = lines.join('\n');
+    console.log(msg);
+}
+
+(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+            channelCount: 1,
+            echoCancellation: { exact: false },
+            noiseSuppression: { exact: false },
+            autoGainControl: { exact: false }
+        }
+    });
+    log('mic: OK');
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    let sumSq = 0, n = 0;
+    proc.onaudioprocess = (e) => {
+        const d = e.inputBuffer.getChannelData(0);
+        sumSq += d.reduce((a, v) => a + v * v, 0);
+        n += d.length;
+    };
+
+    let phase = 'A-baseline';
+    setInterval(() => {
+        const rms = n > 0 ? Math.sqrt(sumSq / n) * 32767 : 0;
+        sumSq = 0; n = 0;
+        log(`${new Date().toISOString().slice(11, 19)}  [${phase}]  inputRMS(2s)=${rms.toFixed(0)}`);
+    }, 2000);
+
+    // com-ring TTS replica over HTTP: new Audio() -> http wav ->
+    // createMediaElementSource on fresh AudioContext + analyser ->
+    // close context on ended
+    setTimeout(() => {
+        phase = 'B-tts-http';
+        const audio = new Audio();
+        audio.src = 'http://127.0.0.1:8899/tts.wav';
+        const audioContext = new AudioContext();
+        const source = audioContext.createMediaElementSource(audio);
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        source.connect(audioContext.destination);
+        audio._ttsAudioContext = audioContext;
+        audio.onended = () => {
+            phase = 'C-after-tts';
+            log('TTS ended, closing context');
+            const c = audio._ttsAudioContext;
+            audio._ttsAudioContext = null;
+            if (c && c.state !== 'closed') c.close().catch(e => log('close err: ' + e.message));
+        };
+        audio.onerror = (e) => { log('audio error: ' + e); phase = 'C-after-tts'; };
+        audio.play().then(() => log('TTS play() started (http)')).catch(e => log('play err: ' + e.message));
+    }, 8000);
+})();
+</script>
+</body>
+</html>
