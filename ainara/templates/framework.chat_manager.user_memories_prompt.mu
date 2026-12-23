@@ -14,5 +14,5 @@ clarify.
 
 **User Context Memories:**
 {{#memories}}
-- {{{memory}}} (Created: {{created_at_formatted}}, Last updated: {{last_updated_formatted}})
+- {{{memory}}} (Created: {{created_at_formatted}}, Last updated: {{last_updated_formatted}}{{#relevance_score}}, Relevance: {{relevance_score}}{{/relevance_score}})
 {{/memories}}

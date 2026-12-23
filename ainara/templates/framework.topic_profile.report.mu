@@ -25,7 +25,13 @@ Write the profile following these rules:
   probably have".
 - Cite every factual claim with the record's citation handle, in
   [M:number] form, verbatim as given above. NEVER invent a handle and
-  never state a fact without one.
+  never state a fact without one. Worked example of correct citation
+  (format only — its content is invented, never reuse the handle or
+  the fact): given the evidence line "[M:12] (topic: Mail server,
+  created: 2026-11-15) The user self-hosts Stalwart.", a correctly
+  cited sentence reads: "The user self-hosts Stalwart as their personal
+  mail server [M:12]." Citing a handle that has no evidence line above
+  it is fabrication and voids the whole report.
 - If sources contradict each other, present the uncertainty honestly
   instead of silently picking a side.
 - End with a line starting exactly "Known gaps:" naming what the
