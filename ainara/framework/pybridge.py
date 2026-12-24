@@ -2202,6 +2202,28 @@ def create_app():
             if os.path.exists(temp_path):
                 os.remove(temp_path)
 
+    @app.route("/capabilities/refresh", methods=["POST"])
+    def refresh_capabilities():
+        """Hot-refresh the capability roster from Orakle (no restart)."""
+        middleware = app.chat_manager.orakle_middleware
+        if middleware is None:
+            return (
+                jsonify({"success": False, "error": "Middleware unavailable"}),
+                503,
+            )
+        try:
+            refreshed = middleware.refresh_capabilities()
+            roster = getattr(middleware, "capabilities", []) or []
+            return jsonify(
+                {
+                    "success": bool(refreshed),
+                    "count": len(roster),
+                }
+            )
+        except Exception as e:
+            logger.error(f"Capability refresh failed: {e}", exc_info=True)
+            return jsonify({"success": False, "error": str(e)}), 500
+
     @app.route("/providers", methods=["GET"])
     def get_providers():
         """Return a list of available LLM providers from LiteLLM with optional filtering"""

@@ -608,12 +608,23 @@ class ToolsSkillbuilder(Skill):
             if written["errors"]:
                 return {"success": False, "error": written["errors"][0]}
             response["installed"] = True
+            # Reserved framework signal: tells the execution layer to
+            # hot-refresh the capability roster. The reload behaviour
+            # lives in the middleware, not here; Orakle itself has
+            # already reloaded in-process via the scaffolder's post-write
+            # trigger, so the skill is routable without any restart.
+            response["reload_capabilities"] = True
             response["files_written"] = [
                 str(f) for f in written["files_written"]
             ]
+            if written.get("reload"):
+                # Mechanical facts of the live roster (generation, any
+                # discovery-time load errors). Injected as data so the
+                # model words the truth instead of computing it.
+                response["reload"] = written["reload"]
             response["message"] = (
                 f"Created user skill '{result['capability_name']}' at"
-                f" {written['skill_file']}. Restart Orakle to load it."
+                f" {written['skill_file']}; it is ready to use."
             )
 
         notes = []

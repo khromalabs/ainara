@@ -996,6 +996,59 @@ class OrakleMiddleware:
                 },
             )
 
+    def refresh_capabilities(self) -> bool:
+        """Re-fetch the Orakle capability roster and re-register it with
+        the matcher, without restarting PyBridge.
+
+        Mirrors the degraded-start recovery routine: fetched entries are
+        fully processed before the roster is swapped, so concurrent
+        match() reads stay consistent. Entries not owned by Orakle are
+        preserved. The capability digest cache is keyed on payload hash,
+        so consumers pick up the updated roster summary automatically.
+
+        Returns True if the roster was refreshed.
+        """
+        fetcher = OrakleCapabilityFetcher(self.orakle_servers)
+        fetched = fetcher.fetch_once()
+        if not fetched:
+            logger.warning(
+                "Capability refresh: Orakle returned no roster; keeping"
+                " the current one."
+            )
+            return False
+
+        fetched_names = {s["name"] for s in fetched}
+        previous_names = getattr(self, "_orakle_skill_names", None)
+        if previous_names is None:
+            # First refresh after startup: treat entries the new fetch
+            # does not account for as in-process registrations and keep
+            # them.
+            preserved = [
+                s
+                for s in self.capabilities
+                if s.get("name") not in fetched_names
+            ]
+        else:
+            preserved = [
+                s
+                for s in self.capabilities
+                if s.get("name") not in previous_names
+                and s.get("name") not in fetched_names
+            ]
+        self._orakle_skill_names = fetched_names
+
+        # Registry entries fully built before insertion (same guarantee
+        # as the recovery path) so concurrent match() reads stay
+        # consistent.
+        self._register_capability_skills(fetched)
+        self.capabilities = fetched + preserved
+        self._capabilities_pending = False
+        logger.info(
+            f"Capability roster refreshed from Orakle: {len(fetched)}"
+            f" skills ({len(preserved)} other entries preserved)."
+        )
+        return True
+
     def _start_capability_recovery(
         self, fetcher: "OrakleCapabilityFetcher"
     ) -> None:
@@ -2883,7 +2936,42 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             params["_chat_history"] = formatted_history
             logger.debug(f"Added chat history to params for skill {skill_id}")
 
-        return call_skill(self.orakle_servers, skill_id, params)
+        result = call_skill(self.orakle_servers, skill_id, params)
+        self._maybe_refresh_after_execution(result)
+        return result
+
+    def _maybe_refresh_after_execution(self, result: str) -> None:
+        """Hot-refresh the roster when the executed skill signalled that
+        it changed it.
+
+        Skills return the reserved ``reload_capabilities: true`` field
+        (the skill builder sets it after writing a new skill file); the
+        reload behaviour itself lives here in the framework, not in the
+        skill — same principle as confirmation UX. Orakle has already
+        reloaded in-process by the time this runs (the scaffolder
+        triggers it after a successful write), so the re-fetch observes
+        the updated roster.
+        """
+        try:
+            data = json.loads(result)
+        except (json.JSONDecodeError, TypeError):
+            return
+        inner, _wrapped = self._unwrap_skill_result(data)
+        if (
+            not isinstance(inner, dict)
+            or inner.get("reload_capabilities") is not True
+        ):
+            return
+        logger.info(
+            "Skill result signalled a capability roster change;"
+            " refreshing."
+        )
+        try:
+            self.refresh_capabilities()
+        except Exception:
+            logger.error(
+                "Post-execution capability refresh failed.", exc_info=True
+            )
 
     # --- Mechanical trace facts & budget-aware paging assembly -------
 
@@ -2892,7 +2980,15 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
     _TRACE_FACT_VALUE_MAX_CHARS = 60
     _TRACE_FACTS_MAX_CHARS = 400
     _TRACE_FACT_SKIP_KEYS = frozenset(
-        {"content", "data", "_surface", "instance_key"}
+        {
+            "content",
+            "data",
+            "_surface",
+            "instance_key",
+            # Framework-reserved signal: consumed by the middleware, never
+            # conversation material (see _maybe_refresh_after_execution).
+            "reload_capabilities",
+        }
     )
 
     # Paging assembly safety: hard page-count ceiling and the margin

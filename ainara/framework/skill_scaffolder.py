@@ -29,12 +29,19 @@ discovers a skill, so a generated file is found under the name reported for it:
     capability user_<namespace>_<name>
 """
 
+import ast
 import importlib.util
+import inspect
 import json
+import logging
 import re
+import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_PARAM = {
     "name": "query",
@@ -344,7 +351,188 @@ def render_skill(
             result["errors"].append(
                 f"The generated code does not compile (line {e.lineno}: {e.msg})."
             )
+        else:
+            # Second rung of the validation ladder: compile() only checks
+            # syntax. Probe import resolution so a hallucinated dependency
+            # is reported before anything is written.
+            problem = _import_roots_problem(result["skill_content"])
+            if problem:
+                result["errors"].append(problem)
     return result
+
+
+def _import_roots_problem(skill_content: str) -> Optional[str]:
+    """Why an import in the generated source cannot resolve, or None.
+
+    Syntax is already checked by the caller (compile()); this catches
+    the other common generation failure — a hallucinated dependency —
+    before anything is written. Module resolution is probed with
+    find_spec(), which locates a module WITHOUT executing it.
+    """
+    try:
+        tree = ast.parse(skill_content)
+    except SyntaxError:
+        return None  # already reported by the caller's compile()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots = [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:  # relative import — the template never emits one
+                continue
+            roots = [node.module.split(".")[0]] if node.module else []
+        else:
+            continue
+        for root in roots:
+            if not root or root in sys.stdlib_module_names:
+                continue
+            try:
+                if importlib.util.find_spec(root) is not None:
+                    continue
+            except (ImportError, ValueError):
+                pass
+            return (
+                f"import of '{root}' cannot be resolved: not a standard"
+                " library module and not installed."
+            )
+    return None
+
+
+def _written_skill_problem(
+    skill_file: Path, module_name: str, class_name: str
+) -> Optional[str]:
+    """Why the written skill file is not an operable skill, or None.
+
+    Third rung of the validation ladder: executes the written module
+    ONCE and verifies the expected class is a Skill subclass that can
+    be instantiated. Module-level code is, by construction of the
+    template, only imports and the class definition (the LLM's body
+    lives inside run()), so this executes nothing beyond what discovery
+    itself would — it just spends that exposure deliberately, before
+    success is declared and the roster reloads. Runtime behaviour of
+    run() is deliberately NOT exercised here: that would mean executing
+    arbitrary generated code with real side effects; the template's
+    try/except wrapper contains it at call time instead.
+    """
+    from ainara.framework.skill import Skill
+
+    try:
+        spec = importlib.util.spec_from_file_location(module_name, skill_file)
+        if spec is None or spec.loader is None:
+            return "could not create an import spec for the written file."
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(module_name, None)
+        skill_class = getattr(module, class_name, None)
+        if not (inspect.isclass(skill_class) and issubclass(skill_class, Skill)):
+            return f"class '{class_name}' is missing or not a Skill subclass."
+        skill_class()  # instantiation smoke test
+        return None
+    except Exception as e:
+        return f"the written skill failed to load: {e}"
+
+
+def _quarantine_written_files(result: Dict[str, Any], problem: str) -> None:
+    """Move files written for a skill that failed its post-write check
+    into ``<user_skills.directory>/_quarantine`` instead of deleting them.
+
+    A skill that cannot be imported must not linger where discovery can
+    see it — but what the model wrote is evidence: the user can inspect,
+    salvage or remove quarantined files manually, with a JSON report
+    alongside recording why each one was set aside. No retention policy:
+    nothing in quarantine is ever deleted automatically.
+
+    Quarantined code is inert by construction: skill discovery skips
+    '_'/'.'-prefixed directories, so nothing here is ever imported or
+    executed.
+    """
+    skill_file = Path(result["skill_file"])
+    category_dir = skill_file.parent
+    skills_dir = category_dir.parent
+    quarantine_dir = skills_dir / "_quarantine"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    base = f"{stamp}_{category_dir.name}_{skill_file.stem}"
+    n = 1
+    while (
+        (quarantine_dir / f"{base}.py").exists()
+        or (quarantine_dir / f"{base}.failed.json").exists()
+    ):
+        base = f"{stamp}_{category_dir.name}_{skill_file.stem}_{n}"
+        n += 1
+
+    quarantined: List[str] = []
+    try:
+        quarantine_dir.mkdir(parents=True, exist_ok=True)
+        for path in result.get("files_written", []):
+            path = Path(path)
+            target = quarantine_dir / f"{base}{path.suffix}"
+            shutil.move(str(path), str(target))
+            quarantined.append(str(target))
+        report = {
+            "quarantined_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "category": category_dir.name,
+            "skill_name": skill_file.stem,
+            "stage": "post-write operational check",
+            "error": problem,
+            "files": quarantined,
+        }
+        (quarantine_dir / f"{base}.failed.json").write_text(
+            json.dumps(report, indent=2), encoding="utf-8"
+        )
+        result["quarantined_to"] = str(quarantine_dir)
+    except OSError as e:
+        logger.warning(f"Could not quarantine failed skill files: {e}")
+        # Fail open to the old deletion behaviour rather than leave a
+        # broken file where discovery can see it.
+        for path in result.get("files_written", []):
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
+    result["files_written"] = []
+    try:
+        # Leftovers of the operational check itself: the module was
+        # exec'd, so its bytecode cache must not outlive the source.
+        shutil.rmtree(category_dir / "__pycache__", ignore_errors=True)
+        if category_dir.is_dir() and not any(category_dir.iterdir()):
+            category_dir.rmdir()
+    except OSError:
+        pass
+
+
+def _reload_active_capabilities() -> Optional[Dict[str, Any]]:
+    """Framework-side hot-reload trigger after a skill file is written.
+
+    The scaffolder executes inside the Orakle process, so a successful
+    write can refresh the capability roster in-place via the active
+    CapabilitiesManager — no service restart, no lost session. Best
+    effort: a failure here only means the new skill stays undiscovered
+    until the next roster reload; the write itself is never undone.
+
+    Returns ``{'generation': int, 'errors': [...]}`` (mechanical facts
+    of the live roster) when a manager reloaded in this process, else
+    None (no Orakle here: helper scripts, tests).
+    """
+    try:
+        from ainara.framework.capabilities.manager import (
+            get_active_capabilities_manager,
+        )
+        manager = get_active_capabilities_manager()
+        if manager is not None:
+            manager.reload_capabilities()
+            return {
+                "generation": manager.generation,
+                "errors": list(manager.load_errors),
+            }
+    except Exception:
+        logger.warning(
+            "In-process capability reload after skill write failed; the"
+            " new skill will be picked up by the next roster reload.",
+            exc_info=True,
+        )
+    return None
 
 
 def write_skill(
@@ -359,8 +547,15 @@ def write_skill(
     The target is checked again, since the directory may have changed between
     rendering and writing. An existing skill is never overwritten.
 
+    A written skill that fails its operational check (import, class,
+    instantiation) is quarantined under ``<skills_dir>/_quarantine`` with a
+    JSON failure report — never deleted, never left where discovery can
+    load it — and the errors are returned so the caller can inform the
+    user honestly. No capabilities reload happens on failure.
+
     Returns a dict with keys: skill_file, files_written (list of Path),
-    errors (list of str).
+    errors (list of str), and on success reload (roster facts) or on
+    failure quarantined_to (str).
     """
     skills_dir = Path(skills_dir)
     category_dir = skills_dir / category
@@ -384,4 +579,22 @@ def write_skill(
         md_file.write_text(md_content, encoding="utf-8")
         result["files_written"].append(md_file)
 
+    # Validation ladder: syntax (render_skill) and import resolution
+    # (pre-write) have passed; the written file must now prove it is an
+    # operable skill BEFORE success is declared and the roster reloads.
+    problem = _written_skill_problem(
+        skill_file, f"{category}.{name}", to_class_name(category, name)
+    )
+    if problem:
+        _quarantine_written_files(result, problem)
+        result["errors"].append(problem)
+        return result
+
+    # Reload behaviour lives here in the framework, not in the calling
+    # skill: same principle as confirmation UX. The skill signals the
+    # roster change to downstream consumers via the reserved
+    # ``reload_capabilities`` result field (see OrakleMiddleware).
+    outcome = _reload_active_capabilities()
+    if outcome is not None:
+        result["reload"] = outcome
     return result

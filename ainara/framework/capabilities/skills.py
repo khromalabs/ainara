@@ -328,28 +328,68 @@ class BasePythonSkillProvider(CapabilityProvider):
         self.startup_time = startup_time
         self.capabilities: Dict[str, Dict[str, Any]] = {}
         self.load_errors: list = []
+        # Wall-clock timestamp of the last roster build; None until the
+        # first discover() runs. Used by the execution guard.
+        self.last_discovery_time: Optional[float] = None
+        # Namespace roots (module prefixes) served by this provider;
+        # populated by discover() and consumed by evict_cached_modules().
+        self._module_prefixes: set = set()
+
+    def evict_cached_modules(self) -> int:
+        """Drop cached skill modules from sys.modules so the next
+        discovery re-executes the files from disk.
+
+        Dev mode imports via importlib.import_module(), which returns
+        cached modules without re-running edited files; frozen mode
+        loads from the file path unconditionally (see discover()), so
+        eviction is a no-op there. Only modules under the namespace
+        roots this provider actually served are dropped — unrelated
+        packages are left alone.
+        """
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            return 0
+        if not self._module_prefixes:
+            return 0
+        stale = [
+            name
+            for name in sys.modules
+            if any(
+                name == p or name.startswith(p + ".")
+                for p in self._module_prefixes
+            )
+        ]
+        for name in stale:
+            del sys.modules[name]
+        if stale:
+            logger.info(
+                f"Evicted {len(stale)} cached skill modules for"
+                " re-import."
+            )
+        return len(stale)
 
     def execute(self, name: str, arguments: Dict[str, Any]) -> Any:
         """Execute a skill."""
 
         # logger.info(f"PRESENT CAPABILITIES:\n{self.capabilities}")
-
         capability_data = self.capabilities.get(name)
         if not capability_data:
             raise ValueError(f"Skill '{name}' not found by provider.")
 
-        # Mid-session modification guard
+        # Mid-session modification guard: block execution when the file on
+        # disk changed AFTER the roster was last built — the in-memory
+        # instance would not reflect the file's current content. Compared
+        # against the last capability load (not process startup) so a hot
+        # reload re-arms the guard with fresh coverage instead of
+        # requiring a full application restart.
+        roster_time = self.last_discovery_time or self.startup_time
         file_path = capability_data.get("file_path")
-        logger.info(f"file_path: {file_path}")
-        if file_path and self.startup_time:
-            logger.info(f"self.startup_time: {self.startup_time}")
+        if file_path and roster_time:
             try:
                 file_mtime = os.path.getmtime(file_path)
-                logger.info(f"file_mtime: {file_mtime}")
-                if file_mtime > self.startup_time:
+                if file_mtime > roster_time:
                     raise RuntimeError(
-                        f"Skill '{name}' was modified after server startup. "
-                        "Please restart the application to use it."
+                        f"Skill '{name}' was modified after the last"
+                        " capability load. Reload capabilities to use it."
                     )
             except OSError:
                 pass  # File might not exist anymore, let normal execution fail
@@ -473,6 +513,15 @@ class BasePythonSkillProvider(CapabilityProvider):
         import importlib
 
         self.capabilities = {}
+        # Wall-clock timestamp of the last roster build: the execution
+        # guard compares skill file mtimes against it, so a hot reload
+        # re-arms the guard with fresh coverage.
+        self.last_discovery_time = time.time()
+        # Remember the namespace roots served by this provider so
+        # evict_cached_modules() can drop exactly those modules.
+        prefixes = getattr(self, "_module_prefixes", set())
+        prefixes.add(prefix_module)
+        self._module_prefixes = prefixes
         metadata = self._load_metadata_registry(skills_dir)
         is_frozen = getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
 
@@ -552,6 +601,19 @@ class BasePythonSkillProvider(CapabilityProvider):
                         )
                 else:
                     # Development mode - use standard import
+                    # TODO(long-term): unify this branch and the frozen-mode
+                    # branch above on the spec_from_file_location pattern
+                    # (always re-execute from the file path, overwriting
+                    # sys.modules). Frozen mode already re-executes on every
+                    # discovery; dev mode returns cached modules and only
+                    # picks up edited or newly written files thanks to
+                    # evict_cached_modules() + importlib.invalidate_caches()
+                    # (both driven by CapabilitiesManager
+                    # .reload_capabilities). Unifying the load paths would
+                    # make eviction unnecessary and give dev and frozen
+                    # modes identical reload semantics — but it touches the
+                    # core loader, so it is an isolated follow-up, not to be
+                    # mixed with feature work.
                     module = importlib.import_module(full_module_path)
                 module_import_s = time.monotonic() - module_import_s
                 if module_import_s > 2.0:

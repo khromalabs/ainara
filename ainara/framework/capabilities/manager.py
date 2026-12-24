@@ -18,6 +18,7 @@
 
 import sys
 import atexit
+import importlib
 import logging
 import copy
 import time
@@ -39,6 +40,17 @@ from .skills import NativeSkillProvider, UserSkillProvider
 
 logger = logging.getLogger(__name__)  # Use module-level logger
 
+# Module-level handle to the live CapabilitiesManager in this process.
+# Lets framework code executing inside the Orakle process (e.g. the skill
+# scaffolder, right after writing a generated skill) trigger an in-process
+# roster reload without skills holding their own references to the manager.
+_active_manager: Optional["CapabilitiesManager"] = None
+
+
+def get_active_capabilities_manager() -> Optional["CapabilitiesManager"]:
+    """Return the CapabilitiesManager running in this process, or None."""
+    return _active_manager
+
 
 class CapabilitiesManager:
     def __init__(self, flask_app, config, internet_available: bool, startup_time: float = None):
@@ -47,6 +59,9 @@ class CapabilitiesManager:
         self.internet_available = internet_available
         self.startup_time = startup_time
         self.capabilities: Dict[str, Dict[str, Any]] = {}
+        # Bumped on every successful roster build (load_capabilities);
+        # exposed via GET /capabilities/generation as a cheap version probe.
+        self.generation = 0
         self.mcp_client_manager = None
         # self.connector_manager = None
         self.nexus_provider = None
@@ -124,6 +139,11 @@ class CapabilitiesManager:
         # Register API endpoints for capabilities
         self.register_capability_endpoints()
 
+        # Publish this process's manager for framework-side reload triggers
+        # (see get_active_capabilities_manager).
+        global _active_manager
+        _active_manager = self
+
     def _get_resource_base_dir(self) -> Path:
         """Determine the base directory for resources (project root or MEIPASS)."""
         if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -183,24 +203,29 @@ class CapabilitiesManager:
                 self.user_provider = None
 
     def load_capabilities(self):
-        """Load all capabilities by delegating to registered providers."""
+        """Load all capabilities by delegating to registered providers.
+
+        Builds a fresh roster and swaps it in atomically at the end, so a
+        concurrent reader (e.g. a request thread listing capabilities
+        while a hot reload runs) never observes a partially built roster.
+        """
         logger.info("Loading capabilities from all providers...")
         load_s = time.monotonic()
-        self.capabilities = {}  # Clear existing capabilities
-        self.load_errors = []   # Clear previous errors
+        new_capabilities: Dict[str, Dict[str, Any]] = {}
+        new_load_errors: list = []
 
         for provider in self.providers:
             try:
                 provider_s = time.monotonic()
                 discovered_caps = provider.discover()
-                self.capabilities.update(discovered_caps)
+                new_capabilities.update(discovered_caps)
                 logger.info(
                     f"Provider {type(provider).__name__} discovered"
                     f" {len(discovered_caps)} capabilities in"
                     f" {time.monotonic() - provider_s:.2f}s"
                 )
                 if hasattr(provider, 'load_errors'):
-                    self.load_errors.extend(provider.load_errors)
+                    new_load_errors.extend(provider.load_errors)
             except Exception as e:
                 logger.error(
                     "Failed to discover capabilities from provider"
@@ -226,9 +251,9 @@ class CapabilitiesManager:
             )
             disabled_ids = []
         disabled_set = set(disabled_ids)
-        for name, cap_data in self.capabilities.items():
+        for name, cap_data in new_capabilities.items():
             cap_data["disabled"] = name in disabled_set
-        num_disabled = len(disabled_set & set(self.capabilities))
+        num_disabled = len(disabled_set & set(new_capabilities))
         if num_disabled:
             logger.info(
                 f"{num_disabled} capabilities disabled by config"
@@ -236,14 +261,19 @@ class CapabilitiesManager:
             )
 
         num_skills = len(
-            [c for c in self.capabilities.values() if c["type"] == "skill"]
+            [c for c in new_capabilities.values() if c["type"] == "skill"]
         )
         num_mcp = len(
-            [c for c in self.capabilities.values() if c["type"] == "mcp"]
+            [c for c in new_capabilities.values() if c["type"] == "mcp"]
         )
         num_nexus = len(
-            [c for c in self.capabilities.values() if c["type"] == "nexus"]
+            [c for c in new_capabilities.values() if c["type"] == "nexus"]
         )
+
+        # Atomic swap: readers see either the old or the complete new roster.
+        self.capabilities = new_capabilities
+        self.load_errors = new_load_errors
+        self.generation += 1
 
         logger.info(
             f"Loaded {len(self.capabilities)} capabilities in total."
@@ -252,10 +282,27 @@ class CapabilitiesManager:
         )
 
     def reload_capabilities(self):
-        """Reload all capabilities (native skills and MCP tools)."""
+        """Hot-reload all capabilities in-process (no service restart).
+
+        Forces Python to re-execute skill files: importlib finder caches
+        are invalidated and providers drop their cached modules, so
+        edited or newly written skill files are picked up. Readers of
+        the roster stay consistent (load_capabilities swaps the new dict
+        in atomically) and the execution guard re-arms against the new
+        roster timestamp, so no application restart is needed.
+        """
         logger.info("Reloading all capabilities...")
+        importlib.invalidate_caches()
+        for provider in self.providers:
+            evict = getattr(provider, "evict_cached_modules", None)
+            if callable(evict):
+                evict()
         self.load_capabilities()
-        logger.info("Capabilities reload complete.")
+        logger.info(
+            f"Capabilities reload complete (generation {self.generation},"
+            f" {len(self.capabilities)} capabilities,"
+            f" {len(self.load_errors)} load errors)."
+        )
 
     def get_capabilities(self, view_mode: str = "llm") -> Dict[str, Dict[str, Any]]:
         """
@@ -473,6 +520,7 @@ class CapabilitiesManager:
         """Register Flask endpoints for listing and executing capabilities."""
         logger.info("Registering capability API endpoints...")
         self.register_list_capabilities_endpoint()
+        self.register_reload_capabilities_endpoint()
         self.register_execute_capability_endpoint()
         self.register_nexus_component_endpoint()
         self.register_user_component_endpoint()
@@ -502,6 +550,49 @@ class CapabilitiesManager:
         logger.info(
             f"Registered capability list endpoint: GET {route_path} ->"
             f" {endpoint_name}"
+        )
+
+    def register_reload_capabilities_endpoint(self):
+        """Register hot-reload endpoints for the capability roster.
+
+        POST /capabilities/reload re-discovers skills in-process (used by
+        the skill builder flow and available to tooling): no service
+        restart, no session loss. GET /capabilities/generation is a cheap
+        roster version probe for consumers that want to detect changes.
+        """
+        endpoint_name = "reload_capabilities"
+        route_path = "/capabilities/reload"
+
+        @self.app.route(route_path, methods=["POST"], endpoint=endpoint_name)
+        def reload_capabilities_route():
+            try:
+                self.reload_capabilities()
+                return jsonify(
+                    {
+                        "success": True,
+                        "generation": self.generation,
+                        "count": len(self.capabilities),
+                        "errors": self.load_errors,
+                    }
+                )
+            except Exception as e:
+                logger.error(
+                    f"Error reloading capabilities via {route_path}: {e}",
+                    exc_info=True,
+                )
+                return jsonify({"success": False, "error": str(e)}), 500
+
+        @self.app.route(
+            "/capabilities/generation",
+            methods=["GET"],
+            endpoint="capabilities_generation",
+        )
+        def capabilities_generation():
+            return jsonify({"generation": self.generation})
+
+        logger.info(
+            "Registered capability reload endpoints: POST"
+            f" {route_path}, GET /capabilities/generation"
         )
 
     def register_nexus_component_endpoint(self):
