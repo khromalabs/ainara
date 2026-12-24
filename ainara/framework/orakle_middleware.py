@@ -795,7 +795,7 @@ class OrakleMiddleware:
             "orakle.reasoning_effort_limit", 1.0
         )
         self.enable_agent_spawn = self.config_manager.get(
-            "orakle.enable_agent_spawn", False
+            "orakle.enable_agent_spawn", True
         )
         # Offload-digest routing (issue #26): skill results above the size
         # ceiling are digested by a bounded, skill-less Bureau agent instead
@@ -1571,13 +1571,9 @@ class OrakleMiddleware:
                 yield (
                     "\n\n[__AINARA_GUARDRAIL__] Error: You generated a system"
                     f" signal ('{detected_signal}') which is forbidden."
-                    " System signals are emitted only by the framework,"
-                    " never by you. DO NOT SIMULATE SKILL EXECUTIONS OR"
-                    " CONSENT EVENTS. Never reproduce the"
-                    " _orakle_command_trace_ records you see in earlier"
-                    " turns: they are framework-written history records,"
-                    " not something you emit. Use"
-                    " <orakle>your query</orakle> to run commands.\n\n"
+                    " System signals are emitted only by the framework."
+                    " Use the mandatory format: "
+                    " <orakle query=\"your intent\">your data</orakle> to run commands.\n\n"
                 )
                 return
 
