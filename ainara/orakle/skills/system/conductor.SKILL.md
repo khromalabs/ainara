@@ -1,7 +1,7 @@
 ---
 name: "system_conductor"
-version: "1.0"
-description: "Run a named Ainara Conductor plan on demand (or list them), preserving the plan's step order and safety gates"
+version: "1.1"
+description: "Run a named Ainara Conductor plan on demand (or list them / check their status), preserving the plan's step order and safety gates"
 category: "system"
 ---
 
@@ -10,10 +10,13 @@ category: "system"
 ## Description
 
 Triggers an Ainara **Conductor plan** — a multi-step routine — as a whole, instead
-of the model calling the plan's individual skills one at a time.
+of the model calling the plan's individual skills one at a time, and observes
+plan runs.
 
 - **`list`** — the Conductor's loaded plans, and which of them are allowed to be
   triggered from a conversation. Read-only, always available.
+- **`status`** — each plan's run state (`idle` / `running` / `failed` /
+  `stopped`), last run timestamp and last failure. Read-only, always available.
 - **`run`** — trigger one plan by name, optionally overriding some of its
   declared `variables` for that run.
 
@@ -37,6 +40,19 @@ name with a 400. Every gate inside the plan still applies.
 So the model chooses **which** plan and **which** declared inputs. The plan
 itself stays deterministic.
 
+## Trigger, not executor
+
+`run` is asynchronous and fast: Bureau accepts the trigger and the DAG runs in
+Bureau's own process, outside every Orakle skill timebox. The skill returns a
+receipt (`run_id`) — **nothing is delivered back into the conversation when
+the plan finishes.** Closure today is pull-only:
+
+- `action='status'` for per-plan state,
+- Bureau's forensic report files under `<logging.directory>/bureau/reports/`.
+
+(Push delivery of job outcomes is a known framework gap — see
+`docs/proposals/conductor-jobs-surface.md`.)
+
 ## Enabling it
 
 Deny-by-default. A plan must be named explicitly before it can be triggered:
@@ -48,7 +64,9 @@ bureau:
       - daily_digest
 ```
 
-An unset or empty allowlist refuses every `run` and says so; `list` keeps working.
+An unset or empty allowlist refuses every `run` and says so; `list` and
+`status` keep working, and the skill is advertised to the router as an
+observe-only surface until the allowlist names at least one plan.
 Remove a name to revoke it.
 
 ## Notes
@@ -56,8 +74,8 @@ Remove a name to revoke it.
 - **409 is not an error.** It means the plan is already running or was blocked by
   `avoid_if`. That is the overlap guard working; do not retry immediately.
 - **A timeout is indeterminate.** The Conductor runs plans asynchronously, so a
-  timeout says nothing about whether the run started. Check before retrying — a
-  blind retry could run the plan twice.
+  timeout says nothing about whether the run started. Check `status` before
+  retrying — a blind retry could run the plan twice.
 - The same overrides are available from the CLI
   (`scheduler.py --run-plan NAME --var name=value`) and per schedule
   (`variables:` in scheduler.yaml).

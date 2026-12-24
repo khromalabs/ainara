@@ -16,7 +16,7 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 # Lesser General Public License for more details.
 
-"""Run Ainara Conductor plans on request — the same plans the scheduler crons.
+"""Run and observe Ainara Conductor plans — the same plans the scheduler crons.
 
 Why this exists: plans were reachable only from the CLI
 (`scheduler.py --run-plan`), so a request for a routine a plan already covers
@@ -32,9 +32,19 @@ override variables the plan itself declares. Every gate inside the plan still
 applies. So the model chooses WHICH plan and WHICH declared inputs; the plan
 itself remains deterministic.
 
-Some plans have real-world side effects, so this is OFF by default: a plan must
-be named in `bureau.plan_runner.allowed_plans` before it can be triggered. An
-unset allowlist refuses everything and says so.
+It is a TRIGGER, not an executor: the DAG runs asynchronously in Bureau's own
+process, outside every Orakle timebox. The skill returns a receipt (run id)
+and nothing is delivered back into the conversation when the plan finishes —
+closure is pull-only today: `status` for per-plan state, plus Bureau's
+forensic report files (<logging.directory>/bureau/reports/). Push delivery of
+job outcomes is a framework gap, tracked in
+docs/proposals/conductor-jobs-surface.md.
+
+Some plans have real-world side effects, so running is OFF by default: a plan
+must be named in `bureau.plan_runner.allowed_plans` before it can be triggered.
+An unset allowlist refuses everything and says so; `list` and `status` stay
+available, and with an empty allowlist the matcher is steered to advertise
+only the observe surface (see __init__).
 """
 
 import logging
@@ -66,6 +76,19 @@ class SystemConductor(Skill):
             "apis.bureau.url", "http://127.0.0.1:8010"
         ).rstrip("/")
         self.timeout = float(config.get("apis.bureau.timeout", 30))
+        # Routing honesty: with an empty allowlist this skill cannot run
+        # anything — it is an observe-only surface. Steer the matcher to
+        # advertise exactly that instead of a capability whose `run`
+        # always refuses (instance attribute shadows the class default).
+        if not self._allowed():
+            self.matcher_info = (
+                "Use this skill to LIST the Ainara automation plans"
+                " (Conductor plans) that exist, or to CHECK their run status"
+                " (idle/running/failed and the last run's result). Triggering"
+                " a plan from a conversation is disabled until plans are"
+                " configured in bureau.plan_runner.allowed_plans. Keywords:"
+                " list plans, plan status, automation status, conductor."
+            )
 
     # ------------------------------------------------------------------
     def _allowed(self) -> List[str]:
@@ -87,7 +110,7 @@ class SystemConductor(Skill):
                 "detail": (
                     "No plans are allowed to be triggered this way. Add them to"
                     " bureau.plan_runner.allowed_plans in ainara.yaml. Until"
-                    " then this skill can only 'list'."
+                    " then this skill can only 'list' and 'status'."
                 ),
             }
         return {
@@ -120,8 +143,10 @@ class SystemConductor(Skill):
     async def run(
         self,
         action: Annotated[
-            Literal["run", "list"],
+            Literal["run", "list", "status"],
             "'list' the Conductor's plans and which are allowed to be triggered"
+            " (read-only, always available); 'status' shows each plan's run"
+            " state (idle/running/failed), last run and last failure"
             " (read-only, always available); 'run' triggers one by name.",
         ] = "list",
         plan: Annotated[
@@ -151,6 +176,23 @@ class SystemConductor(Skill):
                 "note": (
                     "Only plans in 'allowed_to_run' can be triggered from a"
                     " conversation; the rest are CLI/cron only."
+                ),
+            }
+
+        if action == "status":
+            status = self._get("/v1/conductor/status")
+            if isinstance(status, dict) and status.get("error"):
+                return status
+            # Mechanical pass-through of Bureau-computed state facts, plus
+            # the allowlist so runnable plans need no inference.
+            return {
+                "status": status,
+                "allowed_to_run": self._allowed(),
+                "note": (
+                    "state is per plan: idle | running | failed | stopped."
+                    " last_failure names the step and reason when the last"
+                    " run failed. Full run detail is written to Bureau's"
+                    " forensic reports (<logging.directory>/bureau/reports/)."
                 ),
             }
 
@@ -188,10 +230,16 @@ class SystemConductor(Skill):
             payload = {"detail": r.text[:300]}
 
         if r.status_code in (200, 202):
+            run_id = (payload.get("run_id")
+                      if isinstance(payload, dict) else None)
             return {"ran": True, "plan": plan, "variables": variables,
+                    "run_id": run_id,
                     "status_code": r.status_code, "result": payload,
-                    "note": "Triggered. The plan runs asynchronously; its"
-                            " outcome is reported when it finishes."}
+                    "note": "Triggered only — the plan now runs asynchronously"
+                            " in Bureau and nothing is delivered back into the"
+                            " conversation when it finishes. Check with"
+                            " action='status'; the full run report lands in"
+                            " <logging.directory>/bureau/reports/."}
         if r.status_code == 409:
             # Conflict is the interlock doing its job, not a failure.
             return {"ran": False, "plan": plan, "skipped": "conflict",
