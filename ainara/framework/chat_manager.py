@@ -2595,17 +2595,14 @@ class ChatManager:
                 )
 
                 if relevant_memories:
-                    # Pre-process memories to format the relevance score.
-                    # Memory text is also stripped of command-trace
-                    # records: past sessions persisted them into memory,
-                    # and recall must not reintroduce the imitable marker
-                    # into the model's view after history stripping.
+                    # Pre-process memories for the template: memory text is
+                    # stripped of command-trace records: past sessions
+                    # persisted them into memory, and recall must not
+                    # reintroduce the imitable marker into the model's view
+                    # after history stripping.
                     self.processed_memories_for_template = []
                     for mem in relevant_memories:
                         processed_mem = mem.copy()
-                        processed_mem["relevance_score"] = (
-                            f"{processed_mem.get('relevance', 0.0):.2f}"
-                        )
                         if isinstance(processed_mem.get("memory"), str):
                             processed_mem["memory"] = (
                                 strip_command_trace_records(
@@ -3222,13 +3219,7 @@ class ChatManager:
         )
         if not relevant:
             return None
-        processed = []
-        for mem in relevant:
-            mem_copy = mem.copy()
-            mem_copy["relevance_score"] = (
-                f"{mem_copy.get('relevance', 0.0):.2f}"
-            )
-            processed.append(mem_copy)
+        processed = [mem.copy() for mem in relevant]
         return processed
 
     def consent_resume(

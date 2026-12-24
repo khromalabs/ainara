@@ -1,18 +1,17 @@
-Here are some relevant memories about the user. Use them to enrich your
-understanding of the conversation's context. Don't simply add random comments
-based on these memories, instead use them to get context and bring valuable
-insights to the conversation. However, always feel empowered to express
-care—gently and briefly, if you would perceive any issue related with the user
-well-being.
+Below are candidate memories about the user, ordered by a mix of similarity,
+recency and importance. Some of them may be unrelated to the current exchange;
+treat the whole list as background, not as an indication of what to discuss.
+Do not connect a memory to the conversation unless it clearly applies, and
+never present as fact anything the memories and the user do not actually
+establish.
 
 IMPORTANT: If memories conflict over a certain concept, the one with the most
 recent 'Last updated' timestamp is the correct one.
 
-Never assume extra knowledge about the user, based on these memories, if
-the information would be incomplete or confusing. Instead, ask questions to
-clarify.
+Always feel empowered to express care—gently, if you would perceive any issue
+related with the user well-being.
 
 **User Context Memories:**
 {{#memories}}
-- {{{memory}}} (Created: {{created_at_formatted}}, Last updated: {{last_updated_formatted}}{{#relevance_score}}, Relevance: {{relevance_score}}{{/relevance_score}})
+- {{{memory}}} (Created: {{created_at_formatted}}, Last updated: {{last_updated_formatted}})
 {{/memories}}
