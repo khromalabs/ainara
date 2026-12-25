@@ -58,6 +58,7 @@ we do not patch exes at all — a release that changes them is a full package.
 | Safety property | After applying a patch, the resulting tree must hash **byte-identically to the target version's full manifest**; any mismatch → discard and fall back to full download | "Patched result == fresh full install" is provable, not assumed; partial/corrupt states can never ship |
 | Version semantics | A `x.y.z` **patch release** must not change CPython minor version, PyInstaller version, or the `_shadowed_libs` strip list — otherwise it is a full release by definition | `.pyc` marshal format and TOC/archive conventions are toolchain-version-specific; the Dockerized builder (`BUILDER_IMAGE`, glibc-audited) already provides Linux reproducibility — pin the same for win/mac |
 | Base coverage | Patch chains are published against the **last 2 base versions**; older bases take the full download | Bounds the artifact matrix; chains stay short |
+| Version display | A patch must **fully replace the displayed version**: all version-bearing artifacts ship inside the patch's file set, plus an explicit post-apply `/health` version smoke-check before the swap commits. Layers update in lockstep (see §4.6) | The user must never see a version older than the applied patch — a half-updated install that behaves like 0.12.0 but claims to have patched is a correctness bug, not a cosmetic one |
 
 ## 4. Design sketch
 
@@ -150,6 +151,46 @@ undo/rollback file format: rollback is simply "old tree still on disk".
 electron-updater differential downloads require `.blockmap` artifacts to be
 published with every release and strictly increasing versions. Add a release
 checklist item verifying this; no code change expected.
+
+### 4.6 Version & release-notes coherence
+
+An applied patch must make the whole install *read* as the target version,
+not just behave like it. The version-bearing surfaces and how each is
+covered:
+
+1. **Servers layer version** — `ainara/framework/__init__.py` `__version__`
+   (also `__version_info__`), compiled to `_internal/ainara/framework/__init__.pyc`
+   and reported by Orakle `GET /health`. As a Python-code change it is
+   naturally part of the patch's file set; the rule is simply that
+   `update_version.sh`-bumped version constants are never exempted from the
+   patch diff. Additionally, the applier performs a **post-apply smoke
+   check** before committing the swap: boot the staged tree, confirm
+   `/health` reports the patch target version, then swap.
+2. **Release notes** — `resources/CHANGES.md` ships **inside the servers
+   payload**; the Wizard welcome screen resolves it at runtime from
+   `<resources>/bin/servers/_internal/resources/CHANGES.md` (packaged) via
+   `polaris/framework/config.js`. Because that path is part of the manifested
+   tree, every patch **carries its own CHANGES.md** as an ordinary changed
+   file — after respawn, the Wizard renders the target version's notes. No
+   special transport needed; the only rule is that the pack pipeline fails
+   the release if `CHANGES.md` is missing from the patch's `ops` when the
+   target version changed it.
+3. **Polaris layer version** — `app.getVersion()` (package.json inside the
+   Electron app) and the splash `>Version x<` line are NOT in the servers
+   tree; they are updated by the electron-updater path. Hence the lockstep
+   rule: **a patch release always updates both layers** — Polaris via its
+   own updater (differential via blockmaps), servers via the patch artifact.
+   The update doc's declared version is the single authority; if either
+   layer cannot reach the target version, the applier treats the update as
+   incomplete (services keep the previous tree, and Polaris re-offers the
+   update).
+
+The combination guarantees: displayed bundle version (Electron), reported
+backend version (`/health`), and welcome-screen release notes all reflect
+the same target version after a patch — and the byte-identity verification
+(§4.4 step 6) already ensures the *content* matches a fresh 0.12.1 install,
+so there is no divergence possible between what the version claims and what
+the code is.
 
 ## 5. Non-goals
 
