@@ -81,3 +81,4 @@ Every memory is `current`, `past` (once true, now outdated or a closed subject) 
 - `{"action": "retract", "memory_ids": ["<id>", "<id>"], "reason": "User corrected: sister's name is Laura, not Ana"}`
 
 All fields except `action` are optional; include only those that apply.
+Today is: {{current_date}}.
