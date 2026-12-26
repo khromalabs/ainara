@@ -208,19 +208,28 @@ async function loadAndDisplayCapabilities(ctx) {
 
     listElement.innerHTML = '<li class="loading">Loading capabilities...</li>';
 
-    // Current denylist comes from PyBridge (the persistence authority for
-    // ainara.yaml), not from Orakle: Orakle only applies skills.disabled at
-    // startup, so its view can be stale within a session.
+    // Current enablement state comes from PyBridge (the persistence
+    // authority for ainara.yaml), not from Orakle: Orakle only applies
+    // skills.disabled / skills.enabled at startup, so its view can be stale
+    // within a session. Effective state (see
+    // docs/proposals/skills-enablement-unification.md): a capability is
+    // disabled when listed in skills.disabled, OR when it declares
+    // enabled_by_default = false and is not rescued via skills.enabled.
     let disabledSet = new Set();
+    let enabledSet = new Set();
     try {
         const backendConfig = await ctx.api.loadBackendConfig();
         const disabledList = backendConfig?.skills?.disabled;
         if (Array.isArray(disabledList)) {
             disabledSet = new Set(disabledList);
         }
+        const enabledList = backendConfig?.skills?.enabled;
+        if (Array.isArray(enabledList)) {
+            enabledSet = new Set(enabledList);
+        }
     } catch (error) {
-        // Degrade to all-enabled (matches a fresh Orakle startup) rather
-        // than blocking the whole capabilities review.
+        // Degrade to the factory defaults (matches a fresh Orakle startup)
+        // rather than blocking the whole capabilities review.
         console.warn('Could not load backend config for skill toggles:', error);
     }
 
@@ -246,7 +255,10 @@ async function loadAndDisplayCapabilities(ctx) {
                 bundle: skill.bundle || '',
                 server: skill.server || '',
                 core: skill.type === 'skill',
-                disabled: disabledSet.has(skillId)
+                defaultOff: skill.enabled_by_default === false,
+                disabled: disabledSet.has(skillId) ||
+                    (skill.enabled_by_default === false &&
+                        !enabledSet.has(skillId))
             };
 
             switch (skill.type) {
@@ -265,7 +277,9 @@ async function loadAndDisplayCapabilities(ctx) {
                 return `<li class="capability-item${entry.disabled ? ' disabled' : ''}">` +
                     '<label>' +
                     `<input type="checkbox" class="capability-toggle" data-cap-id="${escapeHtml(entry.id)}"` +
-                    `${entry.core ? ' data-cap-core="1"' : ''}${entry.disabled ? '' : ' checked'}` +
+                    `${entry.core ? ' data-cap-core="1"' : ''}` +
+                    `${entry.defaultOff ? ' data-cap-default-off="1"' : ''}` +
+                    `${entry.disabled ? '' : ' checked'}` +
                     `><code>${escapeHtml(entry.id)}</code> — ${escapeHtml(entry.description)}${suffix}` +
                     '</label></li>';
             })
@@ -356,15 +370,23 @@ async function saveFinishStepConfig(ctx) {
         }
 
         if (modifiedFields.finish.has('capabilities-toggles')) {
-            // Read-modify-write against a fresh load: the denylist is the
-            // set of currently unchecked toggles, everything else in the
-            // config is preserved as-is.
+            // Read-modify-write against a fresh load: the toggle state IS the
+            // effective enablement state. Unchecked → skills.disabled
+            // (explicit off, wins over everything); checked default-off
+            // skills → skills.enabled (the rescue). Checked default-on
+            // skills need no entry: absence from skills.disabled is already
+            // the on state.
             const backendConfig = await api.loadBackendConfig();
             if (!backendConfig.skills) backendConfig.skills = {};
-            backendConfig.skills.disabled = Array.from(
+            const toggles = Array.from(
                 document.querySelectorAll('#capabilities-list input.capability-toggle[data-cap-id]')
-            )
+            );
+            backendConfig.skills.disabled = toggles
                 .filter(checkbox => !checkbox.checked)
+                .map(checkbox => checkbox.dataset.capId);
+            backendConfig.skills.enabled = toggles
+                .filter(checkbox =>
+                    checkbox.checked && checkbox.dataset.capDefaultOff === '1')
                 .map(checkbox => checkbox.dataset.capId);
             await api.saveBackendConfig(backendConfig, config.get('pybridge.api_url'));
         }
