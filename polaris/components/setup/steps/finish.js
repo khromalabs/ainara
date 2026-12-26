@@ -283,7 +283,7 @@ async function loadAndDisplayCapabilities(ctx) {
                     `${entry.disabled ? '' : ' checked'}` +
                     `><code>${escapeHtml(entry.id)}</code> — ${escapeHtml(entry.description)}${suffix}` +
                     '</label>' +
-                    `${entry.advice ? `<div class="cap-advice">${escapeHtml(entry.advice)}</div>` : ''}` +
+                    `${entry.advice ? `<div class="cap-advice"><i>${escapeHtml(entry.advice)}</i></div>` : ''}` +
                     '</li>';
             })
             .join('');
