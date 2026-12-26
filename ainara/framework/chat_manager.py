@@ -45,7 +45,6 @@ from ainara.framework.topic_profile import (
 )
 from ainara.framework.green_memories import GREENMemories
 from ainara.framework.loading_animation import LoadingAnimation
-from ainara.framework.orakle_client import call_skill
 from ainara.framework.orakle_middleware import (OrakleCapabilityFetcher,
                                                 OrakleMiddleware)
 from ainara.framework.skills.register import register_service
@@ -1977,12 +1976,13 @@ class ChatManager:
         """Handles streaming for the /browser command.
 
         Mechanically opens the file browser surface at the home
-        directory: invokes the read-only 'browse' action of
-        SystemFilescanner through the shared Orakle /run seam — no LLM,
-        no synthesis, no history record (browsing is a UI activity; the
-        picked references land in the composer as part of the user's
-        own message, docs/architecture/polaris-windowing-model.md §file
-        browser)."""
+        directory: emits the surface-open signal only — no listing
+        fetch, no skill call. Browsing is a UI activity; Polaris
+        renders the surface and fetches listings through the pybridge
+        /framework/browse passthrough, the same seam clicks use, so
+        there is exactly one transport and one envelope unwrap. No
+        LLM, no synthesis, no history record (docs/architecture/
+        polaris-windowing-model.md §file browser)."""
         usage_msg = (
             "Usage: /browser — opens the file browser surface at the"
             " home directory."
@@ -1992,32 +1992,7 @@ class ChatManager:
             return
 
         yield ndjson("signal", "loading", {"state": "start"})
-        result_str = call_skill(
-            self.orakle_servers,
-            "system_filescanner",
-            {"action": "browse", "path": str(Path.home())},
-            timeout=30,
-        )
-        try:
-            listing_data = json.loads(result_str)
-        except json.JSONDecodeError:
-            yield ndjson("signal", "error", {
-                "message": "Could not open the file browser"
-                           f" ({result_str[:200]})",
-            })
-            yield ndjson("signal", "loading", {"state": "stop"})
-            yield ndjson("signal", "completed", None)
-            return
-        if isinstance(listing_data, dict) and isinstance(
-            listing_data.get("result"), dict
-        ):
-            # Unwrap the /run envelope (capabilities/manager.py).
-            listing_data = listing_data["result"]
-        listing = {
-            "data": listing_data,
-            "instance_key": listing_data.get("instance_key"),
-        }
-        yield ndjson("signal", "file_listing", listing)
+        yield ndjson("signal", "file_browser", {"path": str(Path.home())})
         yield ndjson("signal", "loading", {"state": "stop"})
         yield ndjson("signal", "completed", None)
 

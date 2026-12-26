@@ -210,9 +210,10 @@ hiccups), leaving PTT recording stuck. Three defenses, in order:
 A native document-view format (`filebrowser`) rendered by the framework —
 the consent-card pattern applied to browsing: the payload is
 backend-composed by the read-only `browse` action of
-`SystemFilescanner` (reached conversationally, or mechanically via the
-pybridge `/framework/browse` passthrough or the `/browser` command), and
-the renderer never computes or acts.
+`SystemFilescanner`, reached conversationally or mechanically via the
+pybridge `/framework/browse` passthrough — the single listing
+transport, which the `/browser` command's surface-open signal also
+lands on — and the renderer never computes or acts.
 
 Browsing is a **UI activity, not a conversation activity**: clicks and
 keyboard never send messages, never synthesize speech, never write

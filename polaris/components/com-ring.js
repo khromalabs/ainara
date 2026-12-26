@@ -3663,21 +3663,15 @@ Visit our project site at: https://ainara.app
                 }
                 break;
 
-            case 'file_listing':
-                // File browser surface (docs/proposals/
-                // polaris-windowing-model.md §file browser): framework-rendered listing in
-                // the document view, the consent-card pattern applied to
-                // browsing. The skill's synthesis explains it
-                // conversationally; the listing is the mechanical visual
-                // aid. Re-invocations update the single live surface.
+            case 'file_browser':
+                // File browser surface (docs/architecture/
+                // polaris-windowing-model.md §file browser): the
+                // /browser command only opens the surface; the listing
+                // is fetched mechanically through the /framework/browse
+                // passthrough — the same seam clicks use — so there is
+                // exactly one transport and one envelope unwrap.
                 if (event.type === 'signal') {
-                    const listing = event.content?.data || event.content;
-                    this.switchToDocumentView('filebrowser');
-                    this.documentView.addDocument(
-                        listing,
-                        'filebrowser',
-                        listing?.cwd || 'Files'
-                    );
+                    this.navigateFileBrowser(event.content?.path);
                 }
                 break;
 
