@@ -46,12 +46,12 @@ from ainara.framework.chat_manager import ChatManager
 from ainara.framework.chat_memory import ChatMemory
 from ainara.framework.config import config
 from ainara.framework.dependency_checker import DependencyChecker
+from ainara.framework.filebrowse import browse_directory
 from ainara.framework.green_memories import GREENMemories
 from ainara.framework.health_monitor import HealthMonitor
 from ainara.framework.llm import create_llm_backend
 from ainara.framework.llm.litellm import LiteLLM
 from ainara.framework.logging_setup import logging_manager
-from ainara.framework.orakle_client import call_skill
 from ainara.framework.nexus_apps import read_manifest, resolve_app_payload
 from ainara.framework.nexus_installer import (
     InstallerError,
@@ -1768,38 +1768,21 @@ def create_app():
         docs/architecture/polaris-windowing-model.md.
 
         Browsing is a UI activity, not a conversation activity: clicks
-        never send messages, so navigation runs out-of-band — a direct,
-        read-only invocation of the filescanner 'browse' capability
-        through the shared Orakle /run seam. No LLM, no synthesis, no
-        history write. Read-only by construction: only the 'browse'
-        action is ever sent.
+        never send messages, so navigation runs out-of-band. The
+        payload is composed by the framework browse composer
+        (framework/filebrowse.py) — a STATIC endpoint dependency on
+        purpose: skills are the user-configurable routing tier, and a
+        wizard-disabled skill must never break a UI surface, so this
+        never routes through the capability /run seam. Conversational
+        opens ("open my Documents") go through the filescanner skill,
+        which wraps the same composer.
         """
         data = request.get_json(silent=True) or {}
         path = data.get("path")
-        if not path:
+        if not path or not isinstance(path, str):
             return jsonify({"success": False, "error": "missing path"}), 400
 
-        result_str = call_skill(
-            config.get("orakle.servers", ["http://127.0.0.1:8100"]),
-            "system_filescanner",
-            {"action": "browse", "path": path},
-            timeout=30,
-        )
-        try:
-            listing = json.loads(result_str)
-        except json.JSONDecodeError:
-            # call_skill returns plain-text error strings on transport or
-            # HTTP failure; surface the failure mechanically.
-            return jsonify({
-                "success": False,
-                "error": f"browse failed: {result_str[:200]}",
-            }), 502
-        if isinstance(listing, dict) and isinstance(
-            listing.get("result"), dict
-        ):
-            # Unwrap the /run envelope (capabilities/manager.py wraps
-            # every capability return as {"result": <return>}).
-            listing = listing["result"]
+        listing = browse_directory(Path(path))
         return jsonify(listing)
 
     @app.route("/agent/run/<run_id>/cancel", methods=["POST"])

@@ -3663,6 +3663,28 @@ Visit our project site at: https://ainara.app
                 }
                 break;
 
+            case 'file_listing':
+                // Conversational open ("open my Documents"): the routed
+                // skill result carries the reserved '_surface' field and
+                // arrives middleware-converted as this listing — render
+                // it directly, no second fetch. UI clicks and the
+                // /browser command use the /framework/browse passthrough
+                // instead (see navigateFileBrowser); both are fed by the
+                // same framework composer
+                // (docs/architecture/polaris-windowing-model.md §file
+                // browser). Re-invocations update the single live
+                // surface.
+                if (event.type === 'signal') {
+                    const listing = event.content?.data || event.content;
+                    this.switchToDocumentView('filebrowser');
+                    this.documentView.addDocument(
+                        listing,
+                        'filebrowser',
+                        listing?.cwd || 'Files'
+                    );
+                }
+                break;
+
             case 'file_browser':
                 // File browser surface (docs/architecture/
                 // polaris-windowing-model.md §file browser): the

@@ -208,12 +208,17 @@ hiccups), leaving PTT recording stuck. Three defenses, in order:
 ## The file browser surface
 
 A native document-view format (`filebrowser`) rendered by the framework —
-the consent-card pattern applied to browsing: the payload is
-backend-composed by the read-only `browse` action of
-`SystemFilescanner`, reached conversationally or mechanically via the
-pybridge `/framework/browse` passthrough — the single listing
-transport, which the `/browser` command's surface-open signal also
-lands on — and the renderer never computes or acts.
+the consent-card pattern applied to browsing: the payload is composed
+by the framework browse composer (`framework/filebrowse.py`) and
+consumed two ways — conversationally, via the `SystemFilescanner`
+'browse' action (which wraps the composer; its reserved `_surface`
+field makes the middleware emit the listing signal during the turn),
+and mechanically via the static pybridge `/framework/browse`
+passthrough, which calls the composer directly. That static
+dependency is deliberate: skills are the user-configurable routing
+tier, so framework surfaces never depend on them — a wizard-disabled
+filescanner only degrades the conversational route, never the UI.
+The renderer never computes or acts.
 
 Browsing is a **UI activity, not a conversation activity**: clicks and
 keyboard never send messages, never synthesize speech, never write
