@@ -199,7 +199,7 @@ body {
 
 .stt-status {
     position: absolute;
-    bottom: 5px; /* Default position for small view */
+    bottom: 8px; /* Default position for small view */
     left: 50%;
     transform: translateX(-50%);
     color: rgba(255, 255, 255, 0.7);
