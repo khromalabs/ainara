@@ -178,7 +178,7 @@ class ToolsSkillbuilder(Skill):
     # skill is invisible to routing, with no refusal path of its own.
     enabled_by_default = False
     advice = (
-        "Generates Python code and writes it into your skills directory when"
+        "Generates Python code and writes it into your user skills directory when"
         " you ask for new abilities."
     )
 
