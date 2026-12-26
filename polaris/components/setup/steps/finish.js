@@ -256,6 +256,7 @@ async function loadAndDisplayCapabilities(ctx) {
                 server: skill.server || '',
                 core: skill.type === 'skill',
                 defaultOff: skill.enabled_by_default === false,
+                advice: skill.advice || '',
                 disabled: disabledSet.has(skillId) ||
                     (skill.enabled_by_default === false &&
                         !enabledSet.has(skillId))
@@ -281,7 +282,9 @@ async function loadAndDisplayCapabilities(ctx) {
                     `${entry.defaultOff ? ' data-cap-default-off="1"' : ''}` +
                     `${entry.disabled ? '' : ' checked'}` +
                     `><code>${escapeHtml(entry.id)}</code> — ${escapeHtml(entry.description)}${suffix}` +
-                    '</label></li>';
+                    '</label>' +
+                    `${entry.advice ? `<div class="cap-advice">${escapeHtml(entry.advice)}</div>` : ''}` +
+                    '</li>';
             })
             .join('');
 

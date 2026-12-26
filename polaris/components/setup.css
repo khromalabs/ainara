@@ -1516,6 +1516,19 @@ input.capturing {
     opacity: 0.55;
 }
 
+/* Author enablement advice (advice field): highlighted mechanical note
+   next to the skill — same soft-amber family as .core-disabled-tip */
+.capability-item .cap-advice {
+    margin: 4px 0 2px 24px;
+    padding: 4px 8px;
+    background-color: #fff8e1;
+    border-left: 3px solid #ffe08a;
+    border-radius: 3px;
+    color: #7a5d00;
+    font-size: 0.78em;
+    line-height: 1.3;
+}
+
 .core-disabled-tip {
     margin: 8px 0 12px;
     padding: 8px 12px;
