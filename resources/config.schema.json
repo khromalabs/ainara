@@ -52,6 +52,12 @@
                         "max_bytes": {"type": "integer", "minimum": 1, "default": 16000}
                     }
                 },
+                "filewrite": {
+                    "type": "object",
+                    "properties": {
+                        "max_bytes": {"type": "integer", "minimum": 1, "default": 256000}
+                    }
+                },
                 "smart_finder": {
                     "type": "object",
                     "properties": {
