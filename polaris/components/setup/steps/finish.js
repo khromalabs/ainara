@@ -294,7 +294,7 @@ async function loadAndDisplayCapabilities(ctx) {
         };
 
         const sections = [];
-        sections.push(renderGroup('Native Skills', groups.native));
+        sections.push(renderGroup('Core Skills', groups.native));
 
         const nexusByBundle = {};
         groups.nexus.forEach(entry => {

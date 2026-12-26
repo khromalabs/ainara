@@ -28,6 +28,10 @@ from ainara.framework.skill import Skill
 class FinanceStocks(Skill):
     """Get stock market information"""
 
+    # TODO specific use case, shouldn't be a "core skill", to be replaced with
+    # Nexus Apps
+    enabled_by_default = False
+
     if not config.get("apis.finance.alphavantage_api_key"):
         hiddenCapability = True
 

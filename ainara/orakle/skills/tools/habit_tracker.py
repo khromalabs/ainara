@@ -33,6 +33,9 @@ def compute_streak(dates: Iterable[Date], today: Date) -> int:
 class ToolsHabitTracker(Skill):
     """Tracks daily habit completion and streaks"""
 
+    # TODO shouldn't be a core skill, to be replaced with Nexus App
+    enabled_by_default = False
+
     matcher_info = (
         "Use when user wants to create, track or log habits, or check a habit streak or daily commitment"
     )

@@ -17,6 +17,9 @@ _HEADERS = {"User-Agent": "Ainara/1.0 timezone-lookup-skill"}
 class TimeTimezoneLookup(Skill):
     """Look up timezone information and current local time for a city, country, or named timezone"""
 
+    # TODO Interesting skill but shouldn't be core skill, to be replaced with a Nexus App
+    enabled_by_default = False
+
     matcher_info = (
         "Use when the user asks for the timezone, time zone, or current time in a specific "
         "city, state, country, or named timezone (e.g. America/New_York). "

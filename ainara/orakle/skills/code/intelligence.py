@@ -17,6 +17,12 @@ from .lib.parser import CodeParser
 class CodeIntelligence(Skill):
     """Analysis, documentation, refactorization, dynamic read or load for any kind changes or checks in source code connecting with a remote editor"""
 
+    # TODO this skill needs more development currently is a very ad hoc
+    # implementation for the Vim editor and a few languages, even then not
+    # working really well. Anyway shouldn't be a core skill, to be replaced
+    # with a Nexus App
+    enabled_by_default = False
+
     matcher_info = (
         "Connects with a remote editor while a file is being edited allowing"
         " operations of refactorization, documentation, bug fixing, or any"
@@ -240,7 +246,7 @@ class CodeIntelligence(Skill):
                 if code_block_info:
                     start_line = code_block_info["start_line"]  # 0-indexed
                     end_line = code_block_info["end_line"]  # 0-indexed
-                    code_block_lines = lines[start_line : end_line + 1]
+                    code_block_lines = lines[start_line: end_line + 1]
                     context_code = "\n".join(code_block_lines)
                 else:
                     self.logger.info(
@@ -337,7 +343,7 @@ class CodeIntelligence(Skill):
             try:
                 new_code_lines = new_code.splitlines()
                 modified_lines = (
-                    lines[:start_line] + new_code_lines + lines[end_line + 1 :]
+                    lines[:start_line] + new_code_lines + lines[end_line + 1:]
                 )
                 modified_content = "\n".join(modified_lines)
 
