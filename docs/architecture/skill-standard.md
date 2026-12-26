@@ -1,4 +1,4 @@
-# The Ainara skill standard (v1)
+# The Project Ainara skill standard (v1)
 
 This document is the **normative contract** for the skill tier: what a
 skill artifact IS, what every skill author (human, contributor, or
