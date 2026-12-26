@@ -1,6 +1,6 @@
 # Proposal: Framework Operation Authorization Policy
 
-**Status:** Draft — discussion and decision tracking in [Issue #18](https://github.com/khromalabs/ainara/issues/18); this document is the versioned record, with major decisions from the thread backported here.
+**Status:** Draft — discussion and decision tracking in [Issue #18](https://github.com/khromalabs/ainara/issues/18); this document is the versioned record, with major decisions from the thread backported here. **Rescoped 2026-12-26** (§8): the per-operation `prompt` posture is rejected for interactive use; enablement-as-standing-consent becomes the authorization model. See `docs/proposals/skills-enablement-unification.md`.
 **Author:** Rubén Gómez
 **Date:** 2026-10-15
 **Related:** Issue #18 (discussion), Issue #12 / PR #12 (skill builder — first consumer, interim static gate), Issue #17 (optional skills registry — curated vs. generated code may get different default postures)
@@ -91,7 +91,27 @@ sensitive operation class), and the enable-gate simplifies or disappears.
 - [ ] Migration path for `skills.builder.enabled` and any future per-skill
       flags.
 
-## 7. Non-goals
+## 8. Rescope (2026-12-26)
+
+Decision recorded in `docs/proposals/skills-enablement-unification.md` (D4/D5):
+
+- The three-posture policy engine (§3) is **not** built. Enable/disable at the
+  skill level is the authorization model: enabling a skill = standing consent;
+  the user's conversational request = per-operation consent. The `prompt`
+  posture is rejected for interactive use (consent fatigue; intent and
+  authorization co-occur in the same utterance).
+- §3/§4 classification work survives in reduced form as the per-skill
+  `risk_note` vocabulary (feeds the wizard's default-off disclosure group).
+- Remaining #18 scope: **audit trail** of skill side effects (mechanical,
+  no-friction, makes "allowed, period" recoverable) and the **agent-tier
+  rule** (default-off skills excluded from Bureau blueprint `allowed_skills`
+  by default — scheduled routines have no utterance, hence no consent event).
+- §6 open questions about enforcement point, headless `prompt` behavior and
+  consent-dialog UX are closed as moot by this rescope; the
+  `skills.builder.enabled` migration question is resolved by the unification
+  proposal (D3).
+
+## 9. Non-goals
 
 - **No sandboxing** — local-first means the user is the authority on their
   own machine (recorded principle). This system is about *informed
