@@ -38,18 +38,12 @@
                 "disabled": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Denylist of capability IDs excluded from routing, scheduling and execution. Everything not listed stays enabled."
+                    "description": "Denylist of capability IDs excluded from routing, scheduling and execution; a listed capability is disabled even if enabled by default. Wins over skills.enabled."
                 },
-                "builder": {
-                    "type": "object",
-                    "description": "Skill builder (user-skill scaffolding from natural language). Gated off by default because it generates and writes arbitrary Python that Orakle will import and run; per-operation approval policy is tracked in issue #18.",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "When true, the skill_builder capability is registered and callable; when false (default) it stays hidden from the matcher and direct calls refuse."
-                        }
-                    }
+                "enabled": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Allowlist rescuing default-off skills: capability IDs listed here are enabled even though their class declares enabled_by_default = false (e.g. tools_skillbuilder). Both lists always win over factory defaults."
                 },
                 "fileread": {
                     "type": "object",

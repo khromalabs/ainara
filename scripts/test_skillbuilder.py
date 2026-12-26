@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline gate for tools_skillbuilder: enable gate, preview, create.
+"""Offline gate for tools_skillbuilder: preview, create.
 
 The three LLM calls are stubbed, and every path (user skills directory, data
 directory) points into a temporary directory, so this never touches the real
@@ -94,18 +94,9 @@ def main():
         config.set("data.directory", str(data_dir))
         config.set("user_skills.directory", str(user_dir))
 
-        # 1. Off by default
-        config.set("skills.builder.enabled", None)
-        r = run(description="a skill that reverses text")
-        check("disabled: refuses", r.get("refused") == "skill_builder_not_enabled", r)
-        check("disabled: hidden at discovery",
-              skillbuilder.ToolsSkillbuilder().hiddenCapability is True)
-        config.set("skills.builder.enabled", "true")
-        check("only a real true enables it",
-              run(description="x").get("refused") == "skill_builder_not_enabled")
-        config.set("skills.builder.enabled", True)
-        check("enabled: visible at discovery",
-              skillbuilder.ToolsSkillbuilder().hiddenCapability is False)
+        # 1. Enablement is framework-level now (skills.disabled / skills.enabled,
+        #    tested in scripts/test_skills_enablement.py); this file owns none
+        #    of it — the skill carries no gate of its own.
 
         # 2. No user skills directory
         config.set("user_skills.directory", None)

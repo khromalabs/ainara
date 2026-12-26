@@ -686,6 +686,14 @@ class BasePythonSkillProvider(CapabilityProvider):
                                 capability_info["interpretation_template"] = (
                                     str(interpretation_template)
                                 )
+                            if getattr(
+                                instance, "enabled_by_default", True
+                            ) is False:
+                                # Default-off declaration (opt-in, absent by
+                                # default): the capabilities manager turns
+                                # it into effective disablement unless
+                                # skills.enabled rescues it.
+                                capability_info["enabled_by_default"] = False
                             if capability_type == "nexus":
                                 config_params = []
                                 try:

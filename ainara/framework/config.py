@@ -723,6 +723,35 @@ class ConfigManager:
         self._set_unscoped(key_path, value)
         self.save()
 
+    def remove_exact(self, key_path: str) -> bool:
+        """Remove a key using exact dot notation (legacy-key cleanup).
+
+        Prunes containers left empty along the removed path, so a retired
+        subsection (e.g. ``skills.builder`` after its last key goes away)
+        does not linger as an empty dict. Returns True when the key existed
+        and was removed; the change is persisted immediately.
+        """
+        if self.needs_load():
+            self.load_config()
+
+        parts = key_path.split(".")
+        current = self.config
+        trail = []
+        for part in parts[:-1]:
+            if not isinstance(current, dict) or part not in current:
+                return False
+            trail.append((current, part))
+            current = current[part]
+        if not isinstance(current, dict) or parts[-1] not in current:
+            return False
+        del current[parts[-1]]
+        for parent, key in reversed(trail):
+            if parent[key]:
+                break
+            del parent[key]
+        self.save()
+        return True
+
     def get(
         self,
         key_path: str,

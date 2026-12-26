@@ -10,9 +10,11 @@ A generated skill is arbitrary Python that Orakle will import and run. The
 generation prompts ask for good behaviour (no secrets, no self-delivery, no
 scheduling), but they are requests to a model, not enforcement. So:
 
-- The skill is OFF by default. Until ``skills.builder.enabled: true`` is set
-  in ainara.yaml it is hidden from the matcher and the capability list, and a
-  direct call refuses and says how to turn it on.
+- The skill ships disabled by default (``enabled_by_default = False``).
+  Enablement is a framework-level concern (the ``skills.disabled`` /
+  ``skills.enabled`` config lists, wizard-managed); while disabled the skill
+  is simply invisible to routing — there is no gate and no refusal path in
+  this file.
 - Whether each generated skill should need the user's approval before it is
   written is a user-level policy, left to the framework (issue #18) rather
   than built into this skill. ``dry_run`` returns the code without writing
@@ -45,12 +47,6 @@ logger = logging.getLogger(__name__)
 # Core skills root: tools/skillbuilder.py -> tools/ -> skills/. Read only, to
 # avoid generating a user skill that duplicates a core one.
 CORE_SKILLS_DIR = Path(__file__).parent.parent
-
-ENABLED_KEY = "skills.builder.enabled"
-
-
-def _enabled() -> bool:
-    return config.get(ENABLED_KEY, False) is True
 
 
 _PARSE_PROMPT = """\
@@ -176,6 +172,16 @@ No markdown fences, no explanation — just the two sections.
 class ToolsSkillbuilder(Skill):
     """Create a new Ainara user skill from a plain-English description"""
 
+    # Ships disabled: generating arbitrary Python that Orakle will import and
+    # run is not something every user expects on first run. Enablement is
+    # framework-level (skills.disabled / skills.enabled); while disabled this
+    # skill is invisible to routing, with no refusal path of its own.
+    enabled_by_default = False
+    advice = (
+        "Generates Python code and writes it into your skills directory when"
+        " you ask for new abilities."
+    )
+
     matcher_info = (
         "Use this skill when the user explicitly asks to CREATE, BUILD, ADD, or MAKE a new skill, "
         "tool, or capability for Ainara — regardless of what the skill is about. "
@@ -189,9 +195,6 @@ class ToolsSkillbuilder(Skill):
     def __init__(self):
         super().__init__()
         self.logger = logging.getLogger(__name__)
-        # Read at discovery: while disabled, keep the skill out of the matcher
-        # and out of the capability list the model sees.
-        self.hiddenCapability = not _enabled()
 
     def _find_existing_skill(
         self, description: str, user_dir: Optional[Path]
@@ -477,18 +480,6 @@ class ToolsSkillbuilder(Skill):
             Dict containing success (bool), capability_name, skill_file,
             skill_content and, unless dry_run, files_written.
         """
-        if not _enabled():
-            return {
-                "success": False,
-                "refused": "skill_builder_not_enabled",
-                "error": (
-                    "Creating skills on request is turned off. A generated"
-                    " skill is code that Orakle runs, so this has to be"
-                    f" enabled deliberately: set {ENABLED_KEY}: true in"
-                    " ainara.yaml and restart Orakle."
-                ),
-            }
-
         user_dir = user_skills_dir()
         if not user_dir:
             return {

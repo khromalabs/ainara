@@ -203,3 +203,57 @@ them for skill-specific data (see AGENTS.md skill conventions).
   orakle-context-attachments design, §6.8
 - GitHub issues: #29 (surface-mode declaration), #30 (panel identity
   and close verb)
+
+---
+
+## Part III — Enablement: one mechanism, defaults as framework concept
+
+There is exactly ONE enable/disable mechanism for skills, owned by the
+capabilities manager (`framework/capabilities/enablement.py`); per-skill
+config flags are retired (the retired `skills.builder.enabled` interim gate
+is migrated away on startup). Effective state is computed on **every
+discovery pass** — never seeded once — from two user lists and the per-class
+factory default:
+
+```
+disabled = (id in skills.disabled)
+           or (not skill.enabled_by_default and id not in skills.enabled)
+```
+
+- `skills.disabled` — the user's explicit off; wins over everything.
+- `skills.enabled` — the user's explicit on; rescues a default-off skill.
+- `Skill.enabled_by_default` (class attribute, base default `True`) — the
+  FACTORY default, never runtime state. A skill ships default-off when its
+  `run()` can cause effects not every user expects on first run (arbitrary
+  codegen, file writes, command execution). Current default-off core skill:
+  `tools_skillbuilder`.
+
+Computing dynamically means a newly default-off skill in an update lands off
+for existing installs too, while both lists keep respecting every past user
+choice. Both lists are wizard-managed (finish step) and schema-backed
+(`resources/config.schema.json`).
+
+Behavioral contract of a disabled capability:
+
+- **Invisible, not refused.** It leaves the `llm` view — routing, the
+  semantic-matcher candidate pool and the scheduler — so the assistant never
+  sees or selects it. No crafted refusal copy exists anywhere; direct
+  execution fails closed with the generic framework error. This costs zero
+  routing bloat, which is also why "not really core" skills can stay in the
+  core distribution as default-off instead of being demoted to Nexus apps.
+- **Cheap re-enable.** Disabled capabilities remain loaded; toggling needs
+  no restart.
+- **Wizard disclosure.** Default-off skills render in the wizard's
+  "off until you enable them" group with the author-written `advice` field
+  (concrete, mechanical facts — "generates Python code and writes it into
+  your skills directory", never "may be dangerous"). `advice` is guidance
+  for the enabling decision, not a danger classification; per-operation
+  authorization policy was deliberately NOT built (enablement is standing
+  consent; the user's utterance is per-operation consent — see
+  `docs/proposals/skills-enablement-unification.md` for the decision record
+  and the #18 rescope).
+
+Migration rule (config hygiene): when a per-skill flag is retired, a one-time
+startup migration maps its true state into `skills.enabled` and REMOVES the
+legacy key from the user's config (persisted write-back, idempotent — no
+dead keys left behind).

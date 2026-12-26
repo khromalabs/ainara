@@ -73,6 +73,21 @@ class Skill(ConfigurablePropertiesMixin, ABC):
     hiddenCapability = False
     default_schedule = None
 
+    # Factory default only — never read as runtime state. The effective
+    # enablement is computed by the capabilities manager on every discovery
+    # pass from this default plus the user's `skills.disabled` /
+    # `skills.enabled` lists (docs/proposals/skills-enablement-unification.md):
+    # a default-off skill (False) stays disabled until the user rescues it
+    # via `skills.enabled`. While disabled, a capability is simply invisible
+    # to routing — there is no refusal path of its own.
+    enabled_by_default: bool = True
+
+    # Author-written guidance for the enabling decision: concrete, mechanical
+    # facts (what the skill actually does), never generic danger language.
+    # Consumed by the wizard's "off until you enable them" group (proposal
+    # D6); payload carriage lands with that wizard work.
+    advice: Optional[str] = None
+
     def __init__(self):
         super().__init__()
 

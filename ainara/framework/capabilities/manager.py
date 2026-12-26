@@ -37,6 +37,7 @@ from ainara.framework.connectors.router import ConnectorRouter
 from .mcp import MCPToolProvider
 from .nexus import NexusSkillProvider
 from .skills import NativeSkillProvider, UserSkillProvider
+from .enablement import apply_enablement, migrate_legacy_builder_flag
 
 logger = logging.getLogger(__name__)  # Use module-level logger
 
@@ -58,6 +59,11 @@ class CapabilitiesManager:
         self.config = config
         self.internet_available = internet_available
         self.startup_time = startup_time
+        # One-time migration of the retired per-skill enable flag
+        # (skills.builder.enabled → skills.enabled; proposal D3 in
+        # docs/proposals/skills-enablement-unification.md). Idempotent: after
+        # the write-back the legacy key is gone.
+        migrate_legacy_builder_flag(self.config)
         self.capabilities: Dict[str, Dict[str, Any]] = {}
         # Bumped on every successful roster build (load_capabilities);
         # exposed via GET /capabilities/generation as a cheap version probe.
@@ -236,29 +242,14 @@ class CapabilitiesManager:
             f"All providers discovered in {time.monotonic() - load_s:.2f}s"
         )
 
-        # Apply the user's capability denylist (`skills.disabled`: list of
-        # capability IDs). Disabled capabilities remain loaded — re-enabling
-        # them is cheap — but are excluded from the `llm` view (hence from
-        # routing, the matcher candidate pool and the scheduler) and fail
-        # closed on direct execution (execute_capability).
-        disabled_ids = self.config.get("skills.disabled", [])
-        if not isinstance(disabled_ids, list) or not all(
-            isinstance(cid, str) for cid in disabled_ids
-        ):
-            logger.warning(
-                "Ignoring invalid 'skills.disabled' config value"
-                f" (expected a list of strings): {disabled_ids!r}"
-            )
-            disabled_ids = []
-        disabled_set = set(disabled_ids)
-        for name, cap_data in new_capabilities.items():
-            cap_data["disabled"] = name in disabled_set
-        num_disabled = len(disabled_set & set(new_capabilities))
-        if num_disabled:
-            logger.info(
-                f"{num_disabled} capabilities disabled by config"
-                " (skills.disabled)."
-            )
+        # Effective enablement (proposal D1/D2 in
+        # docs/proposals/skills-enablement-unification.md): the single
+        # framework-level enable/disable mechanism. Disabled capabilities
+        # remain loaded — re-enabling them is cheap — but are excluded from
+        # the `llm` view (hence from routing, the matcher candidate pool and
+        # the scheduler) and fail closed on direct execution
+        # (execute_capability). No per-skill flags exist anymore.
+        apply_enablement(new_capabilities, self.config)
 
         num_skills = len(
             [c for c in new_capabilities.values() if c["type"] == "skill"]
@@ -338,6 +329,8 @@ class CapabilitiesManager:
                 "run_info": run_info,
                 "enabled": not is_disabled,
             }
+            if cap_data.get("enabled_by_default") is False:
+                info["enabled_by_default"] = False
 
             # Filter parameters based on view_mode
             params = run_info.get("parameters", {})
@@ -501,10 +494,9 @@ class CapabilitiesManager:
             raise ValueError(f"Capability '{name}' not found.")
 
         if capability_data.get("disabled", False):
-            raise ValueError(
-                f"Capability '{name}' is disabled by configuration"
-                " (skills.disabled)."
-            )
+            # Generic mechanical error, per the invisibility contract (D7):
+            # no enable instructions, no special-cased copy.
+            raise ValueError(f"Capability '{name}' is disabled.")
 
         cap_type = capability_data["type"]
         provider = self.provider_map.get(cap_type)
