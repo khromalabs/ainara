@@ -102,6 +102,12 @@ Nexus market model; the separate curated-skills repo was discarded)
   refactor tracked in `docs/proposals/deep-recall-agent-tier-refactor.md`).
 
 ### Skill conventions
+
+The normative skill-artifact standard (layout, naming, `run()` contract,
+reserved names, conformance checklist) is
+`docs/architecture/skill-standard.md` (v1) — the rules below summarize
+it; the standard is the contract of record.
+
 - One skill = one `.py` + OPTIONALLY one `SKILL.md` (agentskills.io
   front-matter), structured returns (`{"success": bool, "result"|"error"}`),
   quality `matcher_info` (it drives routing), and all persistent data under

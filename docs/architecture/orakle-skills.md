@@ -4,7 +4,9 @@ Part I is the design principle behind what a skill *is* — and why
 agentic processing does not belong inside one. Part II is the durable
 authoring contract for skills that ship a UI surface. Both are
 contract-level documentation: what the rule is, why it exists, and
-where each responsibility lives. Routing mechanics live in
+where each responsibility lives. The normative skill-artifact standard
+(file layout, naming, `run()` contract, reserved names) lives in
+[skill-standard.md](skill-standard.md); routing mechanics live in
 `orakle-routing.md`; the concrete migration that produced the doctrine
 is `docs/proposals/deep-recall-agent-tier-refactor.md`.
 

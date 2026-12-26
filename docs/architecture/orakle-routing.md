@@ -3,7 +3,9 @@
 Technical reference for Orakle's request routing: how a user turn
 becomes either one skill execution or one agentic process. Contract-level
 documentation: what the rules are, where they live, and the invariants
-that must hold.
+that must hold. The skill-artifact contract itself (naming, `run()`,
+structured returns) is [skill-standard.md](skill-standard.md); the
+doctrine behind it is [orakle-skills.md](orakle-skills.md).
 
 ## The invariant
 
