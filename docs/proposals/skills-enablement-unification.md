@@ -172,9 +172,10 @@ the generic framework error; no special messaging is built.
 2. `framework/capabilities/manager.py`: extend the existing
    `skills.disabled` application point with the `enabled_by_default` /
    `skills.enabled` computation; keep the fail-closed direct-execution path.
-3. Metadata extraction: `enabled_by_default` carried in the capabilities
-   payload now (`view=properties`/`view=full` — the finish-step fix needs
-   it); `advice: Optional[str] = None` travels later, with D6.
+3. Metadata extraction: `enabled_by_default` and `advice` carried in the
+   capabilities payload when set (opt-in, absent by default). The finish
+   step renders `advice` as a highlighted note next to the skill; the
+   "off until you enable them" group rendering remains with D6.
 4. Migration: legacy-key read (`skills.builder.enabled`) → `skills.enabled`
    seeding → **persisted write-back** (legacy key removed from the user's
    config); `skills.builder.*` entries removed from schema. skillbuilder:

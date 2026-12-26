@@ -84,8 +84,8 @@ class Skill(ConfigurablePropertiesMixin, ABC):
 
     # Author-written guidance for the enabling decision: concrete, mechanical
     # facts (what the skill actually does), never generic danger language.
-    # Consumed by the wizard's "off until you enable them" group (proposal
-    # D6); payload carriage lands with that wizard work.
+    # Carried in the capabilities payload (when set) and rendered by the
+    # wizard's finish step as a highlighted note next to the skill (D6).
     advice: Optional[str] = None
 
     def __init__(self):

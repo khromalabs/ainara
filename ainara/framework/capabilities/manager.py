@@ -331,6 +331,8 @@ class CapabilitiesManager:
             }
             if cap_data.get("enabled_by_default") is False:
                 info["enabled_by_default"] = False
+            if cap_data.get("advice"):
+                info["advice"] = cap_data["advice"]
 
             # Filter parameters based on view_mode
             params = run_info.get("parameters", {})

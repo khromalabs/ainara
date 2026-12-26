@@ -694,6 +694,13 @@ class BasePythonSkillProvider(CapabilityProvider):
                                 # it into effective disablement unless
                                 # skills.enabled rescues it.
                                 capability_info["enabled_by_default"] = False
+                            advice = getattr(instance, "advice", None)
+                            if advice:
+                                # Author-written guidance for the enabling
+                                # decision (opt-in, absent by default):
+                                # mechanical facts for the wizard's
+                                # highlighted note next to the skill.
+                                capability_info["advice"] = str(advice)
                             if capability_type == "nexus":
                                 config_params = []
                                 try:
