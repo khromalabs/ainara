@@ -239,8 +239,6 @@ A quick mechanical audit — every line is a rule from §3–§7:
 
 - Doctrine (why): [orakle-skills.md](orakle-skills.md)
 - Routing mechanics: [orakle-routing.md](orakle-routing.md)
-- Enablement design record:
-  [docs/proposals/skills-enablement-unification.md](../proposals/skills-enablement-unification.md)
 - Meta-search engine pool (an example of the standard applied to
   pluggable sub-artifacts): [meta-search.md](meta-search.md)
 - Nexus superset (bundle-level contracts): Nexus sections of
