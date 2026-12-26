@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import pprint
+import random
 import re
 import shutil
 import sys
@@ -1972,6 +1973,84 @@ class ChatManager:
         """Handles the /testconsent command for all stream types."""
         return self._handle_test_consent_stream(command, stream)
 
+    def _handle_test_comring_stream(self, command: str, stream: str):
+        """Handles streaming for the /testcomring command.
+
+        Pushes a random burst of test messages into the com-ring's
+        stt-status surface through the same infoMessage signal the
+        framework uses for status feedback. The com-ring queues them
+        serially (5s each), so a burst exercises the info queue, the
+        styling variants (info active2 / error active3 — derived from
+        the message text starting with "Error #") and the refresh
+        cycle. Purely mechanical: no LLM, no synthesis, no history
+        record.
+        """
+        usage_msg = (
+            "Usage: /testcomring [count] — pushes <count> (1-30,"
+            " default 3) random test messages into the com-ring"
+            " stt-status."
+        )
+
+        def usage_events():
+            yield ndjson("signal", "loading", {"state": "start"})
+            yield ndjson(
+                "message",
+                "stream",
+                {
+                    "content": usage_msg,
+                    "flags": {"command": False, "audio": False},
+                },
+            )
+            yield ndjson("signal", "loading", {"state": "stop"})
+            yield ndjson("signal", "completed", None)
+
+        parts = command.strip().split(" ", 1)
+        count = 3
+        if len(parts) > 1:
+            try:
+                count = int(parts[1])
+            except ValueError:
+                count = 0
+        if not 1 <= count <= 30:
+            if stream == "cli":
+                print(usage_msg)
+            else:  # json stream
+                yield from usage_events()
+            return
+
+        # Sample shapes mirror the real stt-status content emitted
+        # across com-ring.js (model switch, TTS queue, playback,
+        # history loading, notifications) plus one error-styled entry.
+        test_messages = [
+            "Switched LLM model to: <i>test-provider/test-model</i> Switched LLM model to: <i>test-provider/test-model</i> Switched LLM model to: <i>test-provider/test-model</i>",
+            "Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion... Queued (2), waiting for response completion...",
+            # "Playback stopped",
+            # "Loading chat history...",
+            # "Test notification relayed to com-ring",
+            # " Error #1: fabricated failure for UI testing",
+        ]
+
+        if stream != "json":
+            return
+        yield ndjson("signal", "loading", {"state": "start"})
+        for _ in range(count):
+            # No 'error' signal even for the error-styled entry: that
+            # would also ping the ChatDisplay with a chat-error IPC;
+            # showInfo derives error styling from the "Error #" prefix.
+            yield ndjson(
+                "signal",
+                "infoMessage",
+                {"message": random.choice(test_messages)},
+            )
+        yield ndjson("signal", "loading", {"state": "stop"})
+        yield ndjson("signal", "completed", None)
+
+    def _handle_test_comring_command(
+        self, command: str, stream: Optional[Literal["cli", "json"]]
+    ):
+        """Handles the /testcomring command for all stream types."""
+        return self._handle_test_comring_stream(command, stream)
+
     def _handle_browser_stream(self, command: str, stream: str):
         """Handles streaming for the /browser command.
 
@@ -2050,6 +2129,9 @@ class ChatManager:
 
         if command.lower().startswith("/testconsent"):
             return self._handle_test_consent_command(command, stream)
+
+        if command.lower().startswith("/testcomring"):
+            return self._handle_test_comring_command(command, stream)
 
         if command.lower().startswith("/browser"):
             return self._handle_browser_command(command, stream)
