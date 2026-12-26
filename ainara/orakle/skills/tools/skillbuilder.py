@@ -170,7 +170,7 @@ No markdown fences, no explanation — just the two sections.
 
 
 class ToolsSkillbuilder(Skill):
-    """Create a new Ainara user skill from a plain-English description"""
+    """Create a new Ainara user skill from a plain conversational description"""
 
     # Ships disabled: generating arbitrary Python that Orakle will import and
     # run is not something every user expects on first run. Enablement is
