@@ -61,7 +61,13 @@ def to_unit_vector(vector) -> list:
 
 
 class VectorStorageBackend(ABC):
-    """Abstract base class for vector storage backends."""
+    """Abstract base class for vector storage backends.
+
+    Fused backends (e.g. the lexical-coverage boost wrapper) may attach
+    a transient `_lexical_cov` key to each result's metadata dict —
+    read-path only, never persisted, never set by pure-dense backends.
+    Consumers gating on scores use it to distinguish a lexically-
+    anchored candidate from unrelated noise."""
 
     @staticmethod
     def similarity_from_distance(distance: float) -> float:

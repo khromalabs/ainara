@@ -501,6 +501,18 @@ class GREENMemories:
             "semantic_floor": config.get(
                 "memory.injection.semantic_floor", 0.30
             ),
+            # Lexical-coverage exemption for the floor: a candidate the
+            # fusion layer anchored on the query's rare content terms
+            # (IDF-weighted coverage >= this value, via the transient
+            # `_lexical_cov` key) is related by construction — the
+            # floor's purpose is blocking UNRELATED noise — so it is
+            # kept even when its semantic component sits below the
+            # floor. 0 disables the exemption. 2026-12-26 'angel
+            # investor' case: topical memories at sem 0.294/0.298 died
+            # at floor 0.30 while carrying the query's rare term.
+            "floor_lexical_exemption": config.get(
+                "memory.injection.floor_lexical_exemption", 0.5
+            ),
             # Per-retrieval injection trace (CONTEXTUAL INJECTION INFO
             # line): the observability surface for tuning the floor.
             "trace": config.get("memory.injection.trace", True),
@@ -2816,6 +2828,7 @@ class GREENMemories:
 
             ranked_memories = []
             pruned_count = 0
+            exempt_count = 0
             for doc, score in results_with_distances:
                 memory = doc.get("metadata", {})
                 memory_type = memory.get("memory_type")
@@ -2863,13 +2876,21 @@ class GREENMemories:
                 # memories into the injection block. Gated by the circuit
                 # breaker: a sustained 100% prune is a score-space defect,
                 # not a weak gate doing its job — fail open instead.
-                if (
-                    self._floor_breaker.active
-                    and semantic_score
-                    < self.scoring_config["semantic_floor"]
-                ):
-                    pruned_count += 1
-                    continue
+                # Lexical-coverage exemption: a candidate the fusion layer
+                # anchored on the query's rare content terms is related by
+                # construction, not noise — the floor does not apply to it.
+                if self._floor_breaker.active:
+                    lex_cov = float(memory.get("_lexical_cov") or 0.0)
+                    if semantic_score < self.scoring_config["semantic_floor"]:
+                        if (
+                            lex_cov
+                            < self.scoring_config[
+                                "floor_lexical_exemption"
+                            ]
+                        ):
+                            pruned_count += 1
+                            continue
+                        exempt_count += 1
 
                 base_score = (
                     semantic_score * (1 - self.scoring_config["relevance_weight"])
@@ -2938,10 +2959,14 @@ class GREENMemories:
                     " candidates again."
                 )
             if pruned_count:
+                exempt_note = (
+                    f" ({exempt_count} lex-exempt kept)"
+                    if exempt_count else ""
+                )
                 logger.info(
                     f"Semantic floor {self.scoring_config['semantic_floor']}"
                     f" pruned {pruned_count}/{len(results_with_distances)}"
-                    " contextual candidates"
+                    f" contextual candidates{exempt_note}"
                 )
 
             ranked_memories.sort(key=lambda x: x[1], reverse=True)

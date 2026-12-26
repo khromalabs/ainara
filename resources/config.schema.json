@@ -389,6 +389,12 @@
                             "maximum": 1,
                             "description": "GREEN 2.0 (issue #33): semantic-only floor for contextual memory injection. Candidates whose cosine-similarity component falls below this value are pruned regardless of importance/recency. Weak gate by design: 0 disables. Default 0.30 (tuned from 0.15 on the 2026-12-23 log review — see docs/architecture/memory-tuning-runbook.md; the CONTEXTUAL INJECTION trace is the instrument to keep the value honest)."
                         },
+                        "floor_lexical_exemption": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": "Exemption from the semantic floor for candidates the lexical-coverage fusion anchored on the query's rare content terms (IDF-weighted coverage >= this value via the transient _lexical_cov metadata key). Such candidates are lexically related by construction — the floor exists to block UNRELATED noise — so they stay in the block even below the floor. 0 disables. Default 0.5 (2026-12-26 'angel investor' case: topical memories at sem 0.294/0.298 pruned at floor 0.30 while carrying the query's rare term)."
+                        },
                         "trace": {
                             "type": "boolean",
                             "default": true,

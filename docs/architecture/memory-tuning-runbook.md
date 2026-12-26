@@ -17,6 +17,13 @@ review, and the change discipline for adjusting knobs.
   that made the block with its semantic (`sem=`) and combined (`cmb=`)
   scores. This is the tuning surface for the floor.
 - `Semantic floor F pruned X/M contextual candidates` — floor activity.
+  When the lexical-coverage exemption fires, the line carries
+  `(N lex-exempt kept)`: candidates below the floor that were kept
+  because their IDF-weighted coverage of the query's content terms
+  reached `memory.injection.floor_lexical_exemption` (default 0.5).
+  A persistently high exempt count with weak block quality means the
+  exemption (or the boost `scale`) is too generous — lower it; a
+  persistently zero count means the knob is inert.
 - A CRITICAL `SEMANTIC FLOOR DISABLED (fail-open)` line means the
   circuit breaker tripped: sustained 100% prune = score-space defect
   (formula vs metric/normalization mismatch — see `framework/storage/vector_base.py`),
@@ -98,7 +105,11 @@ One knob at a time; after each change, let the trace lines accumulate
 across several sessions before judging and before touching the next
 knob. The knobs, in the order they should typically be touched:
 
-1. `memory.injection.semantic_floor` — prune obvious noise (default 0.30).
+1. `memory.injection.semantic_floor` — prune obvious noise (default 0.30),
+   with `memory.injection.floor_lexical_exemption` (default 0.5) as its
+   companion knob: how much lexical coverage exempts a below-floor
+   candidate (2026-12-26 'angel investor' review — see the exemption
+   note under Observability surfaces).
 2. `llm.memories_processors` order — citation fidelity of memory-tier
    synthesis (Reflex Recall, Deep Recall).
 3. `memory.injection.relevance_weight` / boost ceiling — only if

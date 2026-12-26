@@ -45,6 +45,13 @@ The score-space contract is NOT touched: returned similarities and
 distances stay the backend's true dense values. The boost affects
 ORDER only — consumers that threshold on scores keep their thresholds.
 
+The computed IDF-weighted coverage survives the call as a transient
+`_lexical_cov` key on each result's metadata dict — read-path only,
+never persisted, underscore-prefixed so it cannot collide with skill
+or framework keys. Consumers that gate on scores (the GREEN semantic
+floor) use it to tell a lexically-anchored near-miss apart from
+unrelated noise; backends without fusion simply never set the key.
+
 Wrapped inside get_vector_backend(), so every consumer of the corpora
 (Deep Recall, GREEN's reflex tier, contextual injection) inherits it.
 """
@@ -255,6 +262,8 @@ class LexicalBoostStorage(VectorStorageBackend):
         contract is never modified, only the ORDER."""
         terms = content_terms(query)
         if not terms or not items:
+            for doc, _, _ in items:
+                doc.setdefault("metadata", {})["_lexical_cov"] = 0.0
             return items[:limit]
         stem_sets = []
         for doc, _, _ in items:
@@ -268,6 +277,10 @@ class LexicalBoostStorage(VectorStorageBackend):
         covs = idf_coverage(terms, stem_sets)
         decorated = []
         for (doc, similarity, original), cov in zip(items, covs):
+            # Transient fusion-signal contract (see module docstring):
+            # the coverage rides on the result so score-gating consumers
+            # can exempt lexically-anchored candidates.
+            doc.setdefault("metadata", {})["_lexical_cov"] = cov
             score = similarity + self.scale * cov
             decorated.append((score, doc, similarity, original))
         # Sort by fused score desc; keeping (similarity, original) in
