@@ -4,6 +4,7 @@
 const fs = require('fs');
 const Pikaday = require('pikaday');
 const electronModule = require('electron');
+const joinDictation = require('../framework/dictation-join');
 const pikadayCSS = fs.readFileSync(
     require.resolve('pikaday/css/pikaday.css'), 'utf8'
 );
@@ -2136,6 +2137,24 @@ class DocumentView extends BaseComponent {
         }
         this.autoResizeComposer();
         this.composerInput.focus();
+    }
+
+    /**
+     * A3b accumulator: dictation APPENDS into the embedded composer with
+     * the shared join rules — it never replaces. Keystrokes keep flowing
+     * through composerReceiveText; dictation has its own entry point,
+     * same as the floating bar's stt-phrase channel.
+     */
+    composerAppendDictation(text) {
+        if (!this.composerTyping) {
+            this.composerOpen();
+        }
+        const input = this.composerInput;
+        input.value = joinDictation(input.value, text);
+        this.historyIndex = this.messageHistory.length;
+        input.selectionStart = input.selectionEnd = input.value.length;
+        this.autoResizeComposer();
+        input.focus();
     }
 
     /**

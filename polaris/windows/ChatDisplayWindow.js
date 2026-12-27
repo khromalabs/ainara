@@ -285,6 +285,26 @@ class ChatDisplayWindow extends BaseWindow {
             return this.isTypingMode;
         });
 
+        // A3b accumulator: does the floating-bar draft hold pre-existing
+        // text? ('auto' review mode appends-and-reviews into occupied
+        // drafts, sends straight from an empty one.) The value lives in
+        // the renderer, so this is a round-trip query with a timeout.
+        ipcMain.handle('get-draft-occupied', () => {
+            if (!this.window || this.window.isDestroyed()) return false;
+            return new Promise((resolve) => {
+                const requestId = `q${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+                const timer = setTimeout(() => {
+                    ipcMain.removeAllListeners(`draft-occupied-reply-${requestId}`);
+                    resolve(true); // fail safe: review rather than blind-send
+                }, 300);
+                ipcMain.once(`draft-occupied-reply-${requestId}`, (event, occupied) => {
+                    clearTimeout(timer);
+                    resolve(!!occupied);
+                });
+                this.window.webContents.send('draft-occupied-query', requestId);
+            });
+        });
+
         // Handle for setting typing mode state
         ipcMain.handle('set-typing-mode-state', (event, isTyping) => {
             try {

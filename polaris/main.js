@@ -716,8 +716,14 @@ function appSetupShortcuts() {
                     // from THIS callback is the only path.
                     const chatDisplayD = chatDisplayTrace;
                     if (chatDisplayD && chatDisplayD.isTypingMode) {
-                        Logger.log('Show shortcut ignored: typing mode'
-                            + ' (inert until the accumulator lifts the gate)');
+                        // A3b dictate-into-draft: the composer is focused;
+                        // the show key appends dictation into the draft
+                        // (the accumulator makes this safe — it never
+                        // replaces). One key, zero re-presses.
+                        Logger.log('Show shortcut: typing mode - dictate into draft');
+                        comRingTrace.window.webContents.send(
+                            'trigger-key-press', shortcutKey
+                        );
                         return;
                     }
                     if (comRingTrace && comRingTrace.window.isVisible()

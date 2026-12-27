@@ -448,9 +448,28 @@ Regressions stay bisectable.
   shared with the invoke handle. FSM transition table unit-tested (28
   checks: PTT loop, wake flow, both barge-in edges, invalid
   rejections, reset, events); F-key mappings verified against X11.
-- [ ] **A3b — `stt-phrase` accumulator IPC** with per-turn semantics
-  (§5.3) as a thin consumer of the FSM. No streaming yet — A0 + the
-  accumulator alone fix the replace bug and kill the file chain.
+- [x] **A3b — `stt-phrase` accumulator IPC** with per-turn semantics
+  (§5.3) as a thin consumer of the FSM. IMPLEMENTED, awaiting live
+  verification. Decisions locked with Rubén: **append-until-sent** (a
+  re-pressed PTT/F1 continues the draft — no more typing the ending to
+  avoid re-transcription), **✕ button clears** the draft, **Esc hides
+  and preserves** it (reappears on reopen), mid-turn typing accepted
+  (stall is fine; Phase C's correction pass must skip edited turns).
+  Shipped: `stt-phrase` dictation channel appends into the draft via
+  the shared join rules (`framework/dictation-join.js`: spacing,
+  capitalize-after-sentence; both composer surfaces — floating bar and
+  document composer — accumulate), `typing-key-pressed` keeps serving
+  only actual keystrokes. Review modes: `off` sends blind; `auto`
+  appends-and-reviews into an occupied draft (occupancy queried via
+  `get-draft-occupied`, fail-safe occupied) and keeps the confidence
+  gate from an empty one; `on` always appends for review. Second
+  replace-bug half killed: the `typing-mode-changed` false broadcast no
+  longer wipes the draft (flag flips never destroy content). The
+  typing-mode gate on the show key is lifted: with the composer
+  focused, F1 is hold-to-talk appending into the draft (dictate into
+  what you are writing). Cross button lives in the floating bar; the
+  document composer's Esc still abandons its draft (pre-existing
+  semantics, untouched).
 
 ### Phase B — Phrase streaming
 

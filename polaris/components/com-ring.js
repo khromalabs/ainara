@@ -1549,18 +1549,26 @@ class ComRing extends BaseComponent {
         }
 
         if (text && text.trim()) {
-            if (this.shouldReview(text, confidence)) {
-                // Voice loop is done: the turn lands in the composer
-                if (!this.fsm.isIdle()) this.fsm.toIdle();
-                await this.openComposerWithText(text);
-                // Reset awaiting state since we are now typing
-                this.state.isAwaitingResponse = false;
-                this.circle.classList.remove('awaiting');
-            } else {
+            // A3b accumulator routing (stt-pipeline-rework §5.3): dictation
+            // reaches the composer through its own channel and APPENDS into
+            // the draft — typing-key-pressed keeps serving only actual
+            // keystrokes, and the replace bug dies with the old relay.
+            const setting = this.config.get('stt.review', 'on');
+            if (setting === 'off') {
+                // 'off': send blind, never review — unchanged behavior
                 await this.queueOrProcessUserMessage(text);
-                // FSM stays PROCESSING until the exchange completes (see
-                // the queueOrProcessUserMessage tail) or a barge-in
-                // restarts a capture
+            } else if (setting === 'auto') {
+                // 'auto': an occupied draft always appends and stays for
+                // review; from an empty box the confidence gate decides
+                const occupied = await this._draftOccupied();
+                if (!occupied && !this.shouldReview(text, confidence)) {
+                    await this.queueOrProcessUserMessage(text);
+                } else {
+                    await this.sendDictationToComposer(text);
+                }
+            } else {
+                // 'on': always review (append into the draft)
+                await this.sendDictationToComposer(text);
             }
         } else {
             // Empty transcription - reset state
@@ -1568,6 +1576,37 @@ class ComRing extends BaseComponent {
             if (!this.fsm.isIdle()) this.fsm.toIdle();
             this.state.isAwaitingResponse = false;
             this.circle.classList.remove('awaiting');
+        }
+    }
+
+    /**
+     * A3b accumulator: route a dictation result into the active composer
+     * surface. The FSM settles here — the voice loop is done, the turn
+     * now lives in the input for review/editing.
+     */
+    async sendDictationToComposer(text) {
+        if (!this.fsm.isIdle()) this.fsm.toIdle();
+        if (this.currentView === 'document' && this.documentView) {
+            this.documentView.composerAppendDictation(text);
+        } else {
+            ipcRenderer.send('stt-phrase', text);
+            ipcRenderer.send('focus-chat-display');
+        }
+        this.state.isAwaitingResponse = false;
+        this.circle.classList.remove('awaiting');
+    }
+
+    /**
+     * 'auto' review mode needs to know whether the draft held
+     * pre-existing text before this turn. Queried from the ChatDisplay
+     * renderer via main (fail safe: assume occupied).
+     */
+    async _draftOccupied() {
+        try {
+            return await ipcRenderer.invoke('get-draft-occupied');
+        } catch (err) {
+            console.warn('Draft occupancy query failed, assuming occupied:', err);
+            return true;
         }
     }
 

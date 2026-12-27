@@ -70,6 +70,36 @@
                 0 0 20px rgba(255, 255, 255, 0.1);
 }
 
+/* A3b accumulator: quick way to clean up the draft (✕ clears the box;
+ * Esc hides and preserves, Enter sends). Only visible in typing mode. */
+.draft-clear {
+    position: absolute;
+    top: 0px;
+    right: 4px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.35);
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 14px;
+    line-height: 26px;
+    text-align: center;
+    cursor: pointer;
+    display: none;
+    z-index: 2;
+}
+
+.draft-clear:hover {
+    background: rgba(0, 0, 0, 0.6);
+    color: rgba(255, 255, 255, 1);
+}
+
+.typing-container.active .draft-clear {
+    display: block;
+}
+
 .chat-container {
     display: flex;
     flex-direction: column;

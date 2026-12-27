@@ -18,6 +18,7 @@
 
 const BaseComponent = require('./base')
 const electron = require('electron');
+const joinDictation = require('../framework/dictation-join');
 
 var ipcRenderer = electron.ipcRenderer;
 
@@ -95,6 +96,7 @@ class ChatDisplay extends BaseComponent {
 
         // Then update UI
         this.typingArea.style.opacity = '1';
+        this.typingArea.classList.add('active');
         this.textInput.style.display = 'block';
         this.textInput.focus();
         this.container.style.marginBottom = '60px';
@@ -120,7 +122,10 @@ class ChatDisplay extends BaseComponent {
                 }
                 this.exitTypingMode();
             } else if (e.key === 'Escape') {
-                this.exitTypingMode();
+                // A3b accumulator: Esc HIDES and PRESERVES the draft — it
+                // reappears when typing mode reopens. Clearing is the ✕
+                // button's job; sending is Enter's.
+                this.exitTypingMode({ preserveDraft: true });
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (this.historyIndex > 0) {
@@ -165,7 +170,7 @@ class ChatDisplay extends BaseComponent {
         this.textInput.addEventListener('keydown', this.keydownHandler);
     }
 
-    async exitTypingMode() {
+    async exitTypingMode(opts = {}) {
         if (this.keydownHandler) {
             this.textInput.removeEventListener('keydown', this.keydownHandler);
             this.keydownHandler = null;
@@ -178,15 +183,36 @@ class ChatDisplay extends BaseComponent {
 
         // Then update UI
         this.typingArea.style.opacity = '0';
+        this.typingArea.classList.remove('active');
         this.textInput.style.display = 'none';
-        this.textInput.value = '';
-        // Exiting typing mode is either an explicit send (draft became a
-        // history entry) or an explicit discard (Escape): the stash is not
-        // meant to survive either.
-        this.stashedDraft = null;
+        if (!opts.preserveDraft) {
+            // Explicit send or discard: clean box. Preserved drafts
+            // (Escape, A3b accumulator) survive hidden and reappear when
+            // typing mode reopens — dictation into them APPENDS.
+            this.textInput.value = '';
+            // Exiting typing mode is either an explicit send (draft became
+            // a history entry) or an explicit discard (cross button): the
+            // stash is not meant to survive either.
+            this.stashedDraft = null;
+        }
         this.autoResizeTextArea();
         this.container.style.marginBottom = '0';
         ipcRenderer.send('exit-typing-mode');
+    }
+
+    // A3b accumulator (stt-pipeline-rework §5.3): dictation APPENDS into
+    // the draft with the shared join rules — it never replaces (the
+    // replace bug dies here). The input IS the accumulator; user edits
+    // and dictation coexist in one box.
+    appendDictation(text) {
+        const input = this.textInput;
+        input.value = joinDictation(input.value, text);
+        // A dictation append is a fresh draft at the end of the history:
+        // re-anchor so ArrowUp stashes it instead of navigating from a
+        // stale position (#19).
+        this.historyIndex = this.messageHistory.length;
+        input.selectionStart = input.selectionEnd = input.value.length;
+        this.autoResizeTextArea();
     }
 
     cleanupState() {
@@ -234,6 +260,20 @@ class ChatDisplay extends BaseComponent {
             this.textInput = this.shadowRoot.querySelector('.typing-area');
             console.log('ChatDisplay: Container initialized:', !!this.container);
 
+            // A3b accumulator: the ✕ is the quick way to clean up the
+            // draft (Esc hides and preserves; Enter sends)
+            this.clearDraftButton = this.shadowRoot.querySelector('.draft-clear');
+            if (this.clearDraftButton) {
+                this.clearDraftButton.addEventListener('click', () => {
+                    console.log('ChatDisplay: draft cleared (cross button)');
+                    this.textInput.value = '';
+                    this.stashedDraft = null;
+                    this.historyIndex = this.messageHistory.length;
+                    this.autoResizeTextArea();
+                    this.textInput.focus();
+                });
+            }
+
 
             // Add IPC listeners with error handling
             try {
@@ -258,13 +298,19 @@ class ChatDisplay extends BaseComponent {
                         this.textInput.style.display = 'block';
                         this.container.style.marginBottom = '60px';
                     } else {
+                        // A3b accumulator: a flag flip never destroys the
+                        // draft — preserved drafts survive hidden and
+                        // reappear on the next typing session (explicit
+                        // content decisions: Enter sends, ✕ clears,
+                        // Escape preserves). Removing the old value wipe
+                        // here kills the second half of the replace bug.
                         if (this.keydownHandler) {
                             this.textInput.removeEventListener('keydown', this.keydownHandler);
                             this.keydownHandler = null;
                         }
                         this.typingArea.style.opacity = '0';
+                        this.typingArea.classList.remove('active');
                         this.textInput.style.display = 'none';
-                        this.textInput.value = '';
                         this.container.style.marginBottom = '0';
                     }
                 });
@@ -407,6 +453,26 @@ class ChatDisplay extends BaseComponent {
                     this.textInput.focus();
                 });
 
+                ipcRenderer.on('stt-phrase', async (event, text) => {
+                    // A3b accumulator (stt-pipeline-rework §5.3): dictation
+                    // has its own channel — typing-key-pressed keeps
+                    // serving only actual keystrokes and arrow navigation.
+                    console.log('ChatDisplay: dictation phrase received');
+                    if (!this.isTypingMode) {
+                        await this.enterTypingMode();
+                    }
+                    this.appendDictation(text);
+                    this.textInput.focus();
+                });
+
+                ipcRenderer.on('draft-occupied-query', (event, requestId) => {
+                    // 'auto' review mode asks whether the draft held
+                    // pre-existing text before the dictation turn: occupied
+                    // drafts always append and stay for review
+                    ipcRenderer.send(`draft-occupied-reply-${requestId}`,
+                        !!(this.textInput.value && this.textInput.value.trim()));
+                });
+
                 ipcRenderer.on('save-text', () => {
                 });
 
@@ -426,6 +492,9 @@ class ChatDisplay extends BaseComponent {
                     if (this.textInput.style.display !== 'block') return;
                     // Let clicks on rendered messages behave normally (text selection)
                     if (e.target.closest && e.target.closest('.message')) return;
+                    // The ✕ button needs its click (preventDefault on
+                    // mousedown would kill it)
+                    if (e.target.closest && e.target.closest('.draft-clear')) return;
                     if (e.target !== this.textInput) {
                         // Keep the textarea focused
                         e.preventDefault();
@@ -439,7 +508,7 @@ class ChatDisplay extends BaseComponent {
                     const realTarget = e.composedPath ? e.composedPath()[0] : e.target;
                     if (e.key === 'Escape' && realTarget !== this.textInput &&
                         this.textInput.style.display === 'block') {
-                        this.exitTypingMode();
+                        this.exitTypingMode({ preserveDraft: true });
                     }
                 });
                 console.log('ChatDisplay: IPC listeners setup complete');
