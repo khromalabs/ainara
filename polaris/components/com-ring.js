@@ -34,6 +34,7 @@
  */
 
 const WhisperSTT = require('../services/stt/whisper');
+const VoiceSession = require('../services/voice/session');
 const ConfigManager = require('../framework/config');
 const ConfigHelper = require('../framework/ConfigHelper');
 const BaseComponent = require('./base');
@@ -179,9 +180,12 @@ class ComRing extends BaseComponent {
 
             // Add Wake Word configuration
             this.wakeWordEnabled = this.config.get('wakeword.enabled', false);
-            this.wakeWordSocket = null;
-            this.audioProcessor = null;
-            this.isListeningForWakeWord = false;
+            // VoiceSession (stt-pipeline-rework A2): owns the unified
+            // /audio transport (wake word + dictation). Created when the
+            // audio stream initializes; MediaRecorder stays as the frozen
+            // dictation fallback for socket outages.
+            this.voiceSession = null;
+            this._voiceLimitedHintShown = false;
 
             // VAD Configuration
             this.vadThreshold = 0.30; // Volume threshold (0.0 - 1.0)
@@ -312,6 +316,12 @@ class ComRing extends BaseComponent {
 
         // Force cleanup of audio resources
         this.stopRecording();
+
+        // VoiceSession owns the /audio socket — close it with the component
+        if (this.voiceSession) {
+            this.voiceSession.destroy();
+            this.voiceSession = null;
+        }
 
         // Additional cleanup
         if (this.stt) {
@@ -1489,28 +1499,41 @@ class ComRing extends BaseComponent {
     }
 
     setupTranscriptionHandler() {
-        this.stt.onTranscriptionResult = async (result) => {
-            this.clearTranscribingHint();
+        this.stt.onTranscriptionResult = (result) =>
+            this._handleTranscriptionResult(result);
+    }
 
-            // [MODIFIED] Handle both object (new) and string (legacy) formats
-            let text = '';
-            let confidence = undefined;
+    // Shared result routing for every STT path (voice transport event,
+    // frozen MediaRecorder fallback, whisper remote module callback)
+    async _handleTranscriptionResult(result) {
+        this.clearTranscribingHint();
 
-            if (typeof result === 'object' && result !== null) {
-                text = result.text;
-                confidence = result.confidence;
-            } else if (typeof result === 'string') {
-                text = result;
+        // Handle both object (new) and string (legacy) formats
+        let text = '';
+        let confidence = undefined;
+
+        if (typeof result === 'object' && result !== null) {
+            text = result.text;
+            confidence = result.confidence;
+        } else if (typeof result === 'string') {
+            text = result;
+        }
+
+        if (text && text.trim()) {
+            if (this.shouldReview(text, confidence)) {
+                await this.openComposerWithText(text);
+                // Reset awaiting state since we are now typing
+                this.state.isAwaitingResponse = false;
+                this.circle.classList.remove('awaiting');
+            } else {
+                await this.queueOrProcessUserMessage(text);
             }
-
-            if (text) {
-                if (this.shouldReview(text, confidence)) {
-                    await this.openComposerWithText(text);
-                } else {
-                    await this.queueOrProcessUserMessage(text);
-                }
-            }
-        };
+        } else {
+            // Empty transcription - reset state
+            console.log('Empty transcription, resetting state');
+            this.state.isAwaitingResponse = false;
+            this.circle.classList.remove('awaiting');
+        }
     }
 
 
@@ -1561,9 +1584,27 @@ class ComRing extends BaseComponent {
             const source = this.audioContext.createMediaStreamSource(this.mediaStream);
             source.connect(this.analyser);
 
-            // Start Wake Word Processing
-            if (this.wakeWordEnabled) {
-                this.setupWakeWordProcessing(source);
+            // VoiceSession (A2): unified /audio transport owner — wake
+            // word (when enabled) and dictation both ride it. On attach
+            // failure: wake word stays down (no parity pretense) and
+            // dictation degrades to the frozen MediaRecorder fallback at
+            // PTT time.
+            this.voiceSession = new VoiceSession({
+                pybridgeEndpoint: this.pybridgeEndpoint,
+                config: this.config
+            });
+            this.voiceSession.setMediaStream(this.mediaStream);
+            try {
+                await this.voiceSession.attach(this.audioContext, source);
+                this.voiceSession.connect();
+                this._setupVoiceSessionHandlers();
+                if (this.wakeWordEnabled) {
+                    this.voiceSession.setMode('wakeword');
+                }
+            } catch (err) {
+                console.error('[VoiceSession] attach failed:', err);
+                this.voiceSession.destroy();
+                this.voiceSession = null;
             }
 
             // Start visualization loop (runs continuously for VAD)
@@ -1575,248 +1616,75 @@ class ComRing extends BaseComponent {
         }
     }
 
-    // NEW: Wake Word WebSocket & Processing
-    async setupWakeWordProcessing(source) {
-        try {
-            console.log(`WakeWord: Setting up processing. AudioContext SampleRate: ${this.audioContext.sampleRate}`);
-        // Connect to WebSocket
-        const wsUrl = this.pybridgeEndpoint.replace('http', 'ws') + '/wakeword';
-        this.wakeWordSocket = new WebSocket(wsUrl);
-        } catch (error) {
-            console.error("Can't start WakeWord WebSocket!: " + error);
-            return false;
-        }
+    // VoiceSession handlers (stt-pipeline-rework A2): com-ring is a
+    // subscriber of the unified /audio transport, nothing more. The
+    // ScriptProcessorNode wake-word path and the JS downsampleBuffer are
+    // retired; the server resamples with soxr (aliasing bug killed).
+    _setupVoiceSessionHandlers() {
+        const vs = this.voiceSession;
 
-        this.wakeWordSocket.onopen = () => {
-            console.log('WakeWord: WebSocket connected');
-            this.isListeningForWakeWord = true;
-            // this.circle.classList.add('listening');
-            this.emitEvent('wakeword-active');
-            ipcRenderer.send('wakeword-status', 'listening');
-        };
-
-        this.wakeWordSocket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            // Strict check: Don't trigger if recording, processing, or awaiting response
+        vs.on('wakeword', (data) => {
+            // Strict check: Don't trigger if recording, processing, or
+            // awaiting response
             if (data.detected &&
                 !this.state.isRecording &&
                 !this.state.isProcessingLLM &&
                 !this.state.isAwaitingResponse &&
                 !this.wizardActive
             ) {
-
                 console.log(`WakeWord: Detected (${data.score})`);
                 this.triggerWakeWordActivation();
             } else if (data.detected) {
-                // [WakeWordWatch] server fired but the client suppressed it;
-                // the old code had a `data.detectd` typo here so this case
-                // (stuck flags swallowing real detections) was invisible.
+                // [WakeWordWatch] server fired but the client suppressed
+                // it; stuck flags swallowing real detections must stay
+                // visible.
                 console.log(`[WakeWordWatch] server detected (${data.score}) but suppressed: ` +
                     `recording=${this.state.isRecording} processingLLM=${this.state.isProcessingLLM} ` +
                     `awaiting=${this.state.isAwaitingResponse} wizard=${this.wizardActive}`);
             }
-        };
+        });
 
-        this.wakeWordSocket.onclose = () => {
-            console.log('WakeWord: WebSocket disconnected');
-            this.isListeningForWakeWord = false;
-            // this.circle.classList.remove('listening');
-            this.emitEvent('wakeword-inactive');
-        };
+        vs.on('transcription', (result) => this._handleTranscriptionResult(result));
 
-        // Audio Processing (Downsampling to 16kHz)
-        // Note: ScriptProcessor is deprecated but widely supported.
-        // For production, AudioWorklet is preferred but requires separate file loading.
-        this.audioProcessor = this.audioContext.createScriptProcessor(4096, 1, 1);
+        vs.on('error', (err) => {
+            console.error('[VoiceSession] error:', err.message);
+        });
 
-        this.audioProcessor.onaudioprocess = (e) => {
-            const inputData = e.inputBuffer.getChannelData(0);
-
-            // [WakeWordWatch] measure what WebAudio actually delivers
-            // (post-APM): discriminates Chromium-capture attenuation from
-            // JS-path loss.
-            this._wwSumSq = (this._wwSumSq || 0) + inputData.reduce((a, v) => a + v * v, 0);
-            this._wwNSamples = (this._wwNSamples || 0) + inputData.length;
-            // Layer discriminators: dropouts (zero-fraction/max) vs uniform
-            // attenuation; channel-2 presence (downmix/cancellation) vs the
-            // independent analyser tap (node graph vs track/service).
-            let z = 0, m = 0;
-            for (let i = 0; i < inputData.length; i++) {
-                const v = inputData[i];
-                if (v === 0) z++;
-                const av = v < 0 ? -v : v;
-                if (av > m) m = av;
+        vs.on('turn_overflow', (info) => {
+            console.warn('[VoiceSession] turn overflow:', info.durationMs, 'ms');
+            this.showInfo('Voice: turn limit reached (10 min)', true);
+            // Finalize the capped turn so its transcription lands and the
+            // UI releases instead of waiting forever
+            if (this.state.isRecording) {
+                this.stopRecording();
+            } else {
+                this.voiceSession.turnEnd();
+                this.voiceSession.setMode(this.wakeWordEnabled ? 'wakeword' : 'off');
             }
-            this._wwZero = (this._wwZero || 0) + z;
-            this._wwMax = Math.max(this._wwMax || 0, m);
-            let in2 = null;
-            try {
-                in2 = e.inputBuffer.getChannelData(1);
-            } catch { /* mono input buffer - no channel 2 */ }
-            if (in2) {
-                this._wwSq1 = (this._wwSq1 || 0) + in2.reduce((a, v) => a + v * v, 0);
-                this._wwN1 = (this._wwN1 || 0) + in2.length;
-                let dot = 0;
-                for (let i = 0; i < in2.length; i++) dot += inputData[i] * in2[i];
-                this._wwDot = (this._wwDot || 0) + dot;
-            }
-            if (this.analyser) {
-                if (!this._wwAnBuf) {
-                    this._wwAnBuf = new Float32Array(this.analyser.fftSize);
+        });
+
+        vs.on('state', (s) => {
+            if (s.socket === 'open') {
+                if (this.wakeWordEnabled) {
+                    this.emitEvent('wakeword-active');
+                    ipcRenderer.send('wakeword-status', 'listening');
                 }
-                this.analyser.getFloatTimeDomainData(this._wwAnBuf);
-                this._wwAnSumSq = (this._wwAnSumSq || 0) +
-                    this._wwAnBuf.reduce((a, v) => a + v * v, 0);
-                this._wwAnN = (this._wwAnN || 0) + this._wwAnBuf.length;
+                // Transport recovered: the limited-voice hint may clear
+                this._voiceLimitedHintShown = false;
+            } else if (s.socket === 'down' && this.wakeWordEnabled) {
+                this.emitEvent('wakeword-inactive');
+                ipcRenderer.send('wakeword-status', 'inactive');
             }
-
-            // Only send if we are listening (socket is open/intended)
-            // We REMOVE the checks for isRecording/isProcessingLLM/isAwaitingResponse
-            // to ensure continuous stream to server, preventing timeouts and buffer issues.
-            if (!this.isListeningForWakeWord) {
-                return;
+            if (s.socket === 'down' && this.state.isRecording) {
+                // Mid-turn drop: that turn's audio is lost (the frozen
+                // MediaRecorder fallback cannot cover an in-flight turn);
+                // reset the UI so the user is not stuck awaiting
+                console.warn('[VoiceSession] socket dropped mid-turn, resetting UI');
+                this.state.isAwaitingResponse = false;
+                this.circle.classList.remove('awaiting');
+                this.clearTranscribingHint();
             }
-
-            const downsampled = this.downsampleBuffer(inputData, this.audioContext.sampleRate, 16000);
-
-            if (this.wakeWordSocket && this.wakeWordSocket.readyState === WebSocket.OPEN) {
-                this.wakeWordSocket.send(downsampled);
-                this._wwFramesSent++;
-            }
-        };
-
-        source.connect(this.audioProcessor);
-        this.audioProcessor.connect(this.audioContext.destination); // Necessary for the processor to run
-
-        // [WakeWordWatch] temporary diagnostics for the mid-session wake-word
-        // death (stt-pipeline-rework investigation). Logs the health of every
-        // link in the capture chain: context, mic track, socket, send rate.
-        // The periodic sampler is noisy (one line per 10s) — gated behind
-        // `wakeword.debugWatch`; the event markers above always run.
-        this._wwFramesSent = 0;
-        this._wwLastFrames = 0;
-        if (this._wwWatch) clearInterval(this._wwWatch);
-        this._wwWatchEnabled = this.config.get('wakeword.debugWatch', false);
-        this.audioContext.onstatechange = () => {
-            console.log(`[WakeWordWatch] audioContext state -> ${this.audioContext.state}`);
-        };
-        const wwTrack = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-        if (wwTrack) {
-            wwTrack.onended = () => console.log('[WakeWordWatch] mic track ENDED');
-            wwTrack.onmute = () => console.log('[WakeWordWatch] mic track MUTED');
-            wwTrack.onunmute = () => console.log('[WakeWordWatch] mic track unmuted');
-            // Chromium fires configurationchange when the browser renegotiates
-            // the track (processing flags, channel layout, rate). If the duck
-            // coincides with this event, the capture pipeline changed under us.
-            if (typeof wwTrack.onconfigurationchange !== 'undefined') {
-                wwTrack.onconfigurationchange = () => {
-                    console.log('[WakeWordWatch] track CONFIGURATION CHANGED: ' +
-                        JSON.stringify(wwTrack.getSettings()));
-                };
-            }
-        }
-        if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-            navigator.mediaDevices.addEventListener('devicechange', () => {
-                console.log('[WakeWordWatch] media device change');
-            });
-        }
-        // Immediate in-band markers so RMS anomalies correlate with the exact
-        // pipeline event (recording / TTS playback) in the same log stream.
-        this.logWatchMarker = (label) => {
-            const t = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-            console.log(`[WakeWordWatch] marker=${label} ` +
-                `track=${t ? t.readyState : 'null'} recording=${this.state.isRecording} ` +
-                `processingLLM=${this.state.isProcessingLLM}`);
-        };
-        // [WakeWordWatch] Chromium audio-service workaround candidate
-        // (stt-pipeline-rework investigation, 2026-12-23): holding a MediaRecorder
-        // open did NOT prevent the capture duck (refuted, see
-        // docs/proposals/wakeword-capture-duck-forensics.md) — not kept.
-        this._wwWatch = setInterval(() => {
-            if (!this._wwWatchEnabled) return;
-            const track = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-            const sent = this._wwFramesSent - this._wwLastFrames;
-            this._wwLastFrames = this._wwFramesSent;
-            const inRms = (this._wwNSamples > 0)
-                ? Math.sqrt(this._wwSumSq / this._wwNSamples) * 32767
-                : 0;
-            const sq0 = this._wwSumSq;
-            const zeroPct = (this._wwNSamples > 0)
-                ? (100 * this._wwZero / this._wwNSamples).toFixed(1) : '0.0';
-            const maxAbs = ((this._wwMax || 0) * 32767).toFixed(0);
-            this._wwSumSq = 0;
-            this._wwNSamples = 0;
-            this._wwZero = 0;
-            this._wwMax = 0;
-            // Channel-2 + analyser discriminators (may be absent in mono paths)
-            let ch1Info = '';
-            if (this._wwN1 > 0) {
-                const ch1Rms = Math.sqrt(this._wwSq1 / this._wwN1) * 32767;
-                const corr = (this._wwSq1 > 0 && sq0 > 0)
-                    ? (this._wwDot / Math.sqrt(sq0 * this._wwSq1)).toFixed(2)
-                    : 'n/a';
-                ch1Info = ` ch1RMS=${ch1Rms.toFixed(0)} corr=${corr}`;
-                this._wwSq1 = 0; this._wwN1 = 0; this._wwDot = 0;
-            }
-            let anInfo = '';
-            if (this._wwAnN > 0) {
-                const anRms = Math.sqrt(this._wwAnSumSq / this._wwAnN) * 32767;
-                anInfo = ` anRMS=${anRms.toFixed(0)}`;
-                this._wwAnSumSq = 0; this._wwAnN = 0;
-            }
-            // Track settings: log only when they change (renegotiation detector)
-            let settingsInfo = '';
-            if (track && typeof track.getSettings === 'function') {
-                const s = track.getSettings();
-                const sig = JSON.stringify({
-                    ch: s.channelCount, sr: s.sampleRate,
-                    ec: s.echoCancellation, ns: s.noiseSuppression,
-                    agc: s.autoGainControl, vi: s.voiceIsolation
-                });
-                if (sig !== this._wwLastSettingsSig) {
-                    this._wwLastSettingsSig = sig;
-                    settingsInfo = ` settings=${sig}`;
-                }
-            }
-            console.log('[WakeWordWatch] ' +
-                `ctx=${this.audioContext ? this.audioContext.state : 'null'} ` +
-                `ws=${this.wakeWordSocket ? this.wakeWordSocket.readyState : 'null'} ` +
-                `listening=${this.isListeningForWakeWord} framesSent(10s)=${sent} ` +
-                `inputRMS(10s)=${inRms.toFixed(0)} z%=${zeroPct} max=${maxAbs}` +
-                `${ch1Info}${anInfo}${settingsInfo} ` +
-                `track=${track ? `${track.readyState} muted=${track.muted} enabled=${track.enabled}` : 'null'} ` +
-                `recording=${this.state.isRecording} awaiting=${this.state.isAwaitingResponse} ` +
-                `processingLLM=${this.state.isProcessingLLM}`);
-        }, 10000);
-    }
-
-    // NEW: Downsampling Utility
-    downsampleBuffer(buffer, sampleRate, outSampleRate) {
-        if (outSampleRate === sampleRate) {
-            return buffer;
-        }
-        if (outSampleRate > sampleRate) {
-            throw new Error("Downsampling rate show be smaller than original sample rate");
-        }
-        const sampleRateRatio = sampleRate / outSampleRate;
-        const newLength = Math.round(buffer.length / sampleRateRatio);
-        const result = new Int16Array(newLength);
-        let offsetResult = 0;
-        let offsetBuffer = 0;
-        while (offsetResult < result.length) {
-            const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
-            let accum = 0, count = 0;
-            for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
-                accum += buffer[i];
-                count++;
-            }
-            // Convert float to 16-bit PCM
-            let s = Math.max(-1, Math.min(1, accum / count));
-            result[offsetResult] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            offsetResult++;
-            offsetBuffer = nextOffsetBuffer;
-        }
-        return result;
+        });
     }
 
     // NEW: Trigger Activation
@@ -1902,64 +1770,24 @@ class ComRing extends BaseComponent {
         this.innerCircle.style.opacity = 0;
 
         try {
-            console.log('Starting MediaRecorder...');
-            this.audioChunks = [];
-            this.mediaRecorder = new MediaRecorder(this.mediaStream, { mimeType: 'audio/webm' });
-
-            this.mediaRecorder.ondataavailable = (event) => {
-                if (event.data.size > 0) {
-                    this.audioChunks.push(event.data);
+            // A2 voice transport (stt-pipeline-rework): dictation streams
+            // as float32 PCM over the unified /audio socket. The frozen
+            // MediaRecorder path is the fallback for a socket outage
+            // (§5.1): entered never extended, its known bugs not fixed
+            // there, degradation user-visible.
+            if (this.voiceSession) {
+                const ready = this.voiceSession.isReady()
+                    || await this.voiceSession.waitReady(700);
+                if (ready) {
+                    console.log('Recording via voice transport (/audio)');
+                    this.voiceSession.setMode('dictation');
+                    this.voiceSession.turnStart();
+                } else {
+                    this._startLegacyMediaRecorder();
                 }
-            };
-
-            this.mediaRecorder.onstop = async () => {
-                console.log('MediaRecorder stopped, processing audio...');
-                const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
-                console.log(`[WakeWordWatch] rec blob size=${audioBlob.size}`);
-
-                // Send to STT (Passive Mode)
-                try {
-                    const result = await this.stt.transcribe(audioBlob);
-                    this.clearTranscribingHint();
-
-                    // [MODIFIED] Handle both object (new) and string (legacy) formats
-                    let text = '';
-                    let confidence = undefined;
-
-                    if (typeof result === 'object' && result !== null) {
-                        text = result.text;
-                        confidence = result.confidence;
-                    } else if (typeof result === 'string') {
-                        text = result;
-                    }
-
-                    // Handle result via existing logic
-                    if (text && text.trim()) {
-                        if (this.shouldReview(text, confidence)) {
-                            await this.openComposerWithText(text);
-                            // Reset awaiting state since we are now typing
-                            this.state.isAwaitingResponse = false;
-                            this.circle.classList.remove('awaiting');
-                        } else {
-                            await this.queueOrProcessUserMessage(text);
-                        }
-                    } else {
-                        // Empty transcription - reset state
-                        console.log('Empty transcription, resetting state');
-                        this.state.isAwaitingResponse = false;
-                        this.circle.classList.remove('awaiting');
-                    }
-                } catch (e) {
-                    console.error('Transcription failed:', e);
-                    this.clearTranscribingHint();
-                    this.showInfo('Transcription failed', true);
-                    // Error - reset state
-                    this.state.isAwaitingResponse = false;
-                    this.circle.classList.remove('awaiting');
-                }
-            };
-
-            this.mediaRecorder.start();
+            } else {
+                this._startLegacyMediaRecorder();
+            }
             if (this.logWatchMarker) this.logWatchMarker('rec-start');
 
             // Visuals
@@ -1971,6 +1799,45 @@ class ComRing extends BaseComponent {
             console.error('Recording Error:', error);
             this.stopRecording();
         }
+    }
+
+    // Frozen fallback (§5.1): MediaRecorder capture → whisper.js client →
+    // POST /framework/stt. Entered only when the voice transport is down,
+    // covering PTT dictation ONLY (wake word has no fallback — it stays
+    // down during an outage, user-visibly); extended never, its known
+    // bugs (e.g. the replace bug) not fixed here.
+    _startLegacyMediaRecorder() {
+        console.log('Voice transport unavailable - MediaRecorder fallback (voice: limited)');
+        if (!this._voiceLimitedHintShown) {
+            this._voiceLimitedHintShown = true;
+            this.showInfo('Voice: limited mode (transport down)', true);
+        }
+        console.log('Starting MediaRecorder...');
+        this.audioChunks = [];
+        this.mediaRecorder = new MediaRecorder(this.mediaStream, { mimeType: 'audio/webm' });
+
+        this.mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+                this.audioChunks.push(event.data);
+            }
+        };
+
+        this.mediaRecorder.onstop = async () => {
+            console.log('MediaRecorder stopped, processing audio...');
+            const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+            console.log(`[WakeWordWatch] rec blob size=${audioBlob.size}`);
+
+            try {
+                const result = await this.stt.transcribe(audioBlob);
+                await this._handleTranscriptionResult(result);
+            } catch (e) {
+                console.error('Transcription failed:', e);
+                this.showInfo('Transcription failed', true);
+                this._handleTranscriptionResult('');
+            }
+        };
+
+        this.mediaRecorder.start();
     }
 
     async enterTypingMode() {
@@ -2136,8 +2003,11 @@ class ComRing extends BaseComponent {
         this.state.isRecording = false;
         ipcRenderer.send('ptt-stop');
 
-        // Stop MediaRecorder
-        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+        // Close the voice-transport turn (A2) or stop the frozen fallback
+        if (this.voiceSession && this.voiceSession.turnActive) {
+            this.voiceSession.turnEnd();
+            this.voiceSession.setMode(this.wakeWordEnabled ? 'wakeword' : 'off');
+        } else if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
             this.mediaRecorder.stop();
             if (this.logWatchMarker) this.logWatchMarker('rec-stop');
         }

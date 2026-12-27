@@ -1190,6 +1190,287 @@ def create_app():
             logger.debug("Wake word socket disconnected")
 
     # ------------------------------------------------------------------
+    # Unified audio socket (stt-pipeline-rework A2)
+    # ------------------------------------------------------------------
+
+    # Duration cap for dictation turns transported over the socket:
+    # resource guard, mirrors the client-side and legacy-path caps
+    AUDIO_TURN_MAX_SECONDS = 600
+
+    def _make_ww_probe():
+        """[WakeWordProbe] opt-in diagnostics for the unified audio socket
+        (same tooling as the legacy /wakeword socket, AINARA_WW_PROBE=1):
+        keeps a rolling capture of the audio the wakeword branch actually
+        receives and logs its level, to discriminate "the model is deaf"
+        from "the frames arrive attenuated". OFF by default — it buffers
+        raw user voice in memory and dumps it to /tmp."""
+        enabled = os.environ.get("AINARA_WW_PROBE") == "1"
+        buf = bytearray()
+        buf_max = 16000 * 2 * 60      # 60s of 16-bit mono @16k
+        rms_state = [time.time(), 0.0, 0]
+
+        def note(pcm_int16: "np.ndarray"):
+            if not enabled:
+                return
+            raw = pcm_int16.tobytes()
+            buf.extend(raw)
+            del buf[:-buf_max]
+            samples = pcm_int16.astype(np.float64)
+            rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+            st = rms_state
+            st[1] += rms
+            st[2] += 1
+            now = time.time()
+            if now - st[0] >= 2.0:
+                logger.info(f"[WakeWordProbe] received {st[2]} chunks in "
+                            f"{now - st[0]:.1f}s, avg RMS={st[1] / max(st[2], 1):.0f}")
+                st[0], st[1], st[2] = now, 0.0, 0
+
+        def dump():
+            if not enabled or len(buf) < 16000:
+                return
+            path = f"/tmp/ww_dump_{int(time.time())}.wav"
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(bytes(buf))
+            logger.info(f"[WakeWordProbe] dumped {len(buf) / 32000:.1f}s of "
+                        f"received audio to {path}")
+
+        return note, dump
+
+    @sock.route('/audio')
+    def audio_socket(ws):
+        """Unified audio socket (stt-pipeline-rework A2).
+
+        ONE socket for the whole voice pipeline; the legacy /wakeword
+        route stays frozen for compat until the new path is verified.
+
+        Text frames  = JSON control:
+          {"type": "hello", "sample_rate": <capture rate>}
+              first frame; arms server-side soxr resampling to 16k
+          {"type": "mode", "value": "wakeword"|"dictation"|"off"}
+          {"type": "turn_start"} / {"type": "turn_end"}
+              dictation turn lifecycle (PTT press/release)
+        Binary frames = float32 mono PCM at the declared capture rate.
+
+        Server → client frames (JSON):
+          {"type": "wakeword", "detected": true, "model", "score"}
+          {"type": "transcription", "text", "confidence", "language"}
+          {"type": "error", "message"}
+
+        Wake word frames stream continuously; dictation frames are only
+        meaningful between turn_start/turn_end. Streaming per-phrase
+        transcription (Silero endpointing) is Phase B — A2 transcribes
+        once per turn via transcribe_pcm(), which replaces the webm →
+        ffmpeg → wav file chain end to end.
+        """
+        logger.info("Unified audio socket connected")
+
+        state = {
+            "capture_rate": None,
+            "resampler": None,
+            "mode": "off",
+            "turn_buf": [],
+            "turn_samples": 0,
+            "turn_started": 0.0,
+            "cooldown_until": 0.0,
+        }
+        ww_probe_note, ww_probe_dump = _make_ww_probe()
+
+        def get_resampler():
+            if state["resampler"] is None:
+                import soxr
+
+                rate = state["capture_rate"] or 48000
+                state["resampler"] = (
+                    None if rate == 16000
+                    else soxr.ResampleStream(rate, 16000, 1, dtype="float32")
+                )
+            return state["resampler"]
+
+        def to_16k(pcm: "np.ndarray") -> "np.ndarray":
+            resampler = get_resampler()
+            if resampler is None:
+                return pcm
+            return resampler.resample_chunk(pcm)
+
+        def process_wakeword(pcm_16k: "np.ndarray"):
+            """Feed the wake word detector and send a detection frame on
+            trigger (threshold + cooldown + model reset, Phase D items
+            4-5 semantics carried over from the legacy socket)."""
+            if not (hasattr(app, 'wakeword') and app.wakeword):
+                return
+            pcm_int16 = np.clip(pcm_16k, -1.0, 1.0)
+            pcm_int16 = (pcm_int16 * 32767).astype(np.int16)
+            ww_probe_note(pcm_int16)
+            try:
+                scores = app.wakeword.process_chunk(pcm_int16.tobytes())
+            except Exception as e:
+                logger.error(f"Wake word processing error: {e}")
+                return
+
+            if time.time() < state["cooldown_until"]:
+                return
+
+            threshold = config.get("wakeword.threshold", 0.5)
+            for model_name, score in scores.items():
+                if score > threshold:
+                    logger.info(
+                        f"Wake word detected: {model_name} (score: {score:.4f})"
+                    )
+                    # Comment says 2s, code sets 4s — the code is right
+                    # (proposal §3.4); keep 4s until Phase D retunes it
+                    state["cooldown_until"] = time.time() + 4.0
+
+                    # Phase D item 4: clear the model's rolling feature
+                    # buffers after a firing so state never drags over
+                    try:
+                        app.wakeword.model.reset()
+                    except Exception:
+                        pass
+
+                    ww_probe_dump()
+                    try:
+                        ws.send(json.dumps({
+                            "type": "wakeword",
+                            "detected": True,
+                            "model": model_name,
+                            "score": float(score),
+                        }))
+                    except Exception:
+                        pass
+                    break
+
+        def finish_turn():
+            """Close the dictation turn: concatenate buffered PCM and
+            transcribe via the single inference entry point."""
+            pcm_16k = (
+                np.concatenate(state["turn_buf"])
+                if state["turn_buf"] else np.zeros(0, dtype=np.float32)
+            )
+            state["turn_buf"] = []
+            state["turn_samples"] = 0
+            duration = len(pcm_16k) / 16000.0
+            logger.info(
+                f"Audio socket turn closed: {duration:.1f}s of speech"
+            )
+            if duration < 0.05:
+                # Nothing captured (e.g. released during audio init)
+                ws.send(json.dumps({
+                    "type": "transcription",
+                    "text": "", "confidence": 0.0, "language": None,
+                }))
+                return
+            if not isinstance(stt, FasterWhisperSTT):
+                # Streaming is faster_whisper-only initially (proposal §9.4):
+                # the remote module keeps the legacy batch path; the client
+                # degrades to its frozen MediaRecorder fallback
+                ws.send(json.dumps({
+                    "type": "error",
+                    "message": (
+                        "stt.selected_module is not faster_whisper: the "
+                        "streaming transport only supports it for now"
+                    ),
+                }))
+                return
+            try:
+                t0 = time.time()
+                result = stt.transcribe_pcm(pcm_16k)
+                logger.info(
+                    f"Audio socket transcription in {time.time() - t0:.2f}s"
+                )
+                ws.send(json.dumps({
+                    "type": "transcription",
+                    "text": result.get("text", ""),
+                    "confidence": result.get("confidence", 0.0),
+                    "language": result.get("language"),
+                }))
+            except Exception as e:
+                logger.error(f"Audio socket transcription failed: {e}")
+                try:
+                    ws.send(json.dumps({
+                        "type": "error", "message": str(e),
+                    }))
+                except Exception:
+                    pass
+
+        def handle_control(frame: str):
+            try:
+                msg = json.loads(frame)
+            except (ValueError, TypeError):
+                logger.warning(f"Audio socket: bad control frame: {frame!r}")
+                return
+            mtype = msg.get("type")
+            if mtype == "hello":
+                state["capture_rate"] = int(msg.get("sample_rate") or 48000)
+                state["resampler"] = None
+                logger.info(
+                    f"Audio socket: capture rate {state['capture_rate']}Hz"
+                )
+            elif mtype == "mode":
+                value = msg.get("value")
+                if value in ("wakeword", "dictation", "off"):
+                    state["mode"] = value
+                    logger.info(f"Audio socket: mode -> {value}")
+                else:
+                    logger.warning(
+                        f"Audio socket: unknown mode {value!r} ignored"
+                    )
+            elif mtype == "turn_start":
+                state["turn_buf"] = []
+                state["turn_samples"] = 0
+                state["turn_started"] = time.time()
+            elif mtype == "turn_end":
+                finish_turn()
+            else:
+                logger.warning(
+                    f"Audio socket: unknown control type {mtype!r} ignored"
+                )
+
+        def handle_binary(data: bytes):
+            pcm = np.frombuffer(data, dtype=np.float32)
+            if pcm.size == 0:
+                return
+            try:
+                pcm_16k = to_16k(pcm)
+            except Exception as e:
+                logger.error(f"Audio socket resample error: {e}")
+                return
+            if state["mode"] == "wakeword":
+                process_wakeword(pcm_16k)
+            elif state["mode"] == "dictation":
+                if not state["turn_started"]:
+                    return  # frames outside a turn are discarded
+                if (
+                    time.time() - state["turn_started"]
+                    > AUDIO_TURN_MAX_SECONDS
+                ):
+                    return  # duration cap: keep the connection, drop audio
+                if pcm_16k.size:
+                    state["turn_buf"].append(
+                        np.asarray(pcm_16k, dtype=np.float32)
+                    )
+                    state["turn_samples"] += pcm_16k.size
+            # mode 'off': discard (client should not be sending)
+
+        try:
+            while True:
+                data = ws.receive()
+                if data is None:
+                    break
+                if isinstance(data, (bytes, bytearray)):
+                    handle_binary(bytes(data))
+                else:
+                    handle_control(data)
+        except Exception as e:
+            logger.warning(f"Audio socket Exception: {e}")
+        finally:
+            ww_probe_dump()
+            logger.debug("Unified audio socket disconnected")
+
+    # ------------------------------------------------------------------
     # Nexus apps & bundle subscriptions
     # ------------------------------------------------------------------
 

@@ -662,6 +662,8 @@ sounddevice==0.5.2
     # via -r requirements.in
 soundfile==0.13.0
     # via -r requirements.in
+soxr==1.2.0
+    # via -r requirements.in
 spacy==3.8.7
     # via -r requirements.in
 spacy-legacy==3.0.12

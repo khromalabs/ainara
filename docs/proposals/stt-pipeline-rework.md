@@ -405,11 +405,23 @@ Regressions stay bisectable.
   the structured error. Verified E2E against real Kokoro speech wavs
   (file path ≡ PCM path, int16/stereo normalization, silence, bad file).
 - [ ] **A2 — AudioWorklet PCM capture + unified `/audio` socket**, built
-  as the VoiceSession module (§5.6).
-  Binary frames = PCM, text frames = JSON control; server-side soxr
-  resampling; remove `downsampleBuffer` from the JS; WS reconnection
-  with backoff; MediaRecorder demoted to frozen fallback (§5.1, never
-  fails hard); 10-minute duration cap on every capture path.
+  as the VoiceSession module (§5.6). IMPLEMENTED, awaiting live Electron
+  verification: server socket (hello/mode/turn control frames, binary
+  float32 PCM, per-connection soxr `ResampleStream` @16k, wakeword
+  branch with threshold/cooldown/reset + AINARA_WW_PROBE port, dictation
+  branch buffering the turn → `transcribe_pcm()`, 10-min cap, legacy
+  `/wakeword` frozen in place); client (`polaris/services/voice/session.js`
+  + `worklets/pcm-capture-processor.js`): Blob-URL worklet attach,
+  reconnect w/ backoff, mid-turn reconnect re-arms the turn, mode
+  switching, [WakeWordWatch] diagnostics ported; com-ring: PTT dictation
+  over the socket with the frozen MediaRecorder fallback (§5.1,
+  user-visible "voice: limited" hint), wake word as a VoiceSession
+  subscriber, `downsampleBuffer`/ScriptProcessor retired, shared
+  `_handleTranscriptionResult()`. Server protocol verified E2E against
+  real speech (dictation turn ≡ batch result, empty turn → 0.0,
+  wake-word silence → no frames, garbage frames ignored, reconnect).
+  Pending: live PTT/wake-word run (§7 tests), then delete `/wakeword`
+  with Phase B.
 - [ ] **A3a — FSM refactor** (IDLE → LISTENING → ENDPOINTING →
   PROCESSING → SPEAKING; folds the #19 key-state PTT edges) as a
   standalone module (§5.6). Split from the accumulator: independently
