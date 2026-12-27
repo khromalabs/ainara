@@ -9,7 +9,6 @@ dist/*
 notes/
 docs/paper/
 fireworks_ai/
-polaris/**/*.jsc
 pyarmor-*
 pyarmor.bug.log
 resources/*

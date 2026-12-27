@@ -4,7 +4,7 @@
 **Related:** `docs/architecture/polaris-windowing-model.md`, issues #19
 (lifecycle/PTT), #21 (stray clicks). Debug traces added 2026-01:
 `[F1Trace]`, `[MinimizeTrace]`, `[ChildProcGone]`, `render-process-gone`
-in `polaris/main.protected.js` / `polaris/windows/BaseWindow.js`.
+in `polaris/main.js` / `polaris/windows/BaseWindow.js`.
 
 ## Symptom
 

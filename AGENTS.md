@@ -442,7 +442,7 @@ pyinstaller scripts/pyinstaller/servers.spec
     - `time/` – Weather
 
 - `polaris/` – Electron frontend (JS/HTML/CSS)
-  - `main.js` – Entry point; loads `main.protected.js` (source) or `.jsc` (compiled bytecode)
+  - `main.js` – Electron entry point
 
 - `scripts/` – Dev utilities, evaluation suite, component test scripts
 - `bin/` – Entry-point scripts for CLI invocation

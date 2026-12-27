@@ -14,7 +14,6 @@
   "dependencies": {
     "@metaplex-foundation/js": "^0.20.1",
     "@ricky0123/vad-web": "^0.0.30",
-    "bytenode": "^1.6.0",
     "csv-parser": "^3.2.1",
     "dompurify": "^3.4.13",
     "electron-updater": "^6.8.9",
@@ -49,7 +48,6 @@
     "start": "node scripts/start.js",
     "start:source": "node scripts/start.js",
     "start:bundle": "node scripts/start.js --bundle",
-    "prebuild": "node polaris/compile-bytecode.js",
     "build": "electron-builder build",
     "build:win": "electron-builder build --win nsis --publish always",
     "build:win:appx": "electron-builder build --win appx --publish always",
@@ -74,7 +72,6 @@
     },
     "files": [
       "polaris/**/*",
-      "!polaris/main.protected.js",
       "package.json"
     ],
     "mac": {
