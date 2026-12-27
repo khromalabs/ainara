@@ -2785,19 +2785,20 @@ Visit our project site at: https://ainara.app
     }
 
     /**
-     * Long-recording progress hint (#19).
+     * Transcription progress hint (A3b revision).
      *
-     * STT is normally near-instant, so per-transcription progress chrome
-     * would be pure noise. But for long recordings the user stares at the
-     * 'awaiting' ring with no signal that anything is happening. Show a
-     * transient 'Transcribing…' status only when the recording exceeded
-     * stt.transcriptionHintAfterSec, held until the result lands.
+     * #19's premise — STT is near-instant, so progress chrome is noise —
+     * died with the accumulator: users now chain short dictations back
+     * to back, and the silent gap between release and result reads as a
+     * freeze. Show 'Transcribing…' for EVERY recording end, held until
+     * the result lands. stt.transcriptionHintAfterSec still exists as an
+     * opt-out (set it to a large number to silence the hint entirely).
      */
     maybeShowTranscribingHint() {
         const startedAt = this.recordingStartedAt;
         this.recordingStartedAt = null;
         if (!startedAt) return;
-        const thresholdSec = this.config.get('stt.transcriptionHintAfterSec', 5);
+        const thresholdSec = this.config.get('stt.transcriptionHintAfterSec', 0);
         if ((Date.now() - startedAt) / 1000 < thresholdSec) return;
         const sttStatus = this.shadowRoot.querySelector('.stt-status');
         if (!sttStatus) return;

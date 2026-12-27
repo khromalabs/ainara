@@ -45,7 +45,8 @@
 
 .typing-area {
     width: 100%;
-    padding: 8px 16px;
+    /* Right padding reserves room for the inline clear button */
+    padding: 8px 40px 8px 16px;
     border-radius: 10px;
     border: none;
     background-color: rgba(0, 0, 0, 0.3);
@@ -71,20 +72,25 @@
 }
 
 /* A3b accumulator: quick way to clean up the draft (✕ clears the box;
- * Esc hides and preserves, Enter sends). Only visible in typing mode. */
+ * Esc hides and preserves, Enter sends). Sits INSIDE the input on the
+ * right, like the clear icon in browser text fields — not top-right of
+ * the container, which read as "close the control". Revealed only when
+ * the textarea holds text (placeholder-shown sibling trick) and only
+ * in typing mode. */
 .draft-clear {
     position: absolute;
-    top: 0px;
-    right: 4px;
-    width: 26px;
-    height: 26px;
+    top: 50%;
+    right: 12px;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: none;
     border-radius: 50%;
-    background: rgba(0, 0, 0, 0.35);
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 14px;
-    line-height: 26px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 13px;
+    line-height: 20px;
     text-align: center;
     cursor: pointer;
     display: none;
@@ -92,11 +98,11 @@
 }
 
 .draft-clear:hover {
-    background: rgba(0, 0, 0, 0.6);
+    background: rgba(255, 255, 255, 0.15);
     color: rgba(255, 255, 255, 1);
 }
 
-.typing-container.active .draft-clear {
+.typing-container.active .typing-area:not(:placeholder-shown) ~ .draft-clear {
     display: block;
 }
 
