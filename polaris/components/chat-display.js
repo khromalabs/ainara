@@ -19,6 +19,7 @@
 const BaseComponent = require('./base')
 const electron = require('electron');
 const joinDictation = require('../framework/dictation-join');
+const EscGuard = require('../framework/esc-guard');
 
 var ipcRenderer = electron.ipcRenderer;
 
@@ -103,6 +104,13 @@ class ChatDisplay extends BaseComponent {
 
         this.textInput.addEventListener('input', this.inputHandler);
         this.textInput.addEventListener('paste', this.pasteHandler);
+        // Layered Esc: the keyup is the tap/hold decision point — a
+        // release before the guard's hold window means "put away",
+        // never destroy.
+        this.escKeyupHandler = (e) => {
+            if (e.key === 'Escape') this.escGuard.up();
+        };
+        this.textInput.addEventListener('keyup', this.escKeyupHandler);
         this.autoResizeTextArea();
 
 
@@ -122,10 +130,12 @@ class ChatDisplay extends BaseComponent {
                 }
                 this.exitTypingMode();
             } else if (e.key === 'Escape') {
-                // A3b accumulator: Esc HIDES and PRESERVES the draft — it
-                // reappears when typing mode reopens. Clearing is the ✕
-                // button's job; sending is Enter's.
-                this.exitTypingMode({ preserveDraft: true });
+                // Layered Esc (hold-to-discard): trivial drafts die
+                // instantly; real drafts arm — tap hides and preserves,
+                // holding 2s (glow fades to red) discards. Esc NEVER
+                // destroys work by accident anymore.
+                e.preventDefault();
+                this.escGuard.down(this.textInput.value);
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (this.historyIndex > 0) {
@@ -175,8 +185,18 @@ class ChatDisplay extends BaseComponent {
             this.textInput.removeEventListener('keydown', this.keydownHandler);
             this.keydownHandler = null;
         }
+        if (this.escKeyupHandler) {
+            this.textInput.removeEventListener('keyup', this.escKeyupHandler);
+            this.escKeyupHandler = null;
+        }
         this.textInput.removeEventListener('input', this.inputHandler);
-        this.textInput.removeEventListener('paste', this.inputHandler);
+        // (Pre-existing leak: this used to remove this.inputHandler from
+        // the paste listener — the handler entered here was pasteHandler,
+        // so every typing session leaked one.)
+        this.textInput.removeEventListener('paste', this.pasteHandler);
+        // A close for other reasons (send, ✕, hide) must abort any
+        // pending hold-to-discard arm without re-closing.
+        this.escGuard.cancel();
 
         // Set state in window first
         await this.ipcRenderer.invoke('set-typing-mode-state', false);
@@ -258,6 +278,21 @@ class ChatDisplay extends BaseComponent {
             this.container = this.shadowRoot.querySelector('.chat-container');
             this.typingArea = this.shadowRoot.querySelector('.typing-container');
             this.textInput = this.shadowRoot.querySelector('.typing-area');
+            // Layered Esc (hold-to-discard): see framework/esc-guard.js.
+            // The arming visual fades the focus glow white -> red over
+            // exactly the guard's hold window (chat-display.css, 2s).
+            this.escGuard = new EscGuard({
+                onArm: () => this.textInput.classList.add('esc-arming'),
+                onDisarm: () => this.textInput.classList.remove('esc-arming'),
+                onDiscard: () => {
+                    this.textInput.classList.remove('esc-arming');
+                    this.exitTypingMode(); // discard: box + stash cleared
+                },
+                onHide: () => {
+                    this.textInput.classList.remove('esc-arming');
+                    this.exitTypingMode({ preserveDraft: true });
+                },
+            });
             console.log('ChatDisplay: Container initialized:', !!this.container);
 
             // A3b accumulator: the ✕ is the quick way to clean up the

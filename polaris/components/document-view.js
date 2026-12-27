@@ -5,6 +5,7 @@ const fs = require('fs');
 const Pikaday = require('pikaday');
 const electronModule = require('electron');
 const joinDictation = require('../framework/dictation-join');
+const EscGuard = require('../framework/esc-guard');
 const pikadayCSS = fs.readFileSync(
     require.resolve('pikaday/css/pikaday.css'), 'utf8'
 );
@@ -2014,6 +2015,22 @@ class DocumentView extends BaseComponent {
                 this.composerInput.focus();
             });
         }
+        // Layered Esc (hold-to-discard): same contract as the floating
+        // bar (framework/esc-guard.js) — input control behavior is
+        // identical across both surfaces. The arming visual fades a red
+        // glow in over the composer bar (document-view.css, 2s).
+        this.escGuard = new EscGuard({
+            onArm: () => this.composerInput.classList.add('esc-arming'),
+            onDisarm: () => this.composerInput.classList.remove('esc-arming'),
+            onDiscard: () => {
+                this.composerInput.classList.remove('esc-arming');
+                this.composerClose();
+            },
+            onHide: () => {
+                this.composerInput.classList.remove('esc-arming');
+                this.composerClose({ preserveDraft: true });
+            },
+        });
         // Always-on staged-span validation: the moment the user edits over
         // the staged reference, staging yields (chat-display semantics).
         this.composerInput.addEventListener('input', () => {
@@ -2030,9 +2047,15 @@ class DocumentView extends BaseComponent {
         this.composerTyping = true;
         // A draft migrated from the floating bar (ring → document seam)
         // becomes the LIVE text on open, not a stash to hunt with ArrowDown
-        // — continuity between modes is the point of the seam.
+        // — continuity between modes is the point of the seam. A draft
+        // preserved HERE from an earlier layered-Esc close joins with the
+        // migrant under the shared dictation rules (both are text the
+        // user composed; neither may silently overwrite the other).
         if (this.migratedDraft) {
-            this.composerInput.value = this.migratedDraft;
+            const existing = this.composerInput.value;
+            this.composerInput.value = existing
+                ? joinDictation(existing, this.migratedDraft)
+                : this.migratedDraft;
             this.migratedDraft = null;
             this.invalidateStagedReference();
         }
@@ -2055,7 +2078,14 @@ class DocumentView extends BaseComponent {
      * the composer-state seam is one-directional (float → document on
      * entry).
      */
-    async composerClose() {
+    /**
+     * Close the composer. Layered Esc semantics (framework/esc-guard.js):
+     * a draft longer than the guard's threshold survives a plain close
+     * (preserveDraft) — the composer reopens with it live — while an
+     * explicit send, ✕, trivial-draft Esc or a completed hold discards.
+     * Exit gestures own the discard only when they say so.
+     */
+    async composerClose(opts = {}) {
         if (!this.composerTyping) return;
         this.composerTyping = false;
         this.emitEvent('composer-toggled', { active: false });
@@ -2065,10 +2095,13 @@ class DocumentView extends BaseComponent {
         }
         await electronModule.ipcRenderer.invoke('set-typing-mode-state', false);
         this.composerArea.classList.remove('active');
-        this.composerInput.value = '';
-        this.stashedDraft = null;
+        this.composerInput.style.display = 'none';
+        if (!opts.preserveDraft) {
+            this.composerInput.value = '';
+            this.stashedDraft = null;
+            this.invalidateStagedReference();
+        }
         this.autoResizeComposer();
-        this.invalidateStagedReference();
     }
 
     composerOnKeydown(e) {
@@ -2311,6 +2344,21 @@ class DocumentView extends BaseComponent {
             stashedDraft: this.stashedDraft,
             draft: this.composerInput.value,
         };
+    }
+
+    /**
+     * Layered Esc, composer layer (framework/esc-guard.js): com-ring's
+     * document-Escape branch delegates here while the composer holds
+     * the surface. down() on every keydown (repeat-safe), up() on the
+     * document-level keyup — a tap puts the draft away, a 2s hold
+     * destroys it after the red glow completes its fade.
+     */
+    composerEscDown() {
+        this.escGuard.down(this.composerInput.value);
+    }
+
+    composerEscUp() {
+        this.escGuard.up();
     }
 
     clearTransientEchoes() {

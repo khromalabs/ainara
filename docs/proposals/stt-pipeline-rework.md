@@ -458,7 +458,13 @@ Regressions stay bisectable.
   **Space retired as a voice trigger** (follow-up): the show key is the
   only PTT key — hidden it summons, visible it is hold-to-talk; the
   separate `shortcuts.trigger` config key and its wizard field are
-  removed (legacy config values inert). Shipped: `stt-phrase` dictation channel appends into the draft via
+  removed (legacy config values inert). **Layered Esc** (follow-up,
+  agreed 2026-12-27): Esc peels one layer at a time and never destroys
+  work by accident — composer → surface → app hide; with a real draft
+  (>3 chars) a tap puts it away and a 2s hold (white→red glow fade,
+  `framework/esc-guard.js`, shared by both composer surfaces) discards;
+  trivial drafts keep the old instant-discard muscle memory. Shipped:
+  `stt-phrase` dictation channel appends into the draft via
   the shared join rules (`framework/dictation-join.js`: spacing,
   capitalize-after-sentence; both composer surfaces — floating bar and
   document composer — accumulate), `typing-key-pressed` keeps serving

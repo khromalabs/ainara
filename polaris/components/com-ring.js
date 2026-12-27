@@ -585,6 +585,14 @@ class ComRing extends BaseComponent {
 
             this.exitTypingMode();
 
+            // Layered Esc, hide layer (A3b follow-up): hide is not
+            // dismissal — an open document composer closes with its draft
+            // PRESERVED (no migration, no float summon): F1 returns with
+            // the input control gone, text intact.
+            if (this.currentView === 'document' && this.documentView.composerTyping) {
+                this.documentView.composerClose({ preserveDraft: true });
+            }
+
             // TODO Unsure about what to do here
             // if (!this.onAnimation &&
             //     this.currentView === 'document' &&
