@@ -395,9 +395,15 @@ Regressions stay bisectable.
   en/es/fr/de/pt/it defaults, English fallback); dynamic prompt fed only
   above a confidence floor (`CONTEXT_PROMPT_FLOOR = 0.6`); `cpu_threads`
   = cores − 2 (min 2; Kokoro/LLM headroom).
-- [ ] **A1 — `transcribe_pcm(pcm: np.float32 @16k)` as the single
-  inference entry point.** Batch path decodes the blob server-side to
-  numpy and calls it; the ffmpeg decode shim dies when A2 swaps capture.
+- [x] **A1 — `transcribe_pcm(pcm: np.float32 @16k)` as the single
+  inference entry point** (SHIPPED). Batch path decodes the blob
+  server-side via faster-whisper's own `decode_audio` (PyAV, no ffmpeg
+  subprocess) to numpy and calls it; shared segment processing lives in
+  `_collect_transcript()` (gates, weakest-link confidence, dynamic-prompt
+  floor). Input normalization: int16 rescaled to ±1.0, any-channel layout
+  folded to mono; empty/silence → confidence 0.0; decode failures return
+  the structured error. Verified E2E against real Kokoro speech wavs
+  (file path ≡ PCM path, int16/stereo normalization, silence, bad file).
 - [ ] **A2 — AudioWorklet PCM capture + unified `/audio` socket**, built
   as the VoiceSession module (§5.6).
   Binary frames = PCM, text frames = JSON control; server-side soxr
