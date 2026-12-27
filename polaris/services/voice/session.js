@@ -91,6 +91,17 @@ class VoiceSession {
         return this;
     }
 
+    removeListener(event, fn) {
+        const fns = this.listeners.get(event);
+        if (!fns) return;
+        const i = fns.indexOf(fn);
+        if (i !== -1) fns.splice(i, 1);
+    }
+
+    off(event, fn) {
+        this.removeListener(event, fn);
+    }
+
     emit(event, data) {
         const fns = this.listeners.get(event);
         if (!fns) return;
@@ -282,20 +293,23 @@ class VoiceSession {
      * Resolve once the socket is open (or the timeout elapses). Used by
      * PTT start to bridge the first-press race without falling back
      * prematurely (set-state-before-await is the caller's duty).
+     * Never rejects: false means "not ready in time" — the caller falls
+     * back to the frozen MediaRecorder path.
      */
     waitReady(timeoutMs = 700) {
         if (this.isReady()) return Promise.resolve(true);
         return new Promise((resolve) => {
-            const timer = setTimeout(() => {
+            let settled = false;
+            const finish = (value) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
                 this.removeListener('state', check);
-                resolve(false);
-            }, timeoutMs);
+                resolve(value);
+            };
+            const timer = setTimeout(() => finish(false), timeoutMs);
             const check = (s) => {
-                if (s.socket === 'open') {
-                    clearTimeout(timer);
-                    this.removeListener('state', check);
-                    resolve(true);
-                }
+                if (s.socket === 'open') finish(true);
             };
             this.on('state', check);
         });

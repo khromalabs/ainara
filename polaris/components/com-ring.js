@@ -1879,6 +1879,15 @@ class ComRing extends BaseComponent {
         } catch (error) {
             console.error('Recording Error:', error);
             this.stopRecording();
+            // A failed start must never leave the FSM wedged: stopRecording
+            // settles it into PROCESSING, but nothing is pending here — a
+            // wedged machine silently rejects every further trigger (the
+            // F1-auto-repeat + socket-down case, 2026-12-27). Reset hard.
+            if (!this.fsm.isIdle() && !this.fsm.is('listening')) {
+                this.fsm.reset('recording start failed');
+            }
+            this.state.isAwaitingResponse = false;
+            this.circle.classList.remove('awaiting');
         }
     }
 
