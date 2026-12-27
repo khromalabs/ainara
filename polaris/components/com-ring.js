@@ -1045,7 +1045,7 @@ class ComRing extends BaseComponent {
                     this.state.keyPressed = true;
                     if (!this.state.isRecording) {
                         console.log('ComRing: Shortcut detected - starting recording');
-                        this.startRecording();
+                        this.startRecording('ptt');
                     }
                 } else if (
                     !isTypingMode &&
@@ -1696,7 +1696,7 @@ class ComRing extends BaseComponent {
         // 3. Show Window
         ipcRenderer.send('show-window');
         // 4. Start Recording
-        await this.startRecording();
+        await this.startRecording('wakeword');
     }
 
     playFeedbackSound() {
@@ -1719,7 +1719,13 @@ class ComRing extends BaseComponent {
     }
 
     // REFACTORED: Start Recording (Uses existing stream)
-    async startRecording() {
+    // source: 'ptt' (physical trigger key) | 'wakeword' (voice trigger).
+    // The main-process key watch (ptt-start) only makes sense for a real
+    // keypress — arming it on a wake-word trigger polls a Space that was
+    // never pressed and force-stops the recording ~250ms in (verified in
+    // the 2026-12-27 electron trace: this was the long-standing wake-word
+    // killer).
+    async startRecording(source = null) {
         if (this.state.isRecording) return;
 
         // Implicit playback barge-in (#19 item 3): the user starting to
@@ -1739,9 +1745,13 @@ class ComRing extends BaseComponent {
         // the keyup handler - the recording then started with the key already
         // up and stayed stuck. ptt-start also goes out first so the
         // main-process key watch arms while the key is still physically down.
+        // Only for real keypresses: a wake-word trigger has no key down and
+        // the OS key watch would immediately force-stop the recording.
         this.state.isRecording = true;
         this.recordingStartedAt = Date.now();
-        ipcRenderer.send('ptt-start');
+        if (source === 'ptt') {
+            ipcRenderer.send('ptt-start');
+        }
 
         // Ensure audio is initialized
         if (!this.mediaStream) {
