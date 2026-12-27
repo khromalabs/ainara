@@ -461,6 +461,16 @@ Regressions stay bisectable.
 6. A/B against pre-trained `hey_jarvis` + TTS self-hearing test (see §7).
 7. Depending on results: retrain `aye_nah_rah` with more negatives and
    augmented noise, and/or train a verifier model.
+8. **Multilingual / custom-name wake words** (product direction):
+   `aye_nah_rah.onnx` only matches an English-like pronunciation of
+   "Ainara" — the natural Spanish wording differs, breaking the
+   hands-free magic for non-English users. Roadmap: select the wake
+   model file(s) from `stt.language` (per-language .onnx set), and
+   longer-term allow users to name their assistant freely, which means
+   training a custom .onnx per name (openWakeWord synthetic-voice
+   pipeline) shipped alongside — or instead of — the default. Interacts
+   with item 7 (retraining) and the verifier idea: a custom name is a
+   natural verifier-training use case.
 
 ### Phase E — Optional / later
 
