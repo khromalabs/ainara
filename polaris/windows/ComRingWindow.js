@@ -145,19 +145,39 @@ class ComRingWindow extends BaseWindow {
             }
         });
 
-        // Document → ring half of the composer-state seam (A3b follow-up):
-        // the document surface's draft returns to the floating bar. The
-        // com-ring renderer sends it while switching views; the float
-        // adopts it in its 'composer-state:import' handler, and the
-        // 'typing-key-pressed' com-ring sends right after re-enters
-        // typing mode so the migrated text is visibly there.
-        ipcMain.on('composer-state:return', (event, state) => {
-            if (this.isDocumentView && this.window && !this.window.isDestroyed()) {
-                const chatDisplay = this.manager.getWindow('chatDisplay');
-                if (chatDisplay) {
-                    chatDisplay.window.webContents.send('composer-state:import', state);
-                }
+        // Staged references (file/cwd terminal picks): the com-ring
+        // renderer owns the file browser; the float owns the draft —
+        // renderer-to-renderer IPC doesn't exist, so this relay carries
+        // the pick to the one input surface (composer unification).
+        ipcMain.on('stage-reference', (event, text) => {
+            const chatDisplay = this.manager.getWindow('chatDisplay');
+            if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                chatDisplay.showOrDefer();
+                chatDisplay.window.webContents.send('stage-reference', text);
             }
+        });
+
+        // Composer unification: the com-ring renderer measures the bar
+        // anchor rect (same spot the embedded composer occupied — just
+        // below the document frame); main converts content coords to
+        // screen coords and re-wraps the float window around the strip.
+        ipcMain.on('float-geometry:set', (event, rect) => {
+            if (!rect || !this.isDocumentView || !this.window || this.window.isDestroyed()) {
+                return;
+            }
+            const chatDisplay = this.manager.getWindow('chatDisplay');
+            if (!chatDisplay || chatDisplay.window.isDestroyed()) {
+                return;
+            }
+            const { screen } = require('electron');
+            const contentBounds = this.window.getContentBounds();
+            const { height: screenHeight } = screen.getPrimaryDisplay().size;
+            const x = contentBounds.x + rect.x;
+            const y = contentBounds.y + rect.y;
+            // The bar grows downward into the strip below the frame; the
+            // window wraps the strip and stops at the screen bottom.
+            const height = Math.max(120, Math.min(240, screenHeight - y));
+            chatDisplay.setGeometry({ x, y, width: rect.width, height }, true);
         });
 
         ipcMain.on('ptt-start', async (event, pollKey) => {
@@ -377,24 +397,18 @@ class ComRingWindow extends BaseWindow {
             // apps (yield-on-blur already lets it stay up on focus loss).
             // Ring mode restores the overlay behavior.
             this.window.setAlwaysOnTop(false);
-            this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400);
+            this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400)
+                .then(() => this.requestFloatGeometry());
             this.isDocumentView = true;
 
-            // Stage 3 (document-view composer proposal): the composer now
-            // lives at the bottom of the document surface — hide the float
-            // and mirror its input state (draft + history) into the
-            // embedded composer. The z-order moveTop (#19 item 8) is
-            // obsolete: a hidden window stacks with nobody.
+            // Composer unification: the float is the ONLY input control.
+            // It stays available in document view — its window re-wraps
+            // just the bar strip below the document frame (see
+            // setFloatDocumentGeometry), and the renderer flips its bar
+            // layout via 'view-context'. The draft never moves.
             const chatDisplay = this.manager.getWindow('chatDisplay');
             if (chatDisplay) {
-                chatDisplay.exportComposerState().then((state) => {
-                    if (state && this.isDocumentView) {
-                        this.window.webContents.send('composer-state:from-ring', state);
-                    }
-                }).catch((err) => {
-                    Logger.log('ComRingWindow: composer state export failed:', err);
-                });
-                chatDisplay.window.hide();
+                chatDisplay.window.webContents.send('view-context', { mode: 'document' });
             }
 
         } else if (args.view === 'ring' && this.isDocumentView) {
@@ -417,22 +431,31 @@ class ComRingWindow extends BaseWindow {
                 this.window.setResizable(false);
                 this.window.setAlwaysOnTop(true);
                 this.isDocumentView = false;
+                // Composer unification: the float returns to ring bounds
+                // even when the revert arrives while hidden (next summon
+                // must not inherit document geometry).
+                const chatDisplay = this.manager.getWindow('chatDisplay');
+                if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                    chatDisplay.window.webContents.send('view-context', { mode: 'ring' });
+                    chatDisplay.restoreGeometry(false);
+                }
                 return;
             }
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
             this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse)
                 .then(() => {
-                    // Layered Tab return (A3b follow-up): the float summon
-                    // racing this switch gets eaten twice — showOrDefer's
-                    // document gate (isDocumentView was still true when
-                    // the relay ran) and this animation's own focus dance
-                    // (fixMouse hide/show steals OS focus back to the
-                    // ring). Once the surface has settled, restore the
-                    // typing state: show + focus the float so the
-                    // migrated draft is actually typable.
-                    if (this.isTypingMode) {
-                        const chatDisplay = this.manager.getWindow('chatDisplay');
-                        if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                    // Composer unification: the float returns to its
+                    // ring-mode bounds and layout.
+                    const chatDisplay = this.manager.getWindow('chatDisplay');
+                    if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                        chatDisplay.window.webContents.send('view-context', { mode: 'ring' });
+                        chatDisplay.restoreGeometry(true);
+                        // The ring resize animation's fixMouse hide/show
+                        // steals OS focus back to the ring: while typing
+                        // mode is on, give the float the focus back once
+                        // the surface has settled, so the preserved draft
+                        // is actually typable.
+                        if (this.isTypingMode) {
                             chatDisplay.window.show();
                             chatDisplay.window.focus();
                         }
@@ -443,6 +466,19 @@ class ComRingWindow extends BaseWindow {
             // always-on-top.
             this.window.setAlwaysOnTop(true);
             this.isDocumentView = false;
+        }
+    }
+
+    /**
+     * Composer unification: ask the com-ring renderer to measure the bar
+     * anchor (the spot the embedded composer occupied) — the reply on
+     * 'float-geometry:set' re-wraps the float window around the strip
+     * below the document frame. Sent AFTER the view animation settles:
+     * the anchor rect depends on the final window size.
+     */
+    requestFloatGeometry() {
+        if (this.window && !this.window.isDestroyed()) {
+            this.window.webContents.send('request-float-geometry');
         }
     }
 

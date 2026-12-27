@@ -380,8 +380,12 @@ async function appFirstInitializationTasks() {
                     // edit. Refocusing the ring here would leave the app
                     // keyboard-dead on that surface.
                     const chatDisplay = windowManager.getWindow('chatDisplay');
-                    if (chatDisplay && chatDisplay.isTypingMode &&
-                        !comRing.isDocumentView) {
+                    // Composer unification: typing mode pending means the
+                    // FLOAT has the caret — in every view (in document
+                    // view the float window sits in the strip below the
+                    // frame). Refocusing the ring here would leave the
+                    // app keyboard-dead on that surface.
+                    if (chatDisplay && chatDisplay.isTypingMode) {
                         chatDisplay.window.focus();
                         return;
                     }
@@ -399,13 +403,6 @@ async function appFirstInitializationTasks() {
                         comRing.window.setAlwaysOnTop(true);
                     }
                     comRing.focus();
-                    // Stage 3 (document-view composer proposal): typing
-                    // pending in document view — the caret belongs to the
-                    // embedded composer, not to a hidden floating bar.
-                    if (comRing.isDocumentView && chatDisplay &&
-                        chatDisplay.isTypingMode) {
-                        comRing.window.webContents.send('focus-document-composer');
-                    }
                     Logger.log('visibility-changed (active): focused comRing');
                 }
             }, 300);

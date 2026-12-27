@@ -115,9 +115,10 @@ class ChatDisplayWindow extends BaseWindow {
         this.setupEventHandlers();
         this.isTypingMode = false;
         this.pendingRestore = false;
-        // Composer state migration (stage 3): one-shot resolve for the
-        // pending input-state export pull.
-        this.composerStateResolve = null;
+        // Composer unification: the float's ring-mode bounds, captured at
+        // creation so view switches can restore them exactly.
+        this.defaultBounds = this.window.getBounds();
+        this.geometryAnimation = null;
 
         // #19: background STT/LLM completion must not pop this window up
         // on its own while the application is hidden (user switched to
@@ -165,33 +166,17 @@ class ChatDisplayWindow extends BaseWindow {
      * senders are view-gated in the com-ring renderer.
      */
     showOrDefer() {
-        if (this.isDocumentViewActive()) {
-            // Authoritative main-side gate (document-view composer proposal,
-            // stage 3): this window is ring-mode-only and the embedded
-            // composer owns the input surface in document view. The senders
-            // gate by the renderer's currentView, but the view switch is
-            // asynchronous (IPC + resize animation) — an event that crossed
-            // the switch must never pop the float over the document surface.
-            return;
-        }
+        // Composer unification: the float is the ONLY input control, in
+        // every view — the old document gate (defer while the document
+        // surface is active) is gone. The float window is re-geometried
+        // per view by the view-mode handler in ComRingWindow (it wraps
+        // just the bar strip in document mode), so summoning here can
+        // never cover the document frame.
         if (this.manager && !this.manager.isAnyVisible()) {
             this.pendingRestore = true;
             return;
         }
         this.show();
-    }
-
-    /**
-     * True while the ring window is expanded as a document view: the
-     * floating bar must stay hidden and every surface interaction routes
-     * to the embedded composer.
-     */
-    isDocumentViewActive() {
-        if (!this.manager) {
-            return false;
-        }
-        const comRing = this.manager.getWindow('comRing');
-        return !!(comRing && comRing.isDocumentView);
     }
 
     /**
@@ -202,14 +187,10 @@ class ChatDisplayWindow extends BaseWindow {
      * next question ready) applies — matching the uninterrupted flow.
      */
     restoreAfterBackgroundWork() {
-        if (this.isDocumentViewActive()) {
-            // Document view: the float stays hidden (ring-mode-only). The
-            // transcript already lives in this hidden renderer and the
-            // shared 'active' handler routes a pending review focus to the
-            // embedded composer (focus-document-composer); surfacing it
-            // again belongs to the next ring-mode restore.
-            return;
-        }
+        // Composer unification: no view gate here — the float is the
+        // input control in every view, so surfacing pending input is
+        // always correct (in document view its window sits in the strip
+        // below the frame).
         this.show();
         if (this.isTypingMode) {
             this.window.focus();
@@ -218,29 +199,58 @@ class ChatDisplayWindow extends BaseWindow {
     }
 
     /**
-     * Pull the floating bar's input state (history, draft stash, box
-     * content) for migration into the embedded document composer (stage 3
-     * of the document-view composer proposal). Round trip to the renderer:
-     * the state lives in the chat-display component. Resolves null on
-     * timeout — migration degrades to an empty composer, never blocks the
-     * view switch.
+     * True while the ring window is expanded as a document view. NOT a
+     * composer concern anymore (composer unification: the float is the
+     * input control in every view) — this gates RESPONSE-STREAM routing:
+     * answers render in the document surface's karaoke layer while it is
+     * active, not in the float.
      */
-    exportComposerState() {
-        this.send('composer-state:export');
-        return new Promise((resolve) => {
-            const timeout = setTimeout(() => {
-                if (this.composerStateResolve) {
-                    const pending = this.composerStateResolve;
-                    this.composerStateResolve = null;
-                    pending(null);
-                }
-            }, 750);
-            this.composerStateResolve = (state) => {
-                clearTimeout(timeout);
-                this.composerStateResolve = null;
-                resolve(state);
-            };
-        });
+    isDocumentViewActive() {
+        if (!this.manager) {
+            return false;
+        }
+        const comRing = this.manager.getWindow('comRing');
+        return !!(comRing && comRing.isDocumentView);
+    }
+
+    /**
+     * Composer unification: re-wrap the float window around the bar
+     * strip below the document frame (document view) or back to the
+     * ring-mode bounds. Animated so the bar glides between spots
+     * instead of teleporting.
+     */
+    setGeometry(targetBounds, animate) {
+        if (!this.window || this.window.isDestroyed()) return;
+        if (!animate) {
+            this.window.setBounds(targetBounds, false);
+            return;
+        }
+        if (this.geometryAnimation) {
+            clearInterval(this.geometryAnimation);
+            this.geometryAnimation = null;
+        }
+        const startBounds = this.window.getBounds();
+        const startTime = Date.now();
+        const duration = 300;
+        this.geometryAnimation = setInterval(() => {
+            const progress = Math.min((Date.now() - startTime) / duration, 1);
+            const eased = 1 - Math.pow(1 - progress, 3);
+            this.window.setBounds({
+                x: Math.round(startBounds.x + (targetBounds.x - startBounds.x) * eased),
+                y: Math.round(startBounds.y + (targetBounds.y - startBounds.y) * eased),
+                width: Math.round(startBounds.width + (targetBounds.width - startBounds.width) * eased),
+                height: Math.round(startBounds.height + (targetBounds.height - startBounds.height) * eased),
+            }, false);
+            if (progress >= 1) {
+                clearInterval(this.geometryAnimation);
+                this.geometryAnimation = null;
+                this.window.setBounds(targetBounds, false);
+            }
+        }, 16);
+    }
+
+    restoreGeometry(animate) {
+        this.setGeometry(this.defaultBounds, animate);
     }
 
     /**
@@ -393,16 +403,6 @@ class ChatDisplayWindow extends BaseWindow {
             const comRing = this.manager.getWindow('comRing');
             if (comRing) {
                 comRing.window.webContents.send('draft-stashed');
-            }
-        });
-
-        // Composer state migration (document-view composer proposal,
-        // stage 3): the renderer answers the export pull — the seam is
-        // one-directional (float → document on view entry); there is no
-        // draft migration back out of the document surface.
-        ipcMain.on('composer-state:export', (event, state) => {
-            if (this.composerStateResolve) {
-                this.composerStateResolve(state);
             }
         });
 

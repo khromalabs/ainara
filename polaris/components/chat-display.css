@@ -43,6 +43,20 @@
     pointer-events: auto;
 }
 
+/* Composer unification: in document view the float WINDOW is re-wrapped
+ * by main around the bar strip below the document frame (same spot the
+ * embedded composer occupied — window top = bar top, window width =
+ * column width minus 30px). The bar fills the window from its top edge
+ * and grows downward, exactly like the embedded composer did. The bar's
+ * own styling is untouched: same input, same spot, one implementation. */
+.typing-container.document-mode {
+    top: 0;
+    bottom: auto;
+    left: 0;
+    width: 100%;
+    transform: none;
+}
+
 .typing-area {
     width: 100%;
     /* Right padding reserves room for the inline clear button */

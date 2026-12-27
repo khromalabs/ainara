@@ -36,14 +36,12 @@
     <template id="document-view-template">
         <div class="document-container">
         </div>
-        <div class="composer">
-            <textarea class="composer-input" rows="1"
-                placeholder="Type a message"></textarea>
-            <!-- Clear button after the textarea: :placeholder-shown sibling
-                 selector reveals it only when there is text to clear
-                 (browser text-field convention, same as the float). -->
-            <button class="composer-clear" title="Clear draft" aria-label="Clear draft">✕</button>
-        </div>
+        <!-- Composer unification: the input control is the floating bar
+             (chat-display). This invisible anchor marks the spot the old
+             embedded composer occupied — just below the document frame,
+             column width minus 30px — so main can re-wrap the float
+             window around exactly that strip in document view. -->
+        <div class="composer-anchor"></div>
     </template>
 
     <com-ring></com-ring>

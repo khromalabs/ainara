@@ -129,6 +129,9 @@ class ChatDisplay extends BaseComponent {
                     this.messageHistory.push(text);
                     this.historyIndex = this.messageHistory.length;
                     this.stashedDraft = null; // draft became a history entry
+                    // The staged reference is part of the message now —
+                    // the framework's span ends with the send.
+                    this.invalidateStagedReference();
                     this.addMessage(text, 1, false);
                     console.log("SENDING process-typed-message");
                     ipcRenderer.send('process-typed-message', text);
@@ -166,6 +169,9 @@ class ChatDisplay extends BaseComponent {
                     }
                     this.historyIndex--;
                     this.textInput.value = this.messageHistory[this.historyIndex];
+                    // History recall replaces the draft wholesale — staging
+                    // yields when the span no longer holds the reference.
+                    this.invalidateStagedReference();
                     this.textInput.selectionStart = this.textInput.selectionEnd = this.textInput.value.length;
                     this.autoResizeTextArea();
                 }
@@ -252,6 +258,65 @@ class ChatDisplay extends BaseComponent {
         this.historyIndex = this.messageHistory.length;
         input.selectionStart = input.selectionEnd = input.value.length;
         this.autoResizeTextArea();
+    }
+
+    /**
+     * Stage a file-browser reference into the draft (terminal pick),
+     * summoning typing mode with focus. ONE span holds the reference:
+     * re-picking replaces it if the user left it intact; user-edited
+     * text is never touched. Ported from the embedded document composer
+     * (composer-unification: the float is the only input surface).
+     */
+    stageReference(text) {
+        if (!text) {
+            return;
+        }
+        this.validateStagedSpan();
+        const input = this.textInput;
+        const value = input.value;
+        let start;
+        let end;
+        if (this.stagedSpan) {
+            start = this.stagedSpan.start;
+            end = this.stagedSpan.end;
+        } else {
+            start = value.length;
+            end = value.length;
+        }
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        input.value = before + lead + text + after;
+        this.stagedSpan = {
+            start: before.length + lead.length,
+            end: before.length + lead.length + text.length,
+        };
+        this.stagedRef = text;
+        this.autoResizeTextArea();
+        input.focus();
+    }
+
+    /**
+     * The staged span is the framework's, but the draft is the user's:
+     * the moment the span no longer holds the staged reference
+     * (hand-edited around or over it, history recall), staging yields.
+     */
+    validateStagedSpan() {
+        if (!this.stagedSpan || this.stagedRef === null || this.stagedRef === undefined) {
+            return;
+        }
+        const current = this.textInput.value.slice(
+            this.stagedSpan.start,
+            this.stagedSpan.end
+        );
+        if (current !== this.stagedRef) {
+            this.invalidateStagedReference();
+        }
+    }
+
+    invalidateStagedReference() {
+        this.stagedSpan = null;
+        this.stagedRef = null;
     }
 
     cleanupState() {
@@ -432,6 +497,29 @@ class ChatDisplay extends BaseComponent {
                     this.enterTypingMode();
                 });
 
+                // Composer unification (composer-unification proposal): the
+                // float is the ONLY input control. View switches just tell
+                // it which layout to wear — the window itself is re-geometried
+                // by main (set-view-mode → float-geometry), so this is a
+                // pure CSS class flip. The draft never moves.
+                ipcRenderer.on('view-context', (event, ctx) => {
+                    const container = this.shadowRoot.querySelector('.typing-container');
+                    if (container) {
+                        container.classList.toggle('document-mode', !!(ctx && ctx.mode === 'document'));
+                    }
+                });
+
+                // Staged references (file/cwd terminal picks): ONE span in
+                // the draft holds the reference; re-picking replaces it if
+                // intact, user-edited text is never touched. Summoned into
+                // typing mode with focus — same gesture the embedded
+                // composer served before unification.
+                ipcRenderer.on('stage-reference', (event, text) => {
+                    if (!text) return;
+                    this.enterTypingMode();
+                    this.stageReference(text);
+                });
+
                 ipcRenderer.on('exit-typing-mode', () => {
                     console.log('ChatDisplay: Exiting typing mode');
                     this.exitTypingMode();
@@ -442,47 +530,6 @@ class ChatDisplay extends BaseComponent {
                     // while the app was hidden and the user returned with a
                     // review decision pending (typing mode).
                     this.textInput.focus();
-                });
-
-                // Composer state migration (document-view composer proposal,
-                // stage 3): the floating bar exports its input state when
-                // the view enters document mode — the embedded composer
-                // adopts it. The reverse direction was removed: Esc/Tab
-                // leaving document view abandon the embedded draft, they
-                // never migrate it back into the float.
-                ipcRenderer.on('composer-state:export', () => {
-                    ipcRenderer.send('composer-state:export', {
-                        messageHistory: this.messageHistory,
-                        historyIndex: this.historyIndex,
-                        stashedDraft: this.stashedDraft,
-                        draft: this.textInput.value,
-                        // Live-draft flag (A3b seam): a typing float's draft
-                        // is adopted VISIBLY by the document composer; a
-                        // non-typing one is only a stash.
-                        typing: this.isTypingMode,
-                    });
-                });
-
-                // Document → ring half of the composer-state seam (A3b
-                // follow-up): the document surface's draft arrives when the
-                // view returns to the ring — adopt its history/stash and
-                // put its live text INTO the box. The float re-enters
-                // typing mode via the 'typing-key-pressed' that follows
-                // (sent by com-ring after the export).
-                ipcRenderer.on('composer-state:import', (event, state) => {
-                    if (!state || typeof state !== 'object') return;
-                    if (Array.isArray(state.messageHistory)) {
-                        this.messageHistory = state.messageHistory;
-                    }
-                    if (typeof state.historyIndex === 'number') {
-                        this.historyIndex = state.historyIndex;
-                    }
-                    if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
-                        this.stashedDraft = state.stashedDraft;
-                    }
-                    if (typeof state.draft === 'string' && state.draft) {
-                        this.textInput.value = state.draft;
-                    }
                 });
 
                 ipcRenderer.on('hide', () => {
@@ -538,9 +585,9 @@ class ChatDisplay extends BaseComponent {
                         // the navigation just moved to (#19).
                         this.historyIndex = this.messageHistory.length;
                     }
-                    // Empty key = open only (composer-state migration):
-                    // the draft already landed via 'composer-state:import'
-                    // — injecting '' over it would wipe it.
+                    // Empty key = open only (openComposerWithText('')):
+                    // injecting '' would wipe any draft the box already
+                    // holds — the summon must just show and focus it.
                     this.autoResizeTextArea();
                     this.textInput.focus();
                 });

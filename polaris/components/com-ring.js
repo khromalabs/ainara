@@ -585,13 +585,8 @@ class ComRing extends BaseComponent {
 
             this.exitTypingMode();
 
-            // Layered Esc, hide layer (A3b follow-up): hide is not
-            // dismissal — an open document composer closes with its draft
-            // PRESERVED (no migration, no float summon): F1 returns with
-            // the input control gone, text intact.
-            if (this.currentView === 'document' && this.documentView.composerTyping) {
-                this.documentView.composerClose({ preserveDraft: true });
-            }
+            // Composer unification: no embedded composer to close here —
+            // the float's own hide path preserves its draft.
 
             // TODO Unsure about what to do here
             // if (!this.onAnimation &&
@@ -664,19 +659,16 @@ class ComRing extends BaseComponent {
             console.log('ComRing: Typing mode changed to', isTypingMode);
             // Re-sync the synchronous local mirror from the main-process
             // broadcast: covers typing sessions ended from another surface
-            // (ChatDisplayWindow blur reset, document-view composerClose).
+            // (ChatDisplayWindow blur reset).
             this.isTypingMode = isTypingMode;
             this.fsm.setTypingMode(isTypingMode);
             // Update UI based on typing mode
             this.circle.style.opacity = isTypingMode ? '0.3' : '1';
         });
 
-        // Composer state migration, document→ring half (stage 3): the
-        // floating bar's input state arrives here when the view enters
-        // document mode; the embedded composer adopts it.
-        ipcRenderer.on('composer-state:from-ring', (event, state) => {
-            this.documentView.composerImportState(state);
-        });
+        // Composer state migration, document→ring half (stage 3): REMOVED
+        // with the composer unification — the float never surrenders its
+        // state, so there is nothing to adopt on view entry.
 
         // Layered Tab (A3b follow-up): the floating bar holds keyboard
         // focus while typing in ring mode, so the com-ring window never
@@ -686,13 +678,19 @@ class ComRing extends BaseComponent {
             await this.handleTabSwitch();
         });
 
-        // Deferred-restore focus (stage 3): background work landed while
-        // the app was hidden and the user returned with typing mode
-        // pending — the document surface keeps the focus, and its own
-        // composer gets the caret (the floating-bar focus-pending-input
-        // path is ring-mode only).
-        ipcRenderer.on('focus-document-composer', () => {
-            this.documentView.composerFocus();
+        // Composer unification: measure the bar anchor — the exact spot
+        // the embedded composer occupied (just below the document frame,
+        // column width minus 30px). Main converts content coords to
+        // screen coords and re-wraps the float window around that strip.
+        ipcRenderer.on('request-float-geometry', () => {
+            const anchor = this.documentView.shadowRoot.querySelector('.composer-anchor');
+            if (!anchor) return;
+            const rect = anchor.getBoundingClientRect();
+            ipcRenderer.send('float-geometry:set', {
+                x: Math.round(rect.left),
+                y: Math.round(rect.top),
+                width: Math.round(rect.width),
+            });
         });
 
         // Late stream chunks that crossed the view switch (document-view
@@ -744,14 +742,6 @@ class ComRing extends BaseComponent {
             }
         });
 
-        // The embedded composer is anchored just BELOW the document frame
-        // and grows downward into the ring strip: while it is active the
-        // ring is not relevant, so it fades out and yields the strip;
-        // closing the composer hands the strip back.
-        this.documentView.addEventListener('documentview-composer-toggled', (e) => {
-            this.ringContainer.classList.toggle('composer-active', !!e.detail.active);
-        });
-
         // Skill panels can ask to close themselves (#28): a panel iframe
         // posts {type: 'ainara:close-documents'} to its parent and we close
         // only the sender's document — other open panels are left alone.
@@ -800,24 +790,23 @@ class ComRing extends BaseComponent {
                 this.navigateFileBrowser(path);
                 return;
             }
-            // Terminal pick: stage into the embedded composer (stage 3
-            // of the document-view composer proposal — the composer lives
-            // in this surface now) and summon typing mode with focus; the
-            // user is done picking and will want to type around the
-            // reference. The view stays: the browser dissolves by the
-            // user's hand, not by the pick.
-            this.documentView.composerStageReference(`${path} `);
+            // Terminal pick: stage the reference into the float — the one
+            // input control (composer unification) — and summon typing
+            // mode with focus; the user is done picking and will want to
+            // type around the reference. The view stays: the browser
+            // dissolves by the user's hand, not by the pick.
+            ipcRenderer.send('stage-reference', `${path} `);
         });
 
         // Current-directory chip ('pick where I am'): the terminal
-        // action for directories — same staging into the embedded
-        // composer as a file pick (stage 3).
+        // action for directories — same staging into the float as a
+        // file pick.
         this.documentView.addEventListener('documentview-cwd-pick', (e) => {
             const { path } = e.detail || {};
             if (!path) {
                 return;
             }
-            this.documentView.composerStageReference(`${path} `);
+            ipcRenderer.send('stage-reference', `${path} `);
         });
 
         // Escape-dismissal (#26): the offer is already dissolved client-
@@ -981,20 +970,9 @@ class ComRing extends BaseComponent {
             }
 
             if (this.currentView === 'document' && event.key === this.config.get('shortcuts.hide', 'Escape')) {
-                // Embedded composer (stage 3): Esc while typing in the
-                // surface's own composer closes it, abandoning the draft —
-                // and it must do so even with an exchange in flight: typing
-                // Esc is an EDIT gesture, not a playback-axis one (the
-                // stream keeps flowing underneath; Ctrl+C remains the run
-                // stopper, and the mute/hold gesture is reachable again on
-                // the next Esc once the composer is closed). The view
-                // switch waits for a second Esc.
-                if (!event.repeat && this.documentView.composerTyping) {
-                    this.documentView.composerClose();
-                    event.preventDefault();
-                    event.stopPropagation();
-                    return;
-                }
+                // Composer unification: the composer layer lives in the
+                // float now — this branch only owns the view-level Esc
+                // (exchange mute gesture, view switch on second press).
                 if (this.state.isProcessingLLM || this.isProcessingMessage || this.messageQueue.length > 0) {
                     this.onEscapeDuringExchange(event);
                 } else if (!event.repeat) {
@@ -1588,12 +1566,10 @@ class ComRing extends BaseComponent {
      */
     async sendDictationToComposer(text) {
         if (!this.fsm.isIdle()) this.fsm.toIdle();
-        if (this.currentView === 'document' && this.documentView) {
-            this.documentView.composerAppendDictation(text);
-        } else {
-            ipcRenderer.send('stt-phrase', text);
-            ipcRenderer.send('focus-chat-display');
-        }
+        // Composer unification: dictation always lands in the float —
+        // the one input control, whatever view is behind it.
+        ipcRenderer.send('stt-phrase', text);
+        ipcRenderer.send('focus-chat-display');
         this.state.isAwaitingResponse = false;
         this.circle.classList.remove('awaiting');
     }
@@ -1963,29 +1939,21 @@ class ComRing extends BaseComponent {
         await ipcRenderer.invoke('set-typing-mode-state', true);
         // Update UI
         this.circle.style.opacity = '0.4';
-        // Document-view composer proposal, stage 3: in document view the
-        // input UI is the embedded composer — the floating bar stays
-        // hidden (ChatDisplayWindow is ring-mode-only now).
-        if (this.currentView === 'document' && this.documentView) {
-            await this.documentView.composerOpen();
-        } else {
-            ipcRenderer.send('enter-typing-mode');
-        }
+        // Composer unification: the float is the ONLY input control, in
+        // every view — typing always opens the floating bar (main
+        // re-wraps its window around the document frame's bar strip when
+        // document view is active).
+        ipcRenderer.send('enter-typing-mode');
     }
 
     /**
-     * Open the input surface for a review/summons payload (stage 3):
-     * document view routes the text into the embedded composer; ring mode
-     * keeps the floating-bar relay (typing-key-pressed + focus grab).
+     * Open the input surface for a review/summons payload: always the
+     // floating bar now (composer unification — one input control).
      */
     async openComposerWithText(text) {
         await this.enterTypingMode();
-        if (this.currentView === 'document' && this.documentView) {
-            this.documentView.composerReceiveText(text);
-        } else {
-            ipcRenderer.send('typing-key-pressed', text);
-            ipcRenderer.send('focus-chat-display');
-        }
+        ipcRenderer.send('typing-key-pressed', text);
+        ipcRenderer.send('focus-chat-display');
     }
 
     async exitTypingMode() {
@@ -2799,43 +2767,13 @@ Visit our project site at: https://ainara.app
         // made the setView guard swallow every later code-block switch
         // (document view never appeared from the ring again).
         this.docFormat = 'text';
-        let migratedState = null;
-        // Leaving document view no longer abandons the embedded
-        // composer's draft: with a live draft the composer exports its
-        // state first and the floating bar adopts it (Tab/Esc are
-        // migrations now). The composer still closes here — its text
-        // moved, not vanished. The close MUST settle (its
-        // set-typing-mode-state(false) invoke) before the float re-enters
-        // typing mode below, or the two states race and the migrated
-        // draft lands in a float that immediately hides again.
-        if (this.documentView.composerTyping) {
-            migratedState = this.documentView.composerInput.value
-                ? this.documentView.composerExportState()
-                : null;
-            await this.documentView.composerClose();
-        }
+        // Composer unification: no migration block — the float never
+        // surrendered its draft in the first place, so leaving document
+        // view is a pure surface switch.
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });
         this.documentView.hide();
-
-        // The summon IPCs go AFTER 'set-view-mode' (A3b seam fix):
-        // showOrDefer's document gate reads main's isDocumentView flag,
-        // and an event that crosses the switch is deferred BY DESIGN —
-        // summoning first left the migrated draft in a float that never
-        // showed (typing dead until a blur/STT reset). Ordering the
-        // summon last makes the gate pass; the animation-end refocus in
-        // ComRingWindow covers the resize animation's focus steal.
-        if (migratedState) {
-            ipcRenderer.send('composer-state:return', migratedState);
-            // Re-enter typing mode in the float with the migrated
-            // text: the import lands first (IPC order), then this
-            // summons the float — 'typing-key-pressed' is the whole
-            // re-entry path (showOrDefer, enterTypingMode, focus).
-            // Empty key = open only: the handler must not inject it
-            // over the imported draft.
-            ipcRenderer.send('typing-key-pressed', '');
-        }
         })();
     }
 
