@@ -420,7 +420,24 @@ class ComRingWindow extends BaseWindow {
                 return;
             }
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
-            this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
+            this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse)
+                .then(() => {
+                    // Layered Tab return (A3b follow-up): the float summon
+                    // racing this switch gets eaten twice — showOrDefer's
+                    // document gate (isDocumentView was still true when
+                    // the relay ran) and this animation's own focus dance
+                    // (fixMouse hide/show steals OS focus back to the
+                    // ring). Once the surface has settled, restore the
+                    // typing state: show + focus the float so the
+                    // migrated draft is actually typable.
+                    if (this.isTypingMode) {
+                        const chatDisplay = this.manager.getWindow('chatDisplay');
+                        if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                            chatDisplay.window.show();
+                            chatDisplay.window.focus();
+                        }
+                    }
+                });
             this.window.setResizable(false);
             // Ring mode is the ambient overlay again: restore
             // always-on-top.

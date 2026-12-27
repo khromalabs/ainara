@@ -73,12 +73,12 @@
 
 /* Layered Esc, hold-to-discard arming (framework/esc-guard.js): while
  * armed, the focus glow fades white -> red over exactly the guard's
- * hold window — 2s, keep in sync with EscGuard's holdMs default.
+ * hold window — 1s, keep in sync with EscGuard's holdMs default.
  * Releasing mid-fade snaps back to white (the transition only exists
  * while armed, so the disarm is instant: cancelled = immediately
  * harmless again). */
 .typing-area.esc-arming:focus {
-    transition: box-shadow 2s ease;
+    transition: box-shadow 1s ease;
     box-shadow: 0 0 10px rgba(255, 82, 82, 0.85),
                 0 0 22px rgba(255, 82, 82, 0.3);
 }

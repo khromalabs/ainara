@@ -21,7 +21,8 @@
  *     destroy. The surface arms a visual during the hold (the input
  *     glow fades white -> red over exactly holdMs — keep the CSS
  *     transition duration in sync with holdMs) and releasing mid-fade
- *     snaps back harmlessly.
+ *     snaps back harmlessly. (Rubén's tuning, 2026-12-27: 1s — 2s
+ *     read as sluggish for a daily gesture.)
  *
  * Escape keydown auto-repeats while held (~30/s): down() is
  * repeat-safe by construction (the arming timer doubles as the
@@ -49,7 +50,7 @@ class EscGuard {
      *                               draft (Esc tap on a real draft)
      */
     constructor(opts = {}) {
-        this.holdMs = typeof opts.holdMs === 'number' ? opts.holdMs : 2000;
+        this.holdMs = typeof opts.holdMs === 'number' ? opts.holdMs : 1000;
         this.minChars = typeof opts.minChars === 'number' ? opts.minChars : 3;
         this.onArm = opts.onArm || (() => {});
         this.onDisarm = opts.onDisarm || (() => {});

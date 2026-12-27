@@ -2799,6 +2799,7 @@ Visit our project site at: https://ainara.app
         // made the setView guard swallow every later code-block switch
         // (document view never appeared from the ring again).
         this.docFormat = 'text';
+        let migratedState = null;
         // Leaving document view no longer abandons the embedded
         // composer's draft: with a live draft the composer exports its
         // state first and the floating bar adopts it (Tab/Esc are
@@ -2808,25 +2809,33 @@ Visit our project site at: https://ainara.app
         // typing mode below, or the two states race and the migrated
         // draft lands in a float that immediately hides again.
         if (this.documentView.composerTyping) {
-            const exportedState = this.documentView.composerInput.value
+            migratedState = this.documentView.composerInput.value
                 ? this.documentView.composerExportState()
                 : null;
             await this.documentView.composerClose();
-            if (exportedState) {
-                ipcRenderer.send('composer-state:return', exportedState);
-                // Re-enter typing mode in the float with the migrated
-                // text: the import lands first (IPC order), then this
-                // summons the float — 'typing-key-pressed' is the whole
-                // re-entry path (showOrDefer, enterTypingMode, focus).
-                // Empty key = open only: the handler must not inject it
-                // over the imported draft.
-                ipcRenderer.send('typing-key-pressed', '');
-            }
         }
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });
         this.documentView.hide();
+
+        // The summon IPCs go AFTER 'set-view-mode' (A3b seam fix):
+        // showOrDefer's document gate reads main's isDocumentView flag,
+        // and an event that crosses the switch is deferred BY DESIGN —
+        // summoning first left the migrated draft in a float that never
+        // showed (typing dead until a blur/STT reset). Ordering the
+        // summon last makes the gate pass; the animation-end refocus in
+        // ComRingWindow covers the resize animation's focus steal.
+        if (migratedState) {
+            ipcRenderer.send('composer-state:return', migratedState);
+            // Re-enter typing mode in the float with the migrated
+            // text: the import lands first (IPC order), then this
+            // summons the float — 'typing-key-pressed' is the whole
+            // re-entry path (showOrDefer, enterTypingMode, focus).
+            // Empty key = open only: the handler must not inject it
+            // over the imported draft.
+            ipcRenderer.send('typing-key-pressed', '');
+        }
         })();
     }
 

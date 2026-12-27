@@ -90,9 +90,9 @@
 
 /* Layered Esc, hold-to-discard arming (framework/esc-guard.js): a red
  * glow fades in over the composer bar across the guard's hold window
- * (2s, same as the float's arming fade). Release mid-fade snaps back. */
+ * (1s, same as the float's arming fade). Release mid-fade snaps back. */
 .composer-input.esc-arming {
-    transition: box-shadow 2s ease;
+    transition: box-shadow 1s ease;
     box-shadow: 0 0 12px rgba(255, 82, 82, 0.7);
 }
 
