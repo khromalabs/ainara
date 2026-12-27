@@ -172,9 +172,13 @@ class ComRing extends BaseComponent {
             this.lastMessageTimestamp = null;
 
             // Setup keyboard shortcut configuration
-            this.triggerKey = this.config.get('shortcuts.trigger', 'Space');
+            // The show key doubles as push-to-talk (stt-pipeline-rework
+            // A3a/A3b): hidden it summons the UI, while visible it is
+            // hold-to-talk (dictating into a draft included). There is no
+            // separate PTT key anymore — the legacy `shortcuts.trigger`
+            // config key is inert.
             this.showKey = this.config.get('shortcuts.show', 'F1');
-            console.log('ComRing: Keyboard shortcuts initialized:', { trigger: this.triggerKey });
+            console.log('ComRing: Keyboard shortcuts initialized:', { show: this.showKey });
 
             this.stt = new WhisperSTT();
             console.log('ComRing: WhisperSTT initialized');
@@ -1053,25 +1057,14 @@ class ComRing extends BaseComponent {
                 }
 
                 // console.log('ComRing: key detected: ' + event.key);
-                // A trigger key pressed INSIDE an editable (the embedded
-                // composer, the file filter) is text, never PTT — even if
-                // every state source somehow says "not typing". Same
-                // composed-path scan the any-letter summons branch uses.
-                const inSurfaceEditable = eventPath.some((el) =>
-                    el && (
-                        (el.tagName && /^(INPUT|TEXTAREA)$/i.test(el.tagName))
-                        || el.isContentEditable
-                    )
-                );
-                if (!isTypingMode && !inSurfaceEditable && event.code === this.triggerKey) {
-                    this.state.keyPressed = true;
-                    // VoiceFSM admission (A3a): the FSM decides, not a
-                    // local flag mirror
-                    if (this.fsm.canListen()) {
-                        console.log('ComRing: Shortcut detected - starting recording');
-                        this.startRecording('ptt');
-                    }
-                } else if (
+                // Space is text now: the show key (hidden → summon,
+                // visible → hold-to-talk) is the only voice trigger, and
+                // it is routed from the main-process global-shortcut
+                // callback ('trigger-key-press'), never from renderer
+                // keydowns. Removing the old triggerKey branch also stops
+                // Space from starting stray recordings when the ring is
+                // visible but unfocused.
+                if (
                     !isTypingMode &&
                     !this.state.isRecording &&
                     !event.ctrlKey &&
@@ -1124,18 +1117,15 @@ class ComRing extends BaseComponent {
 
 
         document.addEventListener('keyup', (event) => {
-            // console.log("keyup");
             // Releasing Escape cancels a pending hold-to-interrupt (#19 item 3)
             if (event.key === this.config.get('shortcuts.hide', 'Escape')) {
                 this.clearEscapeHold();
             }
-            // If we were recording and the modifier key was released
-            if (this.state.isRecording &&
-                event.code === this.triggerKey) {
-                console.log('ComRing: stopping recording');
-                this.state.keyPressed = false;
-                this.stopRecording();
-            }
+            // NOTE: the old trigger-key keyup branch is gone — the show
+            // key is the only PTT trigger and its releases never reach
+            // the renderer as keyups (the global shortcut swallows them);
+            // the OS key watch forces the stop instead. Any hold flag
+            // left over is cleared in stopRecording().
         });
 
         // Handle click outside
@@ -2497,8 +2487,7 @@ class ComRing extends BaseComponent {
 // - **/refresh**: Refresh the frontend application.
         const helpContent = `
 ### Keyboard Shortcuts
-- **${this.showKey}**: Show the UI interface (Also clicking on tray icon).
-- **${this.triggerKey}**: Hold to record your voice.
+- **${this.showKey}**: Show the UI (when hidden) · Hold to record your voice (when the UI is up).
 - **Tab**: Toggle between Ring and Document Mode chat history view.
 - **Escape**: Abort current action, hide Polaris, in document view exit view."
 - **ArrowUp** / **ArrowDown**: Navigate command history in typing mode.

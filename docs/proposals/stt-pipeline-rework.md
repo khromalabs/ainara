@@ -455,7 +455,10 @@ Regressions stay bisectable.
   avoid re-transcription), **✕ button clears** the draft, **Esc hides
   and preserves** it (reappears on reopen), mid-turn typing accepted
   (stall is fine; Phase C's correction pass must skip edited turns).
-  Shipped: `stt-phrase` dictation channel appends into the draft via
+  **Space retired as a voice trigger** (follow-up): the show key is the
+  only PTT key — hidden it summons, visible it is hold-to-talk; the
+  separate `shortcuts.trigger` config key and its wizard field are
+  removed (legacy config values inert). Shipped: `stt-phrase` dictation channel appends into the draft via
   the shared join rules (`framework/dictation-join.js`: spacing,
   capitalize-after-sentence; both composer surfaces — floating bar and
   document composer — accumulate), `typing-key-pressed` keeps serving

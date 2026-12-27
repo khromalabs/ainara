@@ -98,7 +98,10 @@ let appReady = false;
 let docsSites = [];
 
 const shortcutKey = config.get('shortcuts.show', 'F1');
-const triggerKey = config.get('shortcuts.trigger', 'Space');
+// NOTE: `shortcuts.trigger` is retired — the show key doubles as
+// push-to-talk (summon when hidden, hold-to-talk when visible), so
+// there is no separate trigger key anymore. Legacy config values for
+// it are inert.
 const hideKey = config.get('shortcuts.hide', 'Escape');
 const myEmitter = new EventEmitter();
 
@@ -634,7 +637,7 @@ function checkFirstRunTasks() {
     if (config.get('setup.firstLaunch', true)) {
         const notification2 = new Notification({
             title: 'Ainara AI',
-            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it and enter in background mode, ${triggerKey} to push-to-talk to Ainara`,
+            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it. Hold ${shortcutKey} while the UI is up to push-to-talk.`,
             icon: path.join(__dirname, 'assets/icon.png')  // Use your app icon
         });
         notification2.on('click', () => windowManager.showAll());  // Click notification to show UI

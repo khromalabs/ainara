@@ -278,7 +278,10 @@ class ComRingWindow extends BaseWindow {
                 + 'relying on keyup events only');
             return;
         }
-        const triggerKey = pollKey || this.config.get('shortcuts.trigger', 'Space');
+        // No separate PTT key exists anymore (the show key doubles as
+        // push-to-talk); the fallback polls the show key. Recordings
+        // started via 'trigger-key-press' always pass the held key.
+        const triggerKey = pollKey || this.config.get('shortcuts.show', 'F1');
         const pollMs = 250;
         const armTimeoutPolls = 4; // 1s to observe the key down, else untrust
         // Immediate first poll: arm without waiting for the first interval
