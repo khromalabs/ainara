@@ -92,6 +92,13 @@ class ChatDisplay extends BaseComponent {
     };
 
     async enterTypingMode() {
+        // Idempotent single entry (A3b seam fix): the previous mirror
+        // check lived in the CALLERS, and a stale-true mirror skipped
+        // entry entirely - leaving the visible float with NO keydown
+        // handler (Esc and Tab dead). Entry is now unconditional-safe:
+        // an active session is a no-op, anything else re-attaches.
+        if (this.keydownHandler) return;
+
         // Set state in window first
         await this.ipcRenderer.invoke('set-typing-mode-state', true);
 
@@ -136,6 +143,14 @@ class ChatDisplay extends BaseComponent {
                 // destroys work by accident anymore.
                 e.preventDefault();
                 this.escGuard.down(this.textInput.value);
+            } else if (e.key === 'Tab') {
+                // Surface switch (layered model, A3b follow-up): the float
+                // holds keyboard focus while typing, so the com-ring
+                // window never sees Tab — request the switch through main;
+                // com-ring owns the view logic (and the draft migrates
+                // via the composer-state seam on the way).
+                e.preventDefault();
+                ipcRenderer.send('composer-tab-switch');
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (this.historyIndex > 0) {
@@ -197,6 +212,10 @@ class ChatDisplay extends BaseComponent {
         // A close for other reasons (send, ✕, hide) must abort any
         // pending hold-to-discard arm without re-closing.
         this.escGuard.cancel();
+        // Mirror the authoritative exit directly (the broadcast may be
+        // skipped when main already believed the state): a stale-true
+        // mirror here would make later entry paths skip handler setup.
+        this.isTypingMode = false;
 
         // Set state in window first
         await this.ipcRenderer.invoke('set-typing-mode-state', false);
@@ -495,29 +514,33 @@ class ChatDisplay extends BaseComponent {
 
                 ipcRenderer.on('typing-key-pressed', async (event, key) => {
                     console.log('ChatDisplay: Received typing key:', key);
-                    if (!this.isTypingMode) {
-                        await this.enterTypingMode();
-                        if (key == "ArrowUp" || key == "ArrowDown") {
-                            await this.keydownHandler({
-                                key: key, preventDefault: () => {}
-                            });
-                        } else if (key) {
-                            this.textInput.value = key;
-                            // Injected text (transcription or first keystroke)
-                            // is a fresh draft at the end of the history:
-                            // re-anchor the navigation index so ArrowUp stashes
-                            // it instead of navigating from a stale position.
-                            // Only for text: arrow keys must keep the position
-                            // the navigation just moved to (#19).
-                            this.historyIndex = this.messageHistory.length;
-                        }
-                        // Empty key = open only (composer-state migration):
-                        // the draft already landed via 'composer-state:import'
-                        // — injecting '' over it would wipe it.
+                    // Idempotent entry FIRST (handlers guaranteed), then
+                    // the injection semantics: a fresh entry replaces the
+                    // box, an already-open one appends (mirror may be
+                    // stale — keydownHandler is the truth).
+                    const wasTyping = !!this.keydownHandler;
+                    await this.enterTypingMode();
+                    if (key == "ArrowUp" || key == "ArrowDown") {
+                        await this.keydownHandler({
+                            key: key, preventDefault: () => {}
+                        });
                     } else if (key) {
-                        this.textInput.value += key;
+                        if (wasTyping) {
+                            this.textInput.value += key;
+                        } else {
+                            this.textInput.value = key;
+                        }
+                        // Injected text (transcription or first keystroke)
+                        // is a fresh draft at the end of the history:
+                        // re-anchor the navigation index so ArrowUp stashes
+                        // it instead of navigating from a stale position.
+                        // Only for text: arrow keys must keep the position
+                        // the navigation just moved to (#19).
                         this.historyIndex = this.messageHistory.length;
                     }
+                    // Empty key = open only (composer-state migration):
+                    // the draft already landed via 'composer-state:import'
+                    // — injecting '' over it would wipe it.
                     this.autoResizeTextArea();
                     this.textInput.focus();
                 });
@@ -526,10 +549,11 @@ class ChatDisplay extends BaseComponent {
                     // A3b accumulator (stt-pipeline-rework §5.3): dictation
                     // has its own channel — typing-key-pressed keeps
                     // serving only actual keystrokes and arrow navigation.
+                    // enterTypingMode is idempotent — call it
+                    // unconditionally so the handlers exist no matter
+                    // which surface turned typing mode on.
                     console.log('ChatDisplay: dictation phrase received');
-                    if (!this.isTypingMode) {
-                        await this.enterTypingMode();
-                    }
+                    await this.enterTypingMode();
                     this.appendDictation(text);
                     this.textInput.focus();
                 });

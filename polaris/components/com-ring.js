@@ -678,6 +678,14 @@ class ComRing extends BaseComponent {
             this.documentView.composerImportState(state);
         });
 
+        // Layered Tab (A3b follow-up): the floating bar holds keyboard
+        // focus while typing in ring mode, so the com-ring window never
+        // sees the keydown — the float requests the switch through main
+        // and this renderer owns the view logic.
+        ipcRenderer.on('composer-tab-switch', async () => {
+            await this.handleTabSwitch();
+        });
+
         // Deferred-restore focus (stage 3): background work landed while
         // the app was hidden and the user returned with typing mode
         // pending — the document surface keeps the focus, and its own
@@ -1047,18 +1055,16 @@ class ComRing extends BaseComponent {
                     // typing mode no longer swallows it, and the live
                     // draft migrates to the other surface's composer via
                     // the composer-state seam — switching while composing
-                    // keeps every character.
+                    // keeps every character. (When the float holds
+                    // keyboard focus, Tab arrives via the
+                    // 'composer-tab-switch' relay instead — same method.)
                     event.preventDefault();
                     event.stopPropagation();
                     // #19 item 3: view switching is never gated on the window-
                     // resize animation lock — ComRingWindow queues the latest
                     // resize target instead of dropping the switch, so the
                     // gesture can't be silently eaten mid-exchange.
-                    if (this.currentView === 'ring') {
-                        await this.fetchAndDisplayChatHistory();
-                    } else if (this.currentView === 'document') {
-                        this.switchToRingView();
-                    }
+                    await this.handleTabSwitch();
                     return;
                 }
 
@@ -2758,6 +2764,22 @@ Visit our project site at: https://ainara.app
         ipcRenderer.send('set-view-mode', { view: 'document' });
         this.ringContainer.classList.add('document-view');
         this.documentView.show();
+    }
+
+    /**
+     * Layered Tab (A3b follow-up): the surface-switch gesture, shared by
+     * the com-ring keydown path AND the 'composer-tab-switch' relay (the
+     * float holds keyboard focus while typing in ring mode, so its Tab
+     * arrives through main). Ring -> document fetches the chat history
+     * surface; document -> ring migrates the composer draft on the way
+     * out (switchToRingView).
+     */
+    async handleTabSwitch() {
+        if (this.currentView === 'ring') {
+            await this.fetchAndDisplayChatHistory();
+        } else if (this.currentView === 'document') {
+            this.switchToRingView();
+        }
     }
 
     switchToRingView() {

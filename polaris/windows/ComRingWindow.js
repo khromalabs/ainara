@@ -136,6 +136,15 @@ class ComRingWindow extends BaseWindow {
             Logger.log(`ComRingWindow: document view pin -> ${this.documentPinned}`);
         });
 
+        // Layered Tab (A3b follow-up): the float requests a surface
+        // switch while it holds keyboard focus (ring mode, typing).
+        ipcMain.on('composer-tab-switch', () => {
+            const comRing = this.manager.getWindow('comRing');
+            if (comRing) {
+                comRing.window.webContents.send('composer-tab-switch');
+            }
+        });
+
         // Document → ring half of the composer-state seam (A3b follow-up):
         // the document surface's draft returns to the floating bar. The
         // com-ring renderer sends it while switching views; the float
