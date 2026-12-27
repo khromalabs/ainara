@@ -370,6 +370,18 @@ class ChatDisplayWindow extends BaseWindow {
             this.window.webContents.send('typing-key-pressed', key);
         });
 
+        // A3b accumulator relay: dictation flows com-ring → main → the
+        // chat display renderer through its own channel (never
+        // typing-key-pressed, which keeps serving only keystrokes).
+        // Missing relay = transcription processed but never rendered: the
+        // 2026-12-27 trace showed the FSM settling to idle with no text
+        // in the box because this hop did not exist.
+        ipcMain.on('stt-phrase', (event, text) => {
+            Logger.log('ChatDisplayWindow: Dictation phrase received');
+            this.showOrDefer();
+            this.window.webContents.send('stt-phrase', text);
+        });
+
         // #19 item 7: the ChatDisplay renderer stashed a draft into its
         // input history on hide. Relay to the ring, which owns the
         // transient hint UI. ui.educationalHints is the single switch for
