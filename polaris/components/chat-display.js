@@ -532,6 +532,14 @@ class ChatDisplay extends BaseComponent {
                     this.textInput.focus();
                 });
 
+                // Switch choreography (composer unification): view switches
+                // fade this window out, move it while hidden, and fade it
+                // back in at its new spot — main owns the sequence, this is
+                // just the 250ms CSS opacity transition on the whole host.
+                ipcRenderer.on('float-fade', (event, show) => {
+                    this.classList.toggle('switch-fade', !show);
+                });
+
                 ipcRenderer.on('hide', () => {
                     console.log('ChatDisplay: Saving message in history');
                     const text = this.textInput.value.trim();

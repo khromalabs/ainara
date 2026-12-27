@@ -31,6 +31,18 @@
     /* border: 1px solid blue; */
 }
 
+/* Switch choreography (composer unification): the whole window fades
+ * out before a view switch morphs the surfaces, and fades back in at
+ * its new location once the geometry is applied while hidden. Main
+ * sequences the phases; this is only the transition. */
+:host {
+    transition: opacity 0.25s ease;
+}
+
+:host(.switch-fade) {
+    opacity: 0;
+}
+
 .typing-container {
     position: fixed;
     bottom: 60px;  /* Adjust this value to position it where you want */
