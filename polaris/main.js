@@ -706,6 +706,32 @@ function appSetupShortcuts() {
                     + ` ring=${winState(comRingTrace)}`
                     + ` float=${winState(chatDisplayTrace)}`);
                 if (windowManager.isAnyApplicationWindowFocused()) {
+                    // A3a dual-role (stt-pipeline-rework): with the UI up
+                    // and focused, the show key buys nothing as a summon —
+                    // reuse it as hold-to-talk. The user's original design:
+                    // one key ever needed (F1 summons; F1 talks once it is
+                    // up). The registered global shortcut swallows the
+                    // keypress before any renderer sees it, which is why
+                    // earlier in-window attempts never worked — forwarding
+                    // from THIS callback is the only path.
+                    const chatDisplayD = chatDisplayTrace;
+                    if (chatDisplayD && chatDisplayD.isTypingMode) {
+                        Logger.log('Show shortcut ignored: typing mode'
+                            + ' (inert until the accumulator lifts the gate)');
+                        return;
+                    }
+                    if (comRingTrace && comRingTrace.window.isVisible()
+                        && comRingTrace.window.isFocused()) {
+                        Logger.log('Show shortcut: UI focused - reusing as'
+                            + ' push-to-talk trigger');
+                        // Global shortcuts fire on press only; the release
+                        // edge comes from the OS key watch polling the held
+                        // key (ComRingWindow forces the stop, as with Space)
+                        comRingTrace.window.webContents.send(
+                            'trigger-key-press', shortcutKey
+                        );
+                        return;
+                    }
                     Logger.log('Show shortcut ignored: Polaris already has focus');
                     return;
                 }

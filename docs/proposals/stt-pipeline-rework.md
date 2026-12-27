@@ -422,11 +422,32 @@ Regressions stay bisectable.
   wake-word silence → no frames, garbage frames ignored, reconnect).
   Pending: live PTT/wake-word run (§7 tests), then delete `/wakeword`
   with Phase B.
-- [ ] **A3a — FSM refactor** (IDLE → LISTENING → ENDPOINTING →
+- [x] **A3a — FSM refactor** (IDLE → LISTENING → ENDPOINTING →
   PROCESSING → SPEAKING; folds the #19 key-state PTT edges) as a
-  standalone module (§5.6). Split from the accumulator: independently
-  valuable — fixes the "not showing 2nd time" class and the
-  two-sources-of-truth typing-mode mess.
+  standalone module (§5.6). IMPLEMENTED, awaiting live verification:
+  `polaris/framework/voice-fsm.js` (validated transition table, context:
+  source/triggerKey/typingMode; LISTENING/ENDPOINTING authoritative,
+  PROCESSING/SPEAKING informed mirrors — voice-input scope per §5.6).
+  com-ring: capture admission and the wake-word gate read the FSM
+  (four-flag suppression check retired), VAD silence-wait maps to
+  ENDPOINTING (speech resume returns to LISTENING), TTS playback hooks
+  SPEAKING, teardown resets. **Show-key dual role folded in** (the
+  original one-key design): UI hidden → F1 summons (unchanged); UI up
+  and focused → the global-shortcut callback forwards the press to the
+  renderer as hold-to-talk — the registration swallows the keypress
+  before any renderer keydown could see it, which is why earlier
+  in-window attempts never worked; the release edge comes from the OS
+  key watch polling the held key (ptt-start now carries the actual key;
+  F1–F12 mappings added to key-state.js for all three platforms).
+  Inert during typing mode until A3b lifts the gate for
+  dictate-into-draft — this also dissolves the Space conflict: Space is
+  PTT only when the UI is hidden (the composer cannot be focused), F1
+  is PTT when it is. Typing-mode landmine fixed:
+  ChatDisplayWindow.onBlur's dead 'set-typing-mode-state' send (no
+  renderer listener) replaced by a real `setTypingModeState()` mutator
+  shared with the invoke handle. FSM transition table unit-tested (28
+  checks: PTT loop, wake flow, both barge-in edges, invalid
+  rejections, reset, events); F-key mappings verified against X11.
 - [ ] **A3b — `stt-phrase` accumulator IPC** with per-turn semantics
   (§5.3) as a thin consumer of the FSM. No streaming yet — A0 + the
   accumulator alone fix the replace bug and kill the file chain.

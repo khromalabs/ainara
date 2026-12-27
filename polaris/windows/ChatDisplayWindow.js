@@ -25,7 +25,13 @@ class ChatDisplayWindow extends BaseWindow {
             onBlur: (window, manager) => {
                 const chatDisplay = manager.getWindow('chatDisplay');
                 if (chatDisplay.isTypingMode) {
-                    chatDisplay.send('set-typing-mode-state', false);
+                    // Focus loss during typing exits typing mode (the
+                    // floating bar's onMouseDown relies on it). The old
+                    // code sent 'set-typing-mode-state' to the renderer —
+                    // an event no renderer listens for (it is an invoke
+                    // handle), so the flag silently persisted. Route it
+                    // through the real mutator instead.
+                    chatDisplay.setTypingModeState(false);
                 }
                 chatDisplay.window.setFocusable(false);
             },
@@ -237,6 +243,36 @@ class ChatDisplayWindow extends BaseWindow {
         });
     }
 
+    /**
+     * The single mutator for typing mode (A3a single authority): flag,
+     * click-through capture and the renderer broadcast live here. Used by
+     * the 'set-typing-mode-state' invoke handle AND by window handlers
+     * (onBlur) that previously duplicated or dead-dropped the logic.
+     */
+    setTypingModeState(isTyping) {
+        const oldState = this.isTypingMode;
+        this.isTypingMode = isTyping;
+
+        // When typing, capture mouse events. Otherwise, let them pass through.
+        if (this.window) {
+            this.window.setIgnoreMouseEvents(!isTyping);
+
+            // Only broadcast if state actually changed
+            if (oldState !== isTyping) {
+                Logger.log(`ChatDisplayWindow: Typing mode changed to ${isTyping}`);
+
+                // Broadcast to all relevant components
+                this.window.webContents.send('typing-mode-changed', isTyping);
+                const comRing = this.manager.getWindow('comRing');
+                if (comRing) {
+                    comRing.window.webContents.send('typing-mode-changed', isTyping);
+                }
+            }
+        }
+
+        return this.isTypingMode;
+    }
+
     setupEventHandlers() {
         super.setupBaseEventHandlers();
 
@@ -252,25 +288,7 @@ class ChatDisplayWindow extends BaseWindow {
         // Handle for setting typing mode state
         ipcMain.handle('set-typing-mode-state', (event, isTyping) => {
             try {
-                const oldState = this.isTypingMode;
-                this.isTypingMode = isTyping;
-
-                // When typing, capture mouse events. Otherwise, let them pass through.
-                if (this.window) {
-                    this.window.setIgnoreMouseEvents(!isTyping);
-
-                    // Only broadcast if state actually changed
-                    if (oldState !== isTyping) {
-                        Logger.log(`ChatDisplayWindow: Typing mode changed to ${isTyping}`);
-
-                        // Broadcast to all relevant components
-                        this.window.webContents.send('typing-mode-changed', isTyping);
-                        const comRing = this.manager.getWindow('comRing');
-                        if (comRing) {
-                            comRing.window.webContents.send('typing-mode-changed', isTyping);
-                        }
-                    }
-                }
+                return this.setTypingModeState(isTyping);
             } catch (error) {
                 Logger.error('ChatDisplayWindow: Error in setupEventHandlers: ', error);
             }

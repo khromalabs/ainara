@@ -136,11 +136,14 @@ class ComRingWindow extends BaseWindow {
             Logger.log(`ComRingWindow: document view pin -> ${this.documentPinned}`);
         });
 
-        ipcMain.on('ptt-start', async () => {
+        ipcMain.on('ptt-start', async (event, pollKey) => {
             // Arm the OS key-state watcher (#19 item 5): if Electron drops
             // the Space keyup, this is what forces the release. The paired
             // stop happens in the 'ptt-stop' handler / beforeHide.
-            this.startPTTKeyWatch();
+            // pollKey: the key that actually started this recording (the
+            // show key doubles as PTT when the UI is focused, A3a) — the
+            // watch must poll the held key, not the configured one.
+            this.startPTTKeyWatch(pollKey);
             if (this.config.get('stt.lowerVolume', true)) {
                 try {
                     this.originalVolume = await loudness.getVolume();
@@ -268,14 +271,14 @@ class ComRingWindow extends BaseWindow {
      * recording is still going the keyup event was dropped and the force-stop
      * is exactly what is needed.
      */
-    startPTTKeyWatch() {
+    startPTTKeyWatch(pollKey = null) {
         this.stopPTTKeyWatch();
         if (!KeyState.isAvailable()) {
             Logger.warn('PTT key watch: no OS key-state backend available, '
                 + 'relying on keyup events only');
             return;
         }
-        const triggerKey = this.config.get('shortcuts.trigger', 'Space');
+        const triggerKey = pollKey || this.config.get('shortcuts.trigger', 'Space');
         const pollMs = 250;
         const armTimeoutPolls = 4; // 1s to observe the key down, else untrust
         // Immediate first poll: arm without waiting for the first interval

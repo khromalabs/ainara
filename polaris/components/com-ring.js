@@ -35,6 +35,7 @@
 
 const WhisperSTT = require('../services/stt/whisper');
 const VoiceSession = require('../services/voice/session');
+const VoiceFSM = require('../framework/voice-fsm');
 const ConfigManager = require('../framework/config');
 const ConfigHelper = require('../framework/ConfigHelper');
 const BaseComponent = require('./base');
@@ -163,6 +164,10 @@ class ComRing extends BaseComponent {
                 volume: this.config.get('ring.volume', 0)
             };
             console.log('ComRing: State initialized');
+            // VoiceFSM (stt-pipeline-rework A3a): single state authority
+            // for the voice loop. The flags above become derived mirrors;
+            // gating (wake trigger, capture admission) reads the FSM.
+            this.fsm = new VoiceFSM();
             this.historyDate = null;
             this.lastMessageTimestamp = null;
 
@@ -322,6 +327,10 @@ class ComRing extends BaseComponent {
             this.voiceSession.destroy();
             this.voiceSession = null;
         }
+        // VoiceFSM: nothing survives the component
+        if (this.fsm) {
+            this.fsm.reset('component disconnected');
+        }
 
         // Additional cleanup
         if (this.stt) {
@@ -431,6 +440,18 @@ class ComRing extends BaseComponent {
                 console.log('ComRing: Received stopRecording (forced by key watch)');
                 this.stopRecording();
             }
+        });
+
+        // A3a dual-role: the show key doubles as hold-to-talk when the UI
+        // is focused (main forwards from the global-shortcut callback —
+        // the registration swallows the key before any renderer keydown
+        // could see it, which is why in-window attempts never worked).
+        // Hold semantics without keyup events: the OS key watch polls the
+        // held key (ptt-start carries it) and forces the release.
+        ipcRenderer.on('trigger-key-press', (event, key) => {
+            if (this.state.isRecording) return; // keyboard auto-repeat guard
+            this.state.keyPressed = true;
+            this.startRecording('ptt', { key });
         });
 
         // Add window visibility listeners
@@ -633,6 +654,7 @@ class ComRing extends BaseComponent {
             // broadcast: covers typing sessions ended from another surface
             // (ChatDisplayWindow blur reset, document-view composerClose).
             this.isTypingMode = isTypingMode;
+            this.fsm.setTypingMode(isTypingMode);
             // Update UI based on typing mode
             this.circle.style.opacity = isTypingMode ? '0.3' : '1';
         });
@@ -1043,7 +1065,9 @@ class ComRing extends BaseComponent {
                 );
                 if (!isTypingMode && !inSurfaceEditable && event.code === this.triggerKey) {
                     this.state.keyPressed = true;
-                    if (!this.state.isRecording) {
+                    // VoiceFSM admission (A3a): the FSM decides, not a
+                    // local flag mirror
+                    if (this.fsm.canListen()) {
                         console.log('ComRing: Shortcut detected - starting recording');
                         this.startRecording('ptt');
                     }
@@ -1457,6 +1481,11 @@ class ComRing extends BaseComponent {
             await this.showInfo('LLM Processing Error in message "' + message + '": ' + error.message, true)
             ipcRenderer.send('llm-error', error.message);
         }
+        // VoiceFSM (A3a): the exchange settled (success or error). If a
+        // barge-in already restarted a capture, leave the machine alone.
+        if (!this.fsm.is('listening') && !this.fsm.isIdle()) {
+            this.fsm.toIdle();
+        }
         this.state.isAwaitingResponse = false;
         this.circle.classList.remove('awaiting');
 
@@ -1521,16 +1550,22 @@ class ComRing extends BaseComponent {
 
         if (text && text.trim()) {
             if (this.shouldReview(text, confidence)) {
+                // Voice loop is done: the turn lands in the composer
+                if (!this.fsm.isIdle()) this.fsm.toIdle();
                 await this.openComposerWithText(text);
                 // Reset awaiting state since we are now typing
                 this.state.isAwaitingResponse = false;
                 this.circle.classList.remove('awaiting');
             } else {
                 await this.queueOrProcessUserMessage(text);
+                // FSM stays PROCESSING until the exchange completes (see
+                // the queueOrProcessUserMessage tail) or a barge-in
+                // restarts a capture
             }
         } else {
             // Empty transcription - reset state
             console.log('Empty transcription, resetting state');
+            if (!this.fsm.isIdle()) this.fsm.toIdle();
             this.state.isAwaitingResponse = false;
             this.circle.classList.remove('awaiting');
         }
@@ -1624,12 +1659,12 @@ class ComRing extends BaseComponent {
         const vs = this.voiceSession;
 
         vs.on('wakeword', (data) => {
-            // Strict check: Don't trigger if recording, processing, or
-            // awaiting response
+            // VoiceFSM is the single wake gate (A3a): one settled state
+            // instead of four booleans that could diverge (the stuck-flag
+            // failure class)
             if (data.detected &&
-                !this.state.isRecording &&
-                !this.state.isProcessingLLM &&
-                !this.state.isAwaitingResponse &&
+                this.fsm.isIdle() &&
+                !this.fsm.typingMode &&
                 !this.wizardActive
             ) {
                 console.log(`WakeWord: Detected (${data.score})`);
@@ -1639,8 +1674,7 @@ class ComRing extends BaseComponent {
                 // it; stuck flags swallowing real detections must stay
                 // visible.
                 console.log(`[WakeWordWatch] server detected (${data.score}) but suppressed: ` +
-                    `recording=${this.state.isRecording} processingLLM=${this.state.isProcessingLLM} ` +
-                    `awaiting=${this.state.isAwaitingResponse} wizard=${this.wizardActive}`);
+                    `fsm=${this.fsm.state} typing=${this.fsm.typingMode} wizard=${this.wizardActive}`);
             }
         });
 
@@ -1725,7 +1759,11 @@ class ComRing extends BaseComponent {
     // never pressed and force-stops the recording ~250ms in (verified in
     // the 2026-12-27 electron trace: this was the long-standing wake-word
     // killer).
-    async startRecording(source = null) {
+    async startRecording(source = null, opts = {}) {
+        // VoiceFSM admission (A3a): one authority decides whether a
+        // capture can start. isRecording below stays as a derived mirror
+        // for the not-yet-refactored orchestration code.
+        if (!this.fsm.canListen()) return;
         if (this.state.isRecording) return;
 
         // Implicit playback barge-in (#19 item 3): the user starting to
@@ -1749,8 +1787,12 @@ class ComRing extends BaseComponent {
         // the OS key watch would immediately force-stop the recording.
         this.state.isRecording = true;
         this.recordingStartedAt = Date.now();
+        this.fsm.toListening({
+            source: source || 'ptt',
+            triggerKey: opts.key || null,
+        });
         if (source === 'ptt') {
-            ipcRenderer.send('ptt-start');
+            ipcRenderer.send('ptt-start', opts.key || null);
         }
 
         // Ensure audio is initialized
@@ -1866,6 +1908,7 @@ class ComRing extends BaseComponent {
         // (set-state-before-await): keydowns landing while the invoke is
         // in flight must already see typing mode active.
         this.isTypingMode = true;
+        this.fsm.setTypingMode(true);
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', true);
         // Update UI
@@ -1901,6 +1944,7 @@ class ComRing extends BaseComponent {
         // enterTypingMode); the broadcast re-sync keeps it honest when
         // typing mode ends from another surface.
         this.isTypingMode = false;
+        this.fsm.setTypingMode(false);
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', false);
         // Update UI
@@ -1914,6 +1958,12 @@ class ComRing extends BaseComponent {
     stopTTSPlayback() {
         if (this.currentAudio) {
             if (this.logWatchMarker) this.logWatchMarker('tts-abort');
+            // VoiceFSM: playback aborted, the LLM stream may still be
+            // running (barge-in / hold-Esc) — back to PROCESSING. Guarded:
+            // aborts can also land on idle paths (history replay).
+            if (this.fsm.is('speaking')) {
+                this.fsm.toProcessing();
+            }
             this.closeTTSAudioContext(this.currentAudio);
             this.currentAudio.pause();
             this.currentAudio.src = '';
@@ -2011,6 +2061,13 @@ class ComRing extends BaseComponent {
         if (!this.state.isRecording) return;
         console.log('Stopping recording...');
         this.state.isRecording = false;
+        // A hold started via the show-key dual role never sees a keyup
+        // (the global shortcut swallows it) — clear the hold flag here so
+        // the VAD auto-stop gate cannot stay stuck closed.
+        this.state.keyPressed = false;
+        // VoiceFSM (A3a): capture over, outcome pending (transcription
+        // flight / LLM exchange) — wake gating reads this state.
+        this.fsm.toProcessing();
         ipcRenderer.send('ptt-stop');
 
         // Close the voice-transport turn (A2) or stop the frozen fallback
@@ -2077,6 +2134,10 @@ class ComRing extends BaseComponent {
                 if (volume < this.vadThreshold) {
                     if (this.silenceStartTimestamp === null) {
                         this.silenceStartTimestamp = Date.now();
+                        // VoiceFSM: trailing-silence wait begins
+                        // (mechanical mapping of today's energy-VAD
+                        // endpointing; Phase B moves it server-side)
+                        this.fsm.toEndpointing();
                     } else {
                         const silenceDuration = Date.now() - this.silenceStartTimestamp;
                         if (silenceDuration > this.maxSilenceDuration) {
@@ -2085,6 +2146,10 @@ class ComRing extends BaseComponent {
                         }
                     }
                 } else {
+                    // Speech resumed before the endpoint fired
+                    if (this.fsm.is('endpointing')) {
+                        this.fsm.toListening({ source: this.fsm.source });
+                    }
                     this.silenceStartTimestamp = null;
                 }
             } else {
@@ -2997,6 +3062,11 @@ Visit our project site at: https://ainara.app
                     audio.onended = () => {
                         console.log(`Audio completed for: ${messageId}`);
                         if (this.logWatchMarker) this.logWatchMarker(`tts-end id=${messageId}`);
+                        // VoiceFSM: phrase played; the LLM stream may still
+                        // be generating the next one
+                        if (this.fsm.is('speaking')) {
+                            this.fsm.toProcessing();
+                        }
 
                         // Clear the timeout when audio ends
                         if (this.audioTimeouts.has(messageId)) {
@@ -3060,6 +3130,9 @@ Visit our project site at: https://ainara.app
                     // Start playing the audio
                     this.currentAudio = audio;
                     if (this.logWatchMarker) this.logWatchMarker(`tts-start id=${messageId}`);
+                    // VoiceFSM: TTS playback active (from PROCESSING in the
+                    // live loop, IDLE on history replays)
+                    this.fsm.toSpeaking();
                     audio.play().catch(error => {
                         console.error(`Error playing audio for message ${messageId}:`, error);
 
