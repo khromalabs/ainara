@@ -1034,14 +1034,12 @@ class ComRing extends BaseComponent {
                 const isTypingMode = this.isTypingMode ||
                     await ipcRenderer.invoke('get-typing-mode-state');
 
-                if (event.key === 'Tab' &&
-                    // Tab while the document composer holds the caret is an
-                    // explicit exit gesture: it switches back to the ring
-                    // (abandoning the draft — switchToRingView closes the
-                    // composer) instead of being swallowed by typing mode.
-                    (!isTypingMode ||
-                     (this.currentView === 'document' &&
-                      this.documentView.composerTyping))) {
+                if (event.key === 'Tab') {
+                    // Tab ALWAYS switches surfaces now (A3b follow-up):
+                    // typing mode no longer swallows it, and the live
+                    // draft migrates to the other surface's composer via
+                    // the composer-state seam — switching while composing
+                    // keeps every character.
                     event.preventDefault();
                     event.stopPropagation();
                     // #19 item 3: view switching is never gated on the window-
@@ -2756,6 +2754,7 @@ Visit our project site at: https://ainara.app
 
     switchToRingView() {
         console.log(`[ViewTrace] switchToRingView: document/${this.docFormat} -> ring, streaming=${this.isLLMStreaming}, muted=${this.playbackMuted}`);
+        return (async () => {
         // Leaving document view always drops the pin (#19 follow-up):
         // re-entering starts unpinned, conversation-first. Reset the
         // local mirror and inform main (no echo loop: main only
@@ -2770,18 +2769,35 @@ Visit our project site at: https://ainara.app
         // made the setView guard swallow every later code-block switch
         // (document view never appeared from the ring again).
         this.docFormat = 'text';
-        // Leaving document view abandons the embedded composer's draft:
-        // Esc/Tab are exit gestures, not migrations — the box and its
-        // stash clear here, so no discarded text resurfaces when the
-        // document surface is summoned again later (the composer-state
-        // seam stays one-directional: float → document on entry).
+        // Leaving document view no longer abandons the embedded
+        // composer's draft: with a live draft the composer exports its
+        // state first and the floating bar adopts it (Tab/Esc are
+        // migrations now). The composer still closes here — its text
+        // moved, not vanished. The close MUST settle (its
+        // set-typing-mode-state(false) invoke) before the float re-enters
+        // typing mode below, or the two states race and the migrated
+        // draft lands in a float that immediately hides again.
         if (this.documentView.composerTyping) {
-            this.documentView.composerClose();
+            const exportedState = this.documentView.composerInput.value
+                ? this.documentView.composerExportState()
+                : null;
+            await this.documentView.composerClose();
+            if (exportedState) {
+                ipcRenderer.send('composer-state:return', exportedState);
+                // Re-enter typing mode in the float with the migrated
+                // text: the import lands first (IPC order), then this
+                // summons the float — 'typing-key-pressed' is the whole
+                // re-entry path (showOrDefer, enterTypingMode, focus).
+                // Empty key = open only: the handler must not inject it
+                // over the imported draft.
+                ipcRenderer.send('typing-key-pressed', '');
+            }
         }
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });
         this.documentView.hide();
+        })();
     }
 
     /**

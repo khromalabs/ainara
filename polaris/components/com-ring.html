@@ -39,6 +39,10 @@
         <div class="composer">
             <textarea class="composer-input" rows="1"
                 placeholder="Type a message"></textarea>
+            <!-- Clear button after the textarea: :placeholder-shown sibling
+                 selector reveals it only when there is text to clear
+                 (browser text-field convention, same as the float). -->
+            <button class="composer-clear" title="Clear draft" aria-label="Clear draft">✕</button>
         </div>
     </template>
 

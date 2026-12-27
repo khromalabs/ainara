@@ -291,6 +291,11 @@ class ChatDisplay extends BaseComponent {
 
                 // Add listener for typing mode changes from window
                 this.ipcRenderer.on('typing-mode-changed', async (event, isTypingMode) => {
+                    // Mirror the authoritative state (A3b seam): without it
+                    // the typing-key-pressed guard can never be false, so
+                    // every press re-entered typing mode and STACKED a
+                    // duplicate keydown listener (double-send on Enter).
+                    this.isTypingMode = isTypingMode;
 
                     // Update UI based on state from window
                     if (isTypingMode) {
@@ -397,7 +402,33 @@ class ChatDisplay extends BaseComponent {
                         historyIndex: this.historyIndex,
                         stashedDraft: this.stashedDraft,
                         draft: this.textInput.value,
+                        // Live-draft flag (A3b seam): a typing float's draft
+                        // is adopted VISIBLY by the document composer; a
+                        // non-typing one is only a stash.
+                        typing: this.isTypingMode,
                     });
+                });
+
+                // Document → ring half of the composer-state seam (A3b
+                // follow-up): the document surface's draft arrives when the
+                // view returns to the ring — adopt its history/stash and
+                // put its live text INTO the box. The float re-enters
+                // typing mode via the 'typing-key-pressed' that follows
+                // (sent by com-ring after the export).
+                ipcRenderer.on('composer-state:import', (event, state) => {
+                    if (!state || typeof state !== 'object') return;
+                    if (Array.isArray(state.messageHistory)) {
+                        this.messageHistory = state.messageHistory;
+                    }
+                    if (typeof state.historyIndex === 'number') {
+                        this.historyIndex = state.historyIndex;
+                    }
+                    if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
+                        this.stashedDraft = state.stashedDraft;
+                    }
+                    if (typeof state.draft === 'string' && state.draft) {
+                        this.textInput.value = state.draft;
+                    }
                 });
 
                 ipcRenderer.on('hide', () => {
@@ -435,7 +466,7 @@ class ChatDisplay extends BaseComponent {
                             await this.keydownHandler({
                                 key: key, preventDefault: () => {}
                             });
-                        } else {
+                        } else if (key) {
                             this.textInput.value = key;
                             // Injected text (transcription or first keystroke)
                             // is a fresh draft at the end of the history:
@@ -445,7 +476,10 @@ class ChatDisplay extends BaseComponent {
                             // the navigation just moved to (#19).
                             this.historyIndex = this.messageHistory.length;
                         }
-                    } else {
+                        // Empty key = open only (composer-state migration):
+                        // the draft already landed via 'composer-state:import'
+                        // — injecting '' over it would wipe it.
+                    } else if (key) {
                         this.textInput.value += key;
                         this.historyIndex = this.messageHistory.length;
                     }

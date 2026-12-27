@@ -43,6 +43,9 @@ class DocumentView extends BaseComponent {
         this.composerArea = null;
         this.composerInput = null;
         this.composerTyping = false;
+        // Draft migrated from the floating bar, adopted visibly on the
+        // next composerOpen (composer-state seam, ring → document).
+        this.migratedDraft = null;
         this.messageHistory = [];
         this.historyIndex = 0;
         this.stashedDraft = null;
@@ -1996,6 +1999,21 @@ class DocumentView extends BaseComponent {
                 e.preventDefault();
             }
         });
+        // A3b accumulator: quick way to clean up the draft (same contract
+        // as the float's ✕ — clears box and stash, never closes the
+        // composer). Click keeps the caret: the surface-level mousedown
+        // recovery preventDefaults everything outside the textarea, and
+        // that is exactly what we want here too.
+        const clearButton = this.shadowRoot.querySelector('.composer-clear');
+        if (clearButton) {
+            clearButton.addEventListener('click', () => {
+                this.composerInput.value = '';
+                this.stashedDraft = null;
+                this.invalidateStagedReference();
+                this.autoResizeComposer();
+                this.composerInput.focus();
+            });
+        }
         // Always-on staged-span validation: the moment the user edits over
         // the staged reference, staging yields (chat-display semantics).
         this.composerInput.addEventListener('input', () => {
@@ -2010,6 +2028,14 @@ class DocumentView extends BaseComponent {
     async composerOpen() {
         if (this.composerTyping) return;
         this.composerTyping = true;
+        // A draft migrated from the floating bar (ring → document seam)
+        // becomes the LIVE text on open, not a stash to hunt with ArrowDown
+        // — continuity between modes is the point of the seam.
+        if (this.migratedDraft) {
+            this.composerInput.value = this.migratedDraft;
+            this.migratedDraft = null;
+            this.invalidateStagedReference();
+        }
         // The ring yields its strip while the composer owns it (the bar
         // grows downward into the space under the frame).
         this.emitEvent('composer-toggled', { active: true });
@@ -2258,12 +2284,33 @@ class DocumentView extends BaseComponent {
         this.historyIndex = typeof state.historyIndex === 'number'
             ? state.historyIndex
             : this.messageHistory.length;
-        if (state.draft) {
+        if (state.draft && state.typing) {
+            // Live draft from a typing float: adopt visibly on the next
+            // composerOpen (value here is useless — the input is still
+            // display:none and composerOpen runs after the switch).
+            this.migratedDraft = state.draft;
+            this.stashedDraft = null;
+        } else if (state.draft) {
             this.stashedDraft = state.draft;
             this.historyIndex = this.messageHistory.length;
         } else if (state.stashedDraft !== null && state.stashedDraft !== undefined) {
             this.stashedDraft = state.stashedDraft;
         }
+    }
+
+    /**
+     * Document → ring half of the composer-state seam (A3b follow-up):
+     * leaving the document surface with a live draft exports it so the
+     * floating bar can adopt it — Tab/Esc become migrations, not
+     * discards. Mirrors chat-display's 'composer-state:export' payload.
+     */
+    composerExportState() {
+        return {
+            messageHistory: this.messageHistory,
+            historyIndex: this.historyIndex,
+            stashedDraft: this.stashedDraft,
+            draft: this.composerInput.value,
+        };
     }
 
     clearTransientEchoes() {

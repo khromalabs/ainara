@@ -37,7 +37,8 @@
 
 .composer-input {
     width: 100%;
-    padding: 4px 8px;
+    /* Right padding reserves room for the inline clear button */
+    padding: 4px 34px 4px 8px;
     border-width: medium;
     border-style: none;
     border-color: currentcolor;
@@ -56,6 +57,39 @@
 
 .composer-input::placeholder {
     color: rgba(255, 255, 255, 0.4);
+}
+
+/* A3b accumulator: the document composer's draft clear — INSIDE the
+ * input, vertically centered on the right edge (browser text-field
+ * clear convention, mirroring the float's .draft-clear). Revealed only
+ * when the textarea holds text. */
+.composer-clear {
+    position: absolute;
+    top: 50%;
+    right: 20px;
+    transform: translateY(-50%);
+    width: 25px;
+    height: 25px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 20px;
+    line-height: 25px;
+    text-align: center;
+    cursor: pointer;
+    display: none;
+    z-index: 2;
+}
+
+.composer-clear:hover {
+    background: rgba(255, 255, 255, 0.15);
+    color: rgba(255, 255, 255, 1);
+}
+
+.composer.active .composer-input:not(:placeholder-shown) ~ .composer-clear {
+    display: block;
 }
 
 :host {

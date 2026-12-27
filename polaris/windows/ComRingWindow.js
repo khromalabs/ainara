@@ -136,6 +136,21 @@ class ComRingWindow extends BaseWindow {
             Logger.log(`ComRingWindow: document view pin -> ${this.documentPinned}`);
         });
 
+        // Document → ring half of the composer-state seam (A3b follow-up):
+        // the document surface's draft returns to the floating bar. The
+        // com-ring renderer sends it while switching views; the float
+        // adopts it in its 'composer-state:import' handler, and the
+        // 'typing-key-pressed' com-ring sends right after re-enters
+        // typing mode so the migrated text is visibly there.
+        ipcMain.on('composer-state:return', (event, state) => {
+            if (this.isDocumentView && this.window && !this.window.isDestroyed()) {
+                const chatDisplay = this.manager.getWindow('chatDisplay');
+                if (chatDisplay) {
+                    chatDisplay.window.webContents.send('composer-state:import', state);
+                }
+            }
+        });
+
         ipcMain.on('ptt-start', async (event, pollKey) => {
             // Arm the OS key-state watcher (#19 item 5): if Electron drops
             // the Space keyup, this is what forces the release. The paired
