@@ -4,6 +4,8 @@
 control in every view; the embedded composer is deleted. The document
 surface keeps an invisible `.composer-anchor` marking the bar strip so
 the float window re-wraps to the exact spot the old bar occupied.
+Follow-on: `one-window-surface.md` proposes the next stage (one WINDOW
+instead of two).
 **Owner:** Rubén + agent
 **Trigger:** Rubén's insight — the document composer was built to solve
 ONE problem (document view blocking the float); it spawned the entire
