@@ -761,6 +761,23 @@ function appSetupShortcuts() {
             Logger.error('Failed to register shortcut:', shortcutKey);
             app.quit();
         }
+
+        // Hold-to-talk has NO event-based release path: the registered global
+        // shortcut swallows the key release entirely (globalShortcut fires on
+        // press only), so the release edge comes exclusively from the OS
+        // key-state watch (ComRingWindow.startPTTKeyWatch). If that backend
+        // is unavailable the recording can never stop — fail loudly here
+        // instead of leaving a warn nobody reads in the log.
+        const KeyState = require('./framework/key-state');
+        if (!KeyState.isAvailable()) {
+            Logger.error(
+                'PTT hold-to-talk is BROKEN: no OS key-state backend'
+                + ' available (koffi missing or failed to load?). The'
+                + ` ${shortcutKey} release edge cannot be detected and`
+                + ' recordings will never stop. Reinstall Node dependencies'
+                + ' (npm ci).'
+            );
+        }
     }
 }
 
