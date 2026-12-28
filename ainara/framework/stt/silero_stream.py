@@ -88,8 +88,10 @@ class SileroStreamVAD:
         self._leftover = np.zeros(0, dtype=np.float32)
 
     def feed(self, pcm: np.ndarray) -> list:
-        """Feed 16kHz float32 mono PCM; return one probability per
-        complete 512-sample frame. Sub-frame remainders are buffered
+        """Feed 16kHz float32 mono PCM; return one (frame, prob) pair per
+        complete 512-sample frame — `frame` is the 512-sample np.ndarray
+        the probability refers to (endpointing needs the audio too, to
+        transcribe the closed phrase). Sub-frame remainders are buffered
         and carried over to the next call (any chunk size works)."""
         pcm = np.asarray(pcm, dtype=np.float32).ravel()
         if self._leftover.size:
@@ -111,14 +113,15 @@ class SileroStreamVAD:
         encoder_out = self._encoder.run(None, {"input": windows})[0]
         encoder_out = encoder_out.reshape(n_frames, 128)
 
-        probs = []
+        pairs = []
         state = self._state
-        for step in encoder_out:
+        for idx, step in enumerate(encoder_out):
             out, state = self._decoder.run(
                 None, {"input": step.reshape(1, 128), "state": state}
             )
-            probs.append(float(out.flatten()[0]))
+            pairs.append((frames[idx * FRAME_SAMPLES:(idx + 1) * FRAME_SAMPLES],
+                          float(out.flatten()[0])))
         self._state = state
 
         self._leftover = pcm[n_frames * FRAME_SAMPLES:].copy()
-        return probs
+        return pairs
