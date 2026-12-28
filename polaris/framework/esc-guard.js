@@ -38,7 +38,7 @@
 class EscGuard {
     /**
      * @param {number} opts.holdMs   hold duration that arms the discard
-     *                               (default 2000; keep the CSS arming
+     *                               (default 1000; keep the CSS arming
      *                               transition in sync)
      * @param {number} opts.minChars drafts longer than this arm the
      *                               guard; shorter ones discard on tap
@@ -46,8 +46,6 @@ class EscGuard {
      * @param {Function} opts.onDisarm  stop the arming visual (tap
      *                               release, cancel, or completion)
      * @param {Function} opts.onDiscard destroy the draft and close
-     * @param {Function} opts.onHide    close the surface preserving the
-     *                               draft (Esc tap on a real draft)
      */
     constructor(opts = {}) {
         this.holdMs = typeof opts.holdMs === 'number' ? opts.holdMs : 1000;
@@ -55,7 +53,6 @@ class EscGuard {
         this.onArm = opts.onArm || (() => {});
         this.onDisarm = opts.onDisarm || (() => {});
         this.onDiscard = opts.onDiscard || (() => {});
-        this.onHide = opts.onHide || (() => {});
         this._timer = null;
     }
 
@@ -80,14 +77,16 @@ class EscGuard {
     }
 
     /**
-     * Escape keyup. A tap on an armed guard = put away, never destroy.
+     * Escape keyup. A tap on an armed guard = abort the discard; the
+     * composer STAYS OPEN (2026-12-28 contract: Esc never closes the
+     * bar on a real draft — putting it away with content is the
+     * blur/switch-away path). Only the completed hold discards.
      */
     up() {
         if (!this._timer) return; // hold already completed: no-op
         clearTimeout(this._timer);
         this._timer = null;
         this.onDisarm();
-        this.onHide();
     }
 
     /**

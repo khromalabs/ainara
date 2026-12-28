@@ -154,9 +154,11 @@ class ChatDisplay extends BaseComponent {
                 this.exitTypingMode();
             } else if (e.key === 'Escape') {
                 // Layered Esc (hold-to-discard): trivial drafts die
-                // instantly; real drafts arm — tap hides and preserves,
-                // holding 2s (glow fades to red) discards. Esc NEVER
-                // destroys work by accident anymore.
+                // instantly; real drafts arm — the frame fades white->red
+                // over the hold window and only the COMPLETED hold
+                // discards. A tap aborts and leaves the bar open. Esc
+                // NEVER destroys a real draft, and never closes the bar
+                // on it either.
                 e.preventDefault();
                 this.escGuard.down(this.textInput.value);
             } else if (e.key === 'Tab' && !e.repeat) {
@@ -379,17 +381,20 @@ class ChatDisplay extends BaseComponent {
             this.textInput = this.shadowRoot.querySelector('.typing-area');
             // Layered Esc (hold-to-discard): see framework/esc-guard.js.
             // The arming visual fades the focus glow white -> red over
-            // exactly the guard's hold window (chat-display.css, 2s).
+            // exactly the guard's hold window (chat-display.css, 1s).
+            // Contract (2026-12-28 user tuning): trivial drafts discard
+            // instantly; a real draft ARMS on keydown and only COMPLETING
+            // the hold discards it — a tap aborts and leaves the bar open
+            // (Esc never closes the bar on real content; putting it away
+            // with the draft intact is the blur/switch-away path).
             this.escGuard = new EscGuard({
+                // A few words (~10-15 chars) already arm the guard.
+                minChars: 12,
                 onArm: () => this.textInput.classList.add('esc-arming'),
                 onDisarm: () => this.textInput.classList.remove('esc-arming'),
                 onDiscard: () => {
                     this.textInput.classList.remove('esc-arming');
                     this.exitTypingMode(); // discard: box + stash cleared
-                },
-                onHide: () => {
-                    this.textInput.classList.remove('esc-arming');
-                    this.exitTypingMode({ preserveDraft: true });
                 },
             });
             console.log('ChatDisplay: Container initialized:', !!this.container);
