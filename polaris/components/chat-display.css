@@ -62,7 +62,7 @@
  * and grows downward, exactly like the embedded composer did. The bar's
  * own styling is untouched: same input, same spot, one implementation. */
 .typing-container.document-mode {
-    width: 100%;
+    width: 98%;
     bottom: auto;
     transform: translateX(-50%) translateY(-40%);
     max-height: 300px;
