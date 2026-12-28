@@ -151,7 +151,12 @@ body {
 #welcome-panel {
     max-width: 80%;
     line-height: 1.5;
-    overflow-y: hidden;
+    /* The panel is a stretched flex item of .step-content, so its height is
+       capped at the viewport: overflow must scroll, never hide — the ToS
+       checkbox lives at the bottom and must stay reachable on short screens. */
+    overflow-y: auto;
+    /* keep the scrollbar from hugging the text edge */
+    padding-right: 8px;
 }
 
 #welcome-panel p {
