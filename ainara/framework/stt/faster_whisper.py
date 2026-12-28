@@ -494,7 +494,7 @@ class FasterWhisperSTT(STTBackend):
                        temperature=None) -> Dict[str, Any]:
         """Transcribe raw PCM audio (numpy, float32 mono @16kHz).
 
-        The single inference entry point of the module (stt-pipeline-rework
+        The single inference entry point of the module (voice-pipeline.md
         A1): the batch path decodes files to PCM server-side and funnels
         here; the streaming path posts PCM directly.
         faster-whisper accepts numpy float32 @16k natively, so no
@@ -581,7 +581,7 @@ class FasterWhisperSTT(STTBackend):
     def transcribe_file(self, audio_file: str) -> Any:
         """Transcribe an audio file of any format PyAV can decode.
 
-        Thin decode shim (stt-pipeline-rework A1): converts the file to
+        Thin decode shim (voice-pipeline.md A1): converts the file to
         float32 mono @16kHz numpy server-side (faster-whisper's own
         decoder, no ffmpeg subprocess) and delegates to transcribe_pcm(),
         the single inference entry point.

@@ -1,4 +1,4 @@
-"""Stateful streaming Silero VAD (stt-pipeline-rework Phase B).
+"""Stateful streaming Silero VAD (voice-pipeline.md Phase B).
 
 The batch VAD inside faster-whisper (`faster_whisper.vad.SileroVADModel`)
 is stateless per call: it re-runs the whole recording each time and resets

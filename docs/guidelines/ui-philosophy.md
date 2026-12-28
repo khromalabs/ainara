@@ -321,5 +321,6 @@ open, not settled.
   queueing, `dev012-streamui`); exit signals and the document-arrival
   policy (item 10) remain open.
 - **STT experience / capture & transport rework** — the conversational loop
-  is only as good as its weakest half; phased plan in
-  `docs/proposals/stt-pipeline-rework.md`, tracked in #20.
+  is only as good as its weakest half; SHIPPED 2026-12-28, architecture
+  in `docs/architecture/voice-pipeline.md`, wake-word remainder in
+  `docs/proposals/wakeword-reliability.md`, tracked in #20.

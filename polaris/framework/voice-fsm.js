@@ -8,7 +8,7 @@
 
 /**
  * VoiceFSM — single state authority for the voice input loop
- * (stt-pipeline-rework §5.3/§5.6, A3a).
+ * (voice-pipeline.md, A3a).
  *
  * Replaces the soup of boolean flags (isRecording / keyPressed /
  * isAwaitingResponse / isProcessingLLM / isTypingMode mirror...) that

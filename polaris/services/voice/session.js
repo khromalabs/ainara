@@ -8,7 +8,7 @@
 
 /**
  * VoiceSession — renderer-side owner of the voice transport
- * (stt-pipeline-rework §5.6, scope: voice input ONLY).
+ * (voice-pipeline.md, scope: voice input ONLY).
  *
  * Owns:
  * - AudioWorklet PCM capture (float32, native rate; no client-side
@@ -360,7 +360,7 @@ class VoiceSession {
     }
 
     // ------------------------------------------------------------------
-    // [WakeWordWatch] diagnostics (stt-pipeline-rework investigation)
+    // [WakeWordWatch] diagnostics (voice-pipeline.md investigation)
     // ------------------------------------------------------------------
 
     _installWatch(audioContext) {

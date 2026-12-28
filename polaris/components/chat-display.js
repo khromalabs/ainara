@@ -262,7 +262,7 @@ class ChatDisplay extends BaseComponent {
         ipcRenderer.send('exit-typing-mode');
     }
 
-    // A3b accumulator (stt-pipeline-rework §5.3): dictation APPENDS into
+    // A3b accumulator (voice-pipeline.md): dictation APPENDS into
     // the draft with the shared join rules — it never replaces (the
     // replace bug dies here). The input IS the accumulator; user edits
     // and dictation coexist in one box.
@@ -278,7 +278,7 @@ class ChatDisplay extends BaseComponent {
     }
 
     /**
-     * Phase C (stt-pipeline-rework §5.4): the server's LLM correction
+     * Phase C (voice-pipeline.md): the server's LLM correction
      * pass finished — replace this turn's raw text with the corrected
      * version IN PLACE, wherever it sits in the draft (there may be
      * user-typed text before it). Fail-open: if the draft no longer
@@ -655,7 +655,7 @@ class ChatDisplay extends BaseComponent {
                 });
 
                 ipcRenderer.on('stt-phrase', async (event, text) => {
-                    // A3b accumulator (stt-pipeline-rework §5.3): dictation
+                    // A3b accumulator (voice-pipeline.md): dictation
                     // has its own channel — typing-key-pressed keeps
                     // serving only actual keystrokes and arrow navigation.
                     // enterTypingMode is idempotent — call it
@@ -668,7 +668,7 @@ class ChatDisplay extends BaseComponent {
                 });
 
                 ipcRenderer.on('stt-corrected', (event, payload) => {
-                    // Phase C fail-open swap (stt-pipeline-rework §5.4):
+                    // Phase C fail-open swap (voice-pipeline.md):
                     // corrected text replaces the turn's raw text only
                     // while the draft still holds it verbatim.
                     if (payload && payload.corrected) {

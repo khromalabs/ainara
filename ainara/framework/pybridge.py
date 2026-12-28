@@ -1094,12 +1094,12 @@ def create_app():
     atexit.register(app.health_monitor.stop)
 
     # ------------------------------------------------------------------
-    # Unified audio socket (stt-pipeline-rework A2)
+    # Unified audio socket (voice-pipeline.md A2)
     # ------------------------------------------------------------------
 
     # Duration cap for dictation turns transported over the socket:
     # resource guard, mirrors the client-side and legacy-path caps.
-    # Phrase endpointing constants (stt-pipeline-rework §5.2/§7, Phase B):
+    # Phrase endpointing constants (voice-pipeline.md, Phase B):
     # Silero threshold 0.4, silence window 500-700ms (user-tunable),
     # minimum speech 250ms so breath noises never close a phrase, 40ms
     # trailing pad, and a 30s phrase ceiling so constant noise can never
@@ -1110,7 +1110,7 @@ def create_app():
     VAD_MIN_SPEECH_MS = 250
     VAD_SPEECH_PAD_MS = 40
     VAD_MAX_PHRASE_S = 30
-    # Phase C correction pass (stt-pipeline-rework §5.4): enabled by
+    # Phase C correction pass (voice-pipeline.md): enabled by
     # default — field evidence is strong and the fail-open path is safe
     # (raw text is already on screen when the LLM fails). Timeout is
     # bounded via the provider's request_timeout override.
@@ -1165,7 +1165,7 @@ def create_app():
 
     @sock.route('/audio')
     def audio_socket(ws):
-        """Unified audio socket (stt-pipeline-rework A2).
+        """Unified audio socket (voice-pipeline.md A2).
 
         ONE socket for the whole voice pipeline; the legacy /wakeword
         route stays frozen for compat until the new path is verified.

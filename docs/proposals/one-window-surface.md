@@ -1,9 +1,10 @@
 # Proposal: One window — merge the float into the com-ring surface
 
-**Status:** draft (2026-12-28). Natural successor to
-`composer-unification.md` (one input control — implemented): that
-unified the *control*; this proposes unifying the *window* that hosts
-it. Supersedes nothing else.
+**Status:** draft (2026-12-28). Natural successor to the composer
+unification (one input control — implemented, documented in
+`docs/architecture/polaris-windowing-model.md`): that unified the
+*control*; this proposes unifying the *window* that hosts it.
+Supersedes nothing else.
 
 ## Motivation
 

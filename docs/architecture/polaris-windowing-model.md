@@ -88,10 +88,11 @@ these quirks):
 - `exit-typing-mode` has multiple handlers across windows with unclear
   ownership.
 
-## Input history (ChatDisplay input bar / document composer)
+## Input history (the composer float)
 
-Both input surfaces behave like a shell, with identical semantics
-(`messageHistory` / `historyIndex`):
+The composer float (the only input control — see "One input control"
+below) behaves like a shell, with identical semantics (`messageHistory`
+/ `historyIndex`):
 
 - **The in-progress draft is an implicit slot at the end of the history.**
   `ArrowUp` leaving the draft position stashes the edited text
@@ -113,14 +114,31 @@ Both input surfaces behave like a shell, with identical semantics
 - Blur does not lose the draft: hide pushes it to history, and the ring
   flashes the transient `↑ recover previous text` hint (gated by
   `ui.educationalHints`).
-- **State migrates across view switches** (full history mirror): entering
-  document view exports the floating bar's state (history, index, draft
-  stash, box content) into the embedded composer before the bar hides;
-  returning to ring mode reverses the migration. The box content travels as
-  the draft and sits in the receiving side's stash (recoverable with
-  ArrowDown) rather than claiming the box. The export is a renderer round
-  trip through the main process with a timeout — migration degrades to an
-  empty composer, never blocks the view switch.
+
+## One input control (composer unification, 2026-12-27)
+
+The application has exactly ONE input control: the floating composer
+bar (`chat-display.js`, its own always-on-top window). The embedded
+document composer was deleted (−455 lines) together with the ~10
+ad-hoc IPC channels that synchronized the two surfaces — every bug in
+the layered-Esc / view-switch family traced back to that seam.
+
+- **The draft never moves.** There is no migration: the float lives
+  across views, so whatever you typed stays put through a ring⇄document
+  switch. The old "state migrates across view switches" machinery is
+  gone.
+- **The document view keeps an invisible `.composer-anchor`** marking
+  the exact spot the old embedded bar occupied (just below the frame,
+  column width − 30px). On a switch into document view, main re-wraps
+  the float window around that strip (`setFloatDocumentGeometry`,
+  measured via `request-float-geometry` → `float-geometry:set`);
+  switching back re-wraps it to the ring spot.
+- Dictation integrates with the float directly — per-turn accumulator,
+  Esc hold-to-discard contract and the correction swap are documented in
+  [voice-pipeline.md](voice-pipeline.md).
+- Tab-while-typing view switch is DISABLED until the one-window merge
+  (see `docs/proposals/one-window-surface.md` — merge the two windows
+  into one; the relay/listener plumbing is kept for it).
 
 ## Document view: a self-contained surface
 

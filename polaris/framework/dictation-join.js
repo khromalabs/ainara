@@ -7,7 +7,7 @@
 // (see the repo LICENSE files; this notice is preserved in all copies)
 
 /**
- * Accumulator join rules (stt-pipeline-rework §5.3): how a dictation
+ * Accumulator join rules (voice-pipeline.md): how a dictation
  * phrase continues whatever is already in the input box. Shared by every
  * composer surface (floating bar, document composer) so dictation reads
  * the same everywhere.

@@ -164,7 +164,7 @@ class ComRing extends BaseComponent {
                 volume: this.config.get('ring.volume', 0)
             };
             console.log('ComRing: State initialized');
-            // VoiceFSM (stt-pipeline-rework A3a): single state authority
+            // VoiceFSM (voice-pipeline.md A3a): single state authority
             // for the voice loop. The flags above become derived mirrors;
             // gating (wake trigger, capture admission) reads the FSM.
             this.fsm = new VoiceFSM();
@@ -172,7 +172,7 @@ class ComRing extends BaseComponent {
             this.lastMessageTimestamp = null;
 
             // Setup keyboard shortcut configuration
-            // The show key doubles as push-to-talk (stt-pipeline-rework
+            // The show key doubles as push-to-talk (voice-pipeline.md
             // A3a/A3b): hidden it summons the UI, while visible it is
             // hold-to-talk (dictating into a draft included). There is no
             // separate PTT key anymore — the legacy `shortcuts.trigger`
@@ -189,7 +189,7 @@ class ComRing extends BaseComponent {
 
             // Add Wake Word configuration
             this.wakeWordEnabled = this.config.get('wakeword.enabled', false);
-            // VoiceSession (stt-pipeline-rework A2): owns the unified
+            // VoiceSession (voice-pipeline.md A2): owns the unified
             // /audio transport (wake word + dictation). Created when the
             // audio stream initializes; MediaRecorder stays as the frozen
             // dictation fallback for socket outages.
@@ -1561,7 +1561,7 @@ class ComRing extends BaseComponent {
                 this.circle.classList.remove('awaiting');
                 return;
             }
-            // A3b accumulator routing (stt-pipeline-rework §5.3): dictation
+            // A3b accumulator routing (voice-pipeline.md): dictation
             // reaches the composer through its own channel and APPENDS into
             // the draft — typing-key-pressed keeps serving only actual
             // keystrokes, and the replace bug dies with the old relay.
@@ -1592,7 +1592,7 @@ class ComRing extends BaseComponent {
     }
 
     /**
-     * Phase B (stt-pipeline-rework §5.2): a phrase closed by the
+     * Phase B (voice-pipeline.md): a phrase closed by the
      * server-side Silero endpointing lands in the draft IMMEDIATELY —
      * the input visibly fills while the user keeps talking. The FSM
      * stays in LISTENING (the turn is still open, PTT held); only the
@@ -1609,7 +1609,7 @@ class ComRing extends BaseComponent {
     }
 
     /**
-     * Phase C (stt-pipeline-rework §5.4): the server's LLM correction
+     * Phase C (voice-pipeline.md): the server's LLM correction
      * pass finished. Relay the swap to the composer surface — it owns
      * the draft and replaces this turn's raw text only if the draft
      * still holds it verbatim (fail-open: edited, sent or cleared
@@ -1669,7 +1669,7 @@ class ComRing extends BaseComponent {
             if (this.mediaStream) return; // Already initialized
 
             console.log('ComRing: Initializing persistent audio stream...');
-            // DSP flags are config-driven (stt-pipeline-rework §7 test 1).
+            // DSP flags are config-driven (voice-pipeline.md test 1).
             // Bare `false` values are only `ideal` constraints — Chromium may
             // still run its APM (AEC3) and duck capture after TTS playback.
             // `{exact: false}` forbids it; retry with plain values if the
@@ -1740,7 +1740,7 @@ class ComRing extends BaseComponent {
         }
     }
 
-    // VoiceSession handlers (stt-pipeline-rework A2): com-ring is a
+    // VoiceSession handlers (voice-pipeline.md A2): com-ring is a
     // subscriber of the unified /audio transport, nothing more. The
     // ScriptProcessorNode wake-word path and the JS downsampleBuffer are
     // retired; the server resamples with soxr (aliasing bug killed).
@@ -1921,7 +1921,7 @@ class ComRing extends BaseComponent {
         this.innerCircle.style.opacity = 0;
 
         try {
-            // A2 voice transport (stt-pipeline-rework): dictation streams
+            // A2 voice transport (voice-pipeline.md): dictation streams
             // as float32 PCM over the unified /audio socket. The frozen
             // MediaRecorder path is the fallback for a socket outage
             // (§5.1): entered never extended, its known bugs not fixed

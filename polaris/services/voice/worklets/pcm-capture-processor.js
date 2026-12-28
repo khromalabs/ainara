@@ -7,7 +7,7 @@
 // (see the repo LICENSE files; this notice is preserved in all copies)
 
 /**
- * PCM capture AudioWorklet processor (stt-pipeline-rework A2).
+ * PCM capture AudioWorklet processor (voice-pipeline.md A2).
  *
  * Replaces the deprecated ScriptProcessorNode + JS downsampleBuffer wake
  * word path and the MediaRecorder webm capture: posts raw float32 mono

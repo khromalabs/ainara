@@ -706,7 +706,7 @@ function appSetupShortcuts() {
                     + ` ring=${winState(comRingTrace)}`
                     + ` float=${winState(chatDisplayTrace)}`);
                 if (windowManager.isAnyApplicationWindowFocused()) {
-                    // A3a dual-role (stt-pipeline-rework): with the UI up
+                    // A3a dual-role (voice-pipeline.md): with the UI up
                     // and focused, the show key buys nothing as a summon —
                     // reuse it as hold-to-talk. The user's original design:
                     // one key ever needed (F1 summons; F1 talks once it is

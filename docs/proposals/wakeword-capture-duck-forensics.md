@@ -8,9 +8,9 @@ Chromium audio service state machine (long-standing, present in Chromium 132
 and 144) or machine-local (PipeWire/DMIC environment). Upstream report is
 blocked only on a standalone repro.
 
-Related: `docs/proposals/stt-pipeline-rework.md` (Phase D). This report is the
-evidence record for that phase; fold durable findings into
-`docs/architecture/` when resolved.
+Related: `docs/proposals/wakeword-reliability.md` (the rework's Phase D
+design). This report is the evidence record for that phase; fold durable
+findings into `docs/architecture/` when resolved.
 
 ## Symptom
 
