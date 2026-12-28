@@ -253,6 +253,11 @@ phrase immediately:
 - Each phrase returns as soon as the user breathes: the input visibly
   fills **while** they talk. This is the UX the commercial services sell;
   it does not require token streaming.
+- **Temperature fallback is capped at `[0.0, 0.2]` on the phrase path**
+  (measured 2026-12-28: the full 6-level ladder multiplies decode 3x on
+  low-confidence audio — 2.64s → 8.11s for one 2.4s phrase — and the
+  confidence gates drop that result anyway; clear speech never retries
+  so it pays nothing). The batch path keeps the full ladder.
 - Optional later enhancement (Phase D): rolling "live partial" over the
   in-progress phrase (~1s cadence, decode of the trailing window,
   discarded once the real phrase lands). Deferred — it doubles decode cost
@@ -420,8 +425,9 @@ Regressions stay bisectable.
   `_handleTranscriptionResult()`. Server protocol verified E2E against
   real speech (dictation turn ≡ batch result, empty turn → 0.0,
   wake-word silence → no frames, garbage frames ignored, reconnect).
-  Pending: live PTT/wake-word run (§7 tests), then delete `/wakeword`
-  with Phase B.
+  Pending: live PTT/wake-word run (§7 tests). The legacy `/wakeword`
+  route was deleted with Phase B (the unified socket is the only
+  transport; `/framework/stt` stays as the compat surface).
 - [x] **A3a — FSM refactor** (IDLE → LISTENING → ENDPOINTING →
   PROCESSING → SPEAKING; folds the #19 key-state PTT edges) as a
   standalone module (§5.6). IMPLEMENTED, awaiting live verification:
@@ -484,18 +490,41 @@ Regressions stay bisectable.
   document composer's Esc still abandons its draft (pre-existing
   semantics, untouched).
 
-### Phase B — Phrase streaming
+### Phase B — Phrase streaming (IMPLEMENTED 2026-12-28, awaiting live
+mic verification)
 
-- Silero endpointing in the dictation path (`min_silence` 500–700ms);
-  per-phrase greedy `transcribe_pcm`; `{type:"phrase"}` frames over the
-  socket; live append while talking.
-- **Full turn**: dispatch to the LLM on PTT release (or long silence
-  1.5–2s in wake-word dictation mode). Never send each phrase as an
-  independent message.
-- Legacy MediaRecorder path demoted to fallback; PyAudio `listen()`
-  retired to legacy.
-- 5-minute test of Chromium DSP in PipeWire (§7); if it does not apply,
-  RNNoise filter in PipeWire as fallback.
+- [x] Silero endpointing in the dictation path: stateful streaming VAD
+  wrapping the Silero v5 ONNX sessions shipped inside faster-whisper
+  (`framework/stt/silero_stream.py`, zero new dependencies — streaming
+  probabilities verified identical to the batch model, 0.28ms per 32ms
+  frame); `PhraseSegmenter` closes phrases on silence
+  (`stt.streaming.min_silence_ms`, default 600; threshold 0.4, min
+  speech 250ms, 40ms pad, 30s phrase ceiling); offline checks in
+  `scripts/evaluation/tests/test_phrase_segmenter.py`.
+- [x] Per-phrase greedy `transcribe_pcm(pcm, beam_size=1)`; each closed
+  phrase ships as `{type:"phrase"}` immediately; the turn summary
+  (concatenated text, weakest-link confidence) keeps arriving as the
+  `transcription` frame on turn_end so the client review modes keep
+  their turn-level meaning. Never send each phrase as an independent
+  message — the turn stays authoritative.
+- [x] Live append while talking (client): VoiceSession emits `phrase`;
+  com-ring appends into the draft via `stt-phrase` mid-turn (FSM stays
+  LISTENING); on the summary the review/send decision runs WITHOUT
+  re-appending — 'off' and empty-draft high-confidence 'auto' send and
+  clear the accumulator draft; review paths leave it untouched.
+- [x] Legacy MediaRecorder path demoted to fallback (A2 state); legacy
+  `/wakeword` socket route DELETED (unified socket is the only
+  transport); PyAudio `listen()` still legacy-retired.
+- [x] Headless E2E against the live server: real speech streamed at
+  48k over the socket → two bursts split at a 1s gap into two live
+  `phrase` frames, turn summary = exact concat @ weakest-link
+  confidence; warm phrase decode 3.34s for 2.4s of ADVERSARIAL audio
+  with the capped temperature chain (see §5.2) — clean speech decodes
+  faster (first pass succeeds, no retries).
+- [ ] 5-minute test of Chromium DSP in PipeWire (§7); if it does not
+  apply, RNNoise filter in PipeWire as fallback.
+- [ ] Live PTT mic run: phrases appear in the input mid-speech; latency
+  budget (§8 item 6) holds on real voice.
 
 ### Phase C — LLM correction
 
