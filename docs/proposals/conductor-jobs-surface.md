@@ -1,7 +1,7 @@
 # Proposal: Background job registry & result delivery (first consumer: Conductor plans)
 
-**Status:** Draft (§3.2 delivery: **implemented** 2026-12-24 via scheduled
-polling — see §3.2a)
+**Status:** Draft (§3.2 delivery and §3.3 plan cancel: **implemented**
+2026-12-24 — see §3.2a and §3.3)
 **Author:** Rubén Gómez
 **Date:** 2026-12-24
 **Related:** Issue #12 (skill builder — the other gated meta-capability), Issue #18 (operation authorization policy — the posture layer these gates will migrate into), Issues #26/#35 (agent runs: poll bracket + user-facing cancel — the existing partial precedent)
@@ -110,10 +110,22 @@ not give observation or cancellation.
 ### 3.3 Skill surface
 
 `system_conductor` (or a successor `jobs` capability) grows:
-- `action='jobs'` — registry listing (all kinds, not just plans);
-- `action='cancel'` with the same deny-by-default posture as `run`
-  (cancel is an operation on real side effects too; allowlist or #18 posture
-  governs which jobs may be cancelled from a conversation).
+- ~~`action='cancel'` with the same deny-by-default posture as `run`~~ —
+  **DONE 2026-12-24** (same allowlist governs which plans may be cancelled
+  from a conversation; the stop itself is reported by the §3.2a watch as a
+  `stopped` terminal event, so the user gets mechanical confirmation);
+- `action='jobs'` — registry listing (all kinds, not just plans) — open.
+
+Plan-level cancel is implemented cooperatively (2026-12-24): Bureau exposes
+`POST /v1/conductor/plans/<plan_name>/cancel`; `cancel_plan` aims a
+run-scoped flag at the current run (a cancel racing a natural completion can
+never leak into the next run), the executor stops launching steps, aborts
+the in-flight ones with the same machinery as a plan-failure abort, and
+marks the plan `stopped` with "Cancelled by user request" as the failure
+reason. `GET /v1/conductor/status` also publishes `running_steps` for a
+running plan (what is executing right now). The standalone uniform job
+registry (§3.1) remains open — provenance for the watch is carried by
+`plan_status`/`current_run_id` for now.
 
 ### 3.4 Polaris surface (later phase)
 
@@ -126,14 +138,15 @@ the allowlist/posture.
 1. **Done (this task, 2026-12-24):** `action='status'` + honest trigger
    receipt in `system_conductor`; observe-only matcher steering when the
    allowlist is empty; `docs/architecture/bureau.md` reference page.
-2. **Phase 1:** Bureau job registry + plan cancel endpoint (reuses existing
-   step-termination machinery).
+2. **Phase 1:** Bureau job registry + plan cancel endpoint. Cancel endpoint
+   and cooperative executor protocol — **DONE 2026-12-24** (see §3.3); the
+   standalone registry remains open.
 3. **Phase 2 (delivery — DONE, superseded by §3.2a):** plan completion now
    reaches the user via the conductor skill's scheduled poll + notification
    pipeline. The registry-based poll-on-turn trail records remain relevant
    only for non-plan job kinds (agent runs), if ever needed.
-4. **Phase 3:** `cancel`/`jobs` skill actions behind the same gating as
-   `run`; migrate gate to the #18 posture layer when it lands.
+4. **Phase 3:** `cancel` skill action — **DONE 2026-12-24**; `jobs` listing
+   action and the #18 posture migration remain open.
 5. **Phase 4:** Polaris jobs panel; the optional push delivery (option b) is
    unnecessary for plan completions — the notification pipeline covers it.
 

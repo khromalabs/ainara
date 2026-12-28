@@ -172,6 +172,11 @@ class Conductor:
         self.plans: Dict[str, Plan] = {}
         self.plan_status: Dict[str, Dict[str, Any]] = {}
         self._locks: Dict[str, threading.Lock] = {}
+        # Cancel protocol (cooperative): plan_name -> run_id the cancel is
+        # aimed at. Scoped to the run id on purpose — a cancel racing a
+        # natural completion can never leak into the NEXT run, because the
+        # executor consumes an entry only when it names its own run.
+        self._cancel_requested: Dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -328,6 +333,30 @@ class Conductor:
         thread.start()
         return run_id, None
 
+    def cancel_plan(self, plan_name: str) -> tuple:
+        """Request cancellation of a plan's current run.
+
+        Cooperative: aims a cancel flag at the CURRENT run (its
+        ``current_run_id``); the executor thread stops launching new steps,
+        aborts the ones in flight (same machinery as a plan-failure abort)
+        and marks the plan ``stopped``. Nothing is terminated synchronously
+        here — cancel latency is bounded by the executor's poll cycle
+        (~seconds), which keeps the endpoint race-safe against harvesting.
+
+        Returns ``(run_id, error_str)`` where *error_str* is ``None`` on
+        success or:
+
+        * ``"plan_not_found"`` – no plan with that name is loaded
+        * ``"not_running"``   – nothing to cancel (no current run id)
+        """
+        if plan_name not in self.plans:
+            return None, "plan_not_found"
+        run_id = self.plan_status.get(plan_name, {}).get("current_run_id")
+        if not run_id:
+            return None, "not_running"
+        self._cancel_requested[plan_name] = run_id
+        return run_id, None
+
     # ------------------------------------------------------------------
     # DAG execution
     # ------------------------------------------------------------------
@@ -342,6 +371,18 @@ class Conductor:
         """
         log_prefix = f"[conductor:{plan_name}:{run_id}]"
         plan = self.plans[plan_name]
+
+        # Consume a pending cancel aimed at THIS run. Scoped by run_id (see
+        # __init__): a stale entry from a previous run is discarded silently,
+        # and a cancel that lands in the trigger-to-executor window aborts
+        # the run before any step launches.
+        pending_cancel = self._cancel_requested.pop(plan_name, None)
+        cancelled = pending_cancel == run_id
+        if cancelled:
+            logger.warning(
+                "%s Cancel arrived before the executor started — aborting",
+                log_prefix,
+            )
 
         # --- Static bindings snapshot (variables + config aliases) ---
         # Resolved once per run; mid-run config reloads do not affect it.
@@ -400,6 +441,13 @@ class Conductor:
 
         try:
             while not failed and len(completed) < len(plan.steps):
+                if self._cancel_requested.get(plan_name) == run_id:
+                    self._cancel_requested.pop(plan_name, None)
+                    cancelled = True
+                    logger.warning(
+                        "%s Cancel requested — stopping plan", log_prefix
+                    )
+                    break
                 ready = plan.get_ready_steps(completed)
                 # Filter out steps already running
                 ready = [s for s in ready if s not in running_step_ids]
@@ -498,6 +546,11 @@ class Conductor:
                         break
 
                     running_step_ids[step_name] = step_id
+                    # Published so status surfaces (and cancel receipts) can
+                    # show what a running plan is executing right now.
+                    self.plan_status[plan_name]["running_step_ids"] = dict(
+                        running_step_ids
+                    )
                     logger.info(
                         "%s Launched %s step '%s' (id=%s)",
                         log_prefix,
@@ -525,6 +578,9 @@ class Conductor:
 
                 for step_name, result in newly_completed.items():
                     del running_step_ids[step_name]
+                    self.plan_status[plan_name]["running_step_ids"] = dict(
+                        running_step_ids
+                    )
 
                     if result.get("failure_reason") or result.get("error"):
                         failed = True
@@ -609,7 +665,22 @@ class Conductor:
             )
 
         # Finalize
-        if failed:
+        if cancelled:
+            # Same abort machinery as a plan-failure abort: terminate every
+            # step still in flight and record why no result was harvested.
+            aborted_steps.update(
+                self._abort_running_steps(running_step_ids, log_prefix)
+            )
+            self.plan_status[plan_name]["state"] = "stopped"
+            self.plan_status[plan_name]["last_result"] = "stopped"
+            self.plan_status[plan_name]["last_failure"] = {
+                "run_id": run_id,
+                "step": None,
+                "reason": "Cancelled by user request",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            logger.warning("%s Plan CANCELLED by user request", log_prefix)
+        elif failed:
             self.plan_status[plan_name]["state"] = "failed"
             self.plan_status[plan_name]["last_result"] = "failed"
             self.plan_status[plan_name]["last_failure"] = {
@@ -654,7 +725,7 @@ class Conductor:
         # condition path degrades silently by design. If stricter behaviour
         # is ever wanted, validate the path's first segment against step
         # names in Plan._validate and/or fail the run on eval errors.
-        if not failed and plan.avoid_report_if:
+        if not failed and not cancelled and plan.avoid_report_if:
             condition = plan.avoid_report_if
             invert = False
             if condition.startswith('not '):
@@ -678,6 +749,7 @@ class Conductor:
                         "truthy" if is_truthy else "falsy (negated)",
                     )
                     # Clean up state and release lock without writing a report
+                    self.plan_status[plan_name].pop("running_step_ids", None)
                     self.plan_status[plan_name].pop("current_run_id", None)
                     lock.release()
                     return
@@ -689,9 +761,12 @@ class Conductor:
             plan=plan,
             scratchpad=scratchpad,
             completed=completed,
-            failed=failed,
+            failed=failed or cancelled,
             failed_step=failed_step,
-            failure_reason=failure_reason,
+            failure_reason=(
+                failure_reason
+                or ("Cancelled by user request" if cancelled else None)
+            ),
             skipped_steps=skipped_steps,
             aborted_steps=aborted_steps,
             log_prefix=log_prefix,
@@ -700,6 +775,11 @@ class Conductor:
             binding_failures=binding_failures,
         )
 
+        self.plan_status[plan_name].pop("running_step_ids", None)
+        # Drop a cancel aimed at this run that was never consumed (lost the
+        # race against natural completion): it must not leak anywhere.
+        if self._cancel_requested.get(plan_name) == run_id:
+            self._cancel_requested.pop(plan_name, None)
         self.plan_status[plan_name].pop("current_run_id", None)
         lock.release()
 
@@ -1567,11 +1647,15 @@ class Conductor:
         result = {}
         for plan_name, plan in self.plans.items():
             status = self.plan_status.get(plan_name, {})
-            result[plan_name] = {
+            entry = {
                 "state": status.get("state", "unknown"),
                 "steps": list(plan.steps.keys()),
                 "last_run": status.get("last_run"),
                 "last_result": status.get("last_result"),
                 "last_failure": status.get("last_failure"),
             }
+            running = status.get("running_step_ids") or {}
+            if running:
+                entry["running_steps"] = sorted(running.keys())
+            result[plan_name] = entry
         return result

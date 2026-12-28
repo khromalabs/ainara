@@ -67,12 +67,13 @@ class SystemConductor(Skill):
     """Trigger and inspect Ainara Conductor plans via the Bureau API."""
 
     matcher_info = (
-        "Use this skill to RUN a named Ainara automation plan (Conductor plan) on"
-        " demand, or to list which plans exist and which are runnable. This is how"
+        "Use this skill to RUN a named Ainara automation plan (Conductor plan)"
+        " on demand, to CANCEL one that is currently running, or to list"
+        " which plans exist and which are runnable. This is how"
         " a multi-step routine is executed as a whole rather than by calling its"
         " individual skills one at a time — it preserves the plan's step order and"
         " its safety gates. Keywords: run plan, run the routine, trigger"
-        " automation, conductor plan, list plans."
+        " automation, cancel plan, stop plan, conductor plan, list plans."
     )
 
     def __init__(self):
@@ -169,11 +170,13 @@ class SystemConductor(Skill):
             # framework-facing surface invoked by the scheduler directly, and
             # the scheduler never reads annotations. Advertising "poll" here
             # would only invite the model to route conversations to it.
-            Literal["run", "list", "status"],
+            Literal["run", "list", "status", "cancel"],
             "'list' the Conductor's plans and which are allowed to be triggered"
             " (read-only, always available); 'status' shows each plan's run"
             " state (idle/running/failed), last run and last failure"
-            " (read-only, always available); 'run' triggers one by name.",
+            " (read-only, always available); 'run' triggers one by name;"
+            " 'cancel' stops a currently running plan (same allowlist as"
+            " 'run').",
         ] = "list",
         plan: Annotated[
             Optional[str],
@@ -225,6 +228,69 @@ class SystemConductor(Skill):
                     " run failed. Full run detail is written to Bureau's"
                     " forensic reports (<logging.directory>/bureau/reports/)."
                 ),
+            }
+
+        if action == "cancel":
+            if not plan:
+                return {
+                    "cancelled": False,
+                    "error": "action='cancel' needs a plan name. Use"
+                             " action='status' to see what is running.",
+                }
+            if plan not in self._allowed():
+                return self._refusal(plan)
+            url = f"{self.base_url}/v1/conductor/plans/{plan}/cancel"
+            try:
+                r = requests.post(url, timeout=self.timeout)
+            except requests.ConnectionError:
+                return {
+                    "cancelled": False,
+                    "error": f"Bureau not reachable at {self.base_url}",
+                    "reachable": False,
+                }
+            except requests.Timeout:
+                return {
+                    "cancelled": None,
+                    "error": f"Bureau timed out after {self.timeout}s while"
+                             " sending the cancel request.",
+                }
+            try:
+                payload = r.json()
+            except ValueError:
+                payload = {"detail": r.text[:300]}
+            if r.status_code == 200:
+                return {
+                    "cancelled": True,
+                    "plan": plan,
+                    "run_id": payload.get("run_id"),
+                    "result": payload,
+                    "note": "Cancel requested — in-flight steps are"
+                            " terminated and the plan is marked stopped. The"
+                            " stop is confirmed automatically by a"
+                            " notification shortly.",
+                }
+            if r.status_code == 409:
+                return {
+                    "cancelled": False,
+                    "plan": plan,
+                    "skipped": "not_running",
+                    "detail": payload,
+                    "note": "Nothing to cancel — the plan is not currently"
+                            " running.",
+                }
+            if r.status_code == 404:
+                return {
+                    "cancelled": False,
+                    "plan": plan,
+                    "error": f"Bureau does not know a plan called '{plan}'."
+                             " It must be in the config's bureau/ plans"
+                             " directory.",
+                }
+            return {
+                "cancelled": False,
+                "plan": plan,
+                "status_code": r.status_code,
+                "error": payload,
             }
 
         if not plan:

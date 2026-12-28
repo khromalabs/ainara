@@ -906,6 +906,55 @@ def abort_all_agents():
     )
 
 
+@app.route("/v1/conductor/plans/<plan_name>/cancel", methods=["POST"])
+def cancel_conductor_plan(plan_name):
+    """
+    Request cancellation of a conductor plan's current run.
+
+    Cooperative cancel: the executor stops launching new steps, aborts the
+    ones in flight and marks the plan ``stopped``. The stop is reported
+    through the notification pipeline by the scheduled completion watch.
+
+    Returns 200 with ``run_id`` if the cancel was requested.
+    Returns 404 if the plan is unknown, 409 if nothing is running.
+    """
+    if conductor is None:
+        return jsonify({"error": "Conductor not initialized"}), 503
+
+    run_id, error = conductor.cancel_plan(plan_name)
+
+    if error == "plan_not_found":
+        return jsonify({"error": f"Plan '{plan_name}' not found"}), 404
+    if error == "not_running":
+        return (
+            jsonify(
+                {
+                    "error": f"Plan '{plan_name}' is not currently running",
+                    "plan_name": plan_name,
+                }
+            ),
+            409,
+        )
+    if error:
+        return jsonify({"error": error}), 500
+
+    logger.info(
+        "Cancel requested for plan '%s' (run_id=%s)", plan_name, run_id
+    )
+    return (
+        jsonify(
+            {
+                "cancelled": "requested",
+                "plan": plan_name,
+                "run_id": run_id,
+                "note": "In-flight steps are being terminated; the plan is"
+                        " marked stopped shortly.",
+            }
+        ),
+        200,
+    )
+
+
 @app.route("/v1/conductor/status", methods=["GET"])
 def conductor_status():
     """Get the status of all conductor plans."""
