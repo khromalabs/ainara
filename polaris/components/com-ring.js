@@ -104,6 +104,11 @@ class ComRing extends BaseComponent {
             // flight are queued here, never dropped, and dispatched
             // newline-joined when the current answer finishes streaming.
             this.pendingUserMessages = [];
+            // Duplicate-send guard (2026-12-28): the transcription turn id
+            // whose send decision was already made. One send decision per
+            // turn, whatever races the frame delivery. Reset on socket
+            // (re)open — the server restarts turn ids per connection.
+            this.handledTurnId = null;
             this.keyCheckInterval = null;
             console.log('ComRing: Config manager initialized');
             this.currentView = 'ring';
@@ -1531,6 +1536,23 @@ class ComRing extends BaseComponent {
         }
 
         if (text && text.trim()) {
+            // One-shot per turn (2026-12-28 duplicate-send): a repeated
+            // transcription frame for a turn whose send decision was
+            // already made must never reach the send paths again. A
+            // second handling re-runs queueOrProcessUserMessage with the
+            // same text; while the first copy's exchange is in flight it
+            // lands in pendingUserMessages and a later flush point
+            // re-sends it as its own conversational turn — the observed
+            // duplicate (same query POSTed 64s apart, the second exactly
+            // at the TTS queue drain). Turn ids are per-connection and
+            // restart on reconnect: reset handledTurnId on socket open.
+            if (result && typeof result.turn === 'number') {
+                if (this.handledTurnId === result.turn) {
+                    console.log(`Transcription turn ${result.turn} already dispatched, dropping duplicate frame`);
+                    return;
+                }
+                this.handledTurnId = result.turn;
+            }
             // Phase C: remember what this turn appended (the streamed
             // phrases, or the whole-turn text) and its server turn id,
             // so a late `corrected` frame can find and swap its own
@@ -1549,12 +1571,20 @@ class ComRing extends BaseComponent {
                      !this.turnDraftOccupiedAtStart &&
                      !this.shouldReview(text, confidence));
                 if (autoSend) {
-                    await this.queueOrProcessUserMessage(text);
-                    // The draft WAS the accumulator: the turn went out,
-                    // so clear it (the same discard the ✕ performs). The
-                    // review paths ('on', occupied-draft 'auto') leave it
-                    // in the input untouched.
+                    // Sent text is dead text (2026-12-28 duplicate-send):
+                    // the accumulator draft is cleared NOW, before the
+                    // dispatch await — the old order cleared it only after
+                    // the whole exchange settled (queueOrProcessUserMessage
+                    // resolves when the answer finishes), keeping the
+                    // already-sent text alive in the composer for the
+                    // exchange's full duration where any second submit
+                    // path could re-send it. The content is captured in
+                    // `text`; queueOrProcess either dispatches it or
+                    // stores it in pendingUserMessages — neither reads
+                    // the draft.
                     ipcRenderer.send('exit-typing-mode');
+                    this.turnRawText = '';
+                    await this.queueOrProcessUserMessage(text);
                 }
                 this.state.isAwaitingResponse = false;
                 if (!this.fsm.isIdle()) this.fsm.toIdle();
@@ -1792,6 +1822,10 @@ class ComRing extends BaseComponent {
 
         vs.on('state', (s) => {
             if (s.socket === 'open') {
+                // Turn ids restart per server connection: a stale
+                // handledTurnId from the previous connection would drop
+                // the first legitimate turn after a reconnect.
+                this.handledTurnId = null;
                 if (this.wakeWordEnabled) {
                     this.emitEvent('wakeword-active');
                     ipcRenderer.send('wakeword-status', 'listening');
