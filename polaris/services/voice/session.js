@@ -18,7 +18,10 @@
  *
  * Emits events:
  * - 'wakeword'      — server detection {detected, model, score}
- * - 'transcription' — dictation turn result {text, confidence, language}
+ * - 'transcription' — dictation turn result {text, confidence, language, turn}
+ * - 'phrase'        — live per-phrase append while talking {text, confidence}
+ * - 'corrected'     — Phase C LLM correction swap {text, turn} (fail-open:
+ *                     arrives after the raw turn; may never arrive)
  * - 'error'         — {message} (server error frame or transport failure)
  * - 'state'         — {socket: 'connecting'|'open'|'down'|'off', mode}
  * - 'turn_overflow' — the 10-minute turn cap stopped the capture
@@ -198,6 +201,8 @@ class VoiceSession {
                 this.emit('wakeword', msg);
             } else if (msg.type === 'phrase') {
                 this.emit('phrase', msg);
+            } else if (msg.type === 'corrected') {
+                this.emit('corrected', msg);
             } else if (msg.type === 'transcription') {
                 this.emit('transcription', msg);
             } else if (msg.type === 'error') {

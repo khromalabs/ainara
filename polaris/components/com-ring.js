@@ -1531,6 +1531,12 @@ class ComRing extends BaseComponent {
         }
 
         if (text && text.trim()) {
+            // Phase C: remember what this turn appended (the streamed
+            // phrases, or the whole-turn text) and its server turn id,
+            // so a late `corrected` frame can find and swap its own
+            // turn's text in the draft — never a newer turn's.
+            this.turnId = result.turn;
+            this.turnRawText = text;
             if (this.turnPhrasesStreamed) {
                 // Phase B: the phrases already live in the draft —
                 // re-routing result.text here would duplicate them. Only
@@ -1600,6 +1606,29 @@ class ComRing extends BaseComponent {
         this.turnPhrasesStreamed = true;
         ipcRenderer.send('stt-phrase', text);
         ipcRenderer.send('focus-chat-display');
+    }
+
+    /**
+     * Phase C (stt-pipeline-rework §5.4): the server's LLM correction
+     * pass finished. Relay the swap to the composer surface — it owns
+     * the draft and replaces this turn's raw text only if the draft
+     * still holds it verbatim (fail-open: edited, sent or cleared
+     * drafts just ignore the frame).
+     */
+    _handleCorrected(msg) {
+        if (this.ignoreIncomingEvents) return;
+        const corrected = ((msg && msg.text) || '').trim();
+        if (!corrected || !this.turnRawText) return;
+        if (msg.turn !== undefined && this.turnId !== undefined &&
+            msg.turn !== this.turnId) {
+            console.log('[VoiceCorrection] stale corrected frame', msg.turn,
+                'vs turn', this.turnId, '- dropped');
+            return;
+        }
+        ipcRenderer.send('stt-corrected', {
+            raw: this.turnRawText,
+            corrected: corrected,
+        });
     }
 
     /**
@@ -1741,6 +1770,8 @@ class ComRing extends BaseComponent {
         vs.on('phrase', (msg) => this._handleLivePhrase(msg));
 
         vs.on('transcription', (result) => this._handleTranscriptionResult(result));
+
+        vs.on('corrected', (msg) => this._handleCorrected(msg));
 
         vs.on('error', (err) => {
             console.error('[VoiceSession] error:', err.message);

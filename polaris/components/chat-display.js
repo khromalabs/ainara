@@ -278,6 +278,33 @@ class ChatDisplay extends BaseComponent {
     }
 
     /**
+     * Phase C (stt-pipeline-rework §5.4): the server's LLM correction
+     * pass finished — replace this turn's raw text with the corrected
+     * version IN PLACE, wherever it sits in the draft (there may be
+     * user-typed text before it). Fail-open: if the draft no longer
+     * holds the raw turn verbatim — user edited it, cleared it, or the
+     * turn was already sent — the swap is dropped and the raw text
+     * stands. Silence (raw) beats a blocked input; the corrector never
+     * gets to destroy content the user touched.
+     */
+    swapDictationText(raw, corrected) {
+        const input = this.textInput;
+        const value = input.value;
+        const needle = raw.trim();
+        if (!needle || !value) return;
+        const idx = value.indexOf(needle);
+        if (idx === -1) {
+            console.log('ChatDisplay: correction target no longer in draft, dropped');
+            return;
+        }
+        input.value = value.slice(0, idx) + corrected +
+            value.slice(idx + needle.length);
+        this.historyIndex = this.messageHistory.length;
+        this.autoResizeTextArea();
+        console.log('ChatDisplay: corrected turn swapped into draft');
+    }
+
+    /**
      * Stage a file-browser reference into the draft (terminal pick),
      * summoning typing mode with focus. ONE span holds the reference:
      * re-picking replaces it if the user left it intact; user-edited
@@ -638,6 +665,15 @@ class ChatDisplay extends BaseComponent {
                     await this.enterTypingMode();
                     this.appendDictation(text);
                     this.textInput.focus();
+                });
+
+                ipcRenderer.on('stt-corrected', (event, payload) => {
+                    // Phase C fail-open swap (stt-pipeline-rework §5.4):
+                    // corrected text replaces the turn's raw text only
+                    // while the draft still holds it verbatim.
+                    if (payload && payload.corrected) {
+                        this.swapDictationText(payload.raw, payload.corrected);
+                    }
                 });
 
                 ipcRenderer.on('draft-occupied-query', (event, requestId) => {

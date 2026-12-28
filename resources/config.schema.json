@@ -815,6 +815,15 @@
             "type": "object",
             "properties": {
                 "language": {"type": "string"},
+                "correction": {
+                    "type": "object",
+                    "description": "LLM correction pass over the dictation turn (stt-pipeline-rework Phase C). Fail-open: raw text is already on screen; a failed pass changes nothing.",
+                    "properties": {
+                        "enabled": {"type": "boolean", "description": "Run the LLM correction pass on turn end (default true)."},
+                        "model": {"type": "string", "description": "Model id for the correction pass; defaults to the resident chat model."},
+                        "timeout_s": {"type": "integer", "minimum": 5, "maximum": 120, "description": "Bounding timeout for one correction call (default 25s)."}
+                    }
+                },
                 "streaming": {
                     "type": "object",
                     "description": "Phrase-streaming endpointing over the unified audio socket (stt-pipeline-rework Phase B).",

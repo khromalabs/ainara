@@ -28,6 +28,7 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import time
 import wave
 from datetime import date, datetime, timedelta, timezone
@@ -73,6 +74,10 @@ from ainara.framework.vault import (
 )
 from ainara.framework.vault.keystore import KeystoreProvider
 from ainara.framework.vault.wallet import WalletKeyDerivation
+from ainara.framework.stt.correction import (
+    build_correction_messages,
+    correction_diverges,
+)
 from ainara.framework.stt.faster_whisper import FasterWhisperSTT
 from ainara.framework.stt.silero_stream import PhraseSegmenter, SileroStreamVAD
 from ainara.framework.stt.whisper import WhisperSTT
@@ -1105,6 +1110,15 @@ def create_app():
     VAD_MIN_SPEECH_MS = 250
     VAD_SPEECH_PAD_MS = 40
     VAD_MAX_PHRASE_S = 30
+    # Phase C correction pass (stt-pipeline-rework §5.4): enabled by
+    # default — field evidence is strong and the fail-open path is safe
+    # (raw text is already on screen when the LLM fails). Timeout is
+    # bounded via the provider's request_timeout override.
+    STT_CORRECTION_ENABLED = config.get("stt.correction.enabled", True)
+    STT_CORRECTION_MODEL = config.get("stt.correction.model", None)
+    STT_CORRECTION_TIMEOUT_S = config.get("stt.correction.timeout_s", 25)
+    STT_CORRECTION_HOTWORDS = config.get(
+        "stt.modules.faster_whisper.hotwords", [])
 
     def _make_ww_probe():
         """[WakeWordProbe] opt-in diagnostics for the unified audio socket
@@ -1166,7 +1180,9 @@ def create_app():
 
         Server → client frames (JSON):
           {"type": "wakeword", "detected": true, "model", "score"}
-          {"type": "transcription", "text", "confidence", "language"}
+          {"type": "phrase", "text", "confidence"}
+          {"type": "transcription", "text", "confidence", "language", "turn"}
+          {"type": "corrected", "text", "turn"}
           {"type": "error", "message"}
 
         Wake word frames stream continuously; dictation frames are only
@@ -1176,6 +1192,12 @@ def create_app():
         back as a {"type": "phrase"} frame; the turn summary (weakest-link
         confidence) still arrives as {"type": "transcription"} on turn_end
         so the client's review modes keep their turn-level meaning.
+        Phase C (§5.4): a LLM correction pass runs async after turn_end;
+        when it succeeds and passes the mechanical divergence guard, its
+        result arrives as a {"type": "corrected"} frame keyed by turn id
+        (fail-open: the client swaps it into the draft only if the raw
+        turn text is still there verbatim; raw text already on screen is
+        never blocked by the pass).
         """
         logger.info("Unified audio socket connected")
 
@@ -1185,6 +1207,14 @@ def create_app():
             "mode": "off",
             "turn_started": 0.0,
             "cooldown_until": 0.0,
+            # Phase C: monotonic turn id — the client matches the
+            # corrected frame to the turn it may still be editing
+            "turn_id": 0,
+            # Cached correction LLM (Phase C): building LiteLLM costs
+            # seconds (provider resolve + context-window init) — built
+            # once on the first correction, reused for the connection
+            # lifetime (config changes apply on service restart).
+            "correction_llm": None,
             # Phrase streaming (dictation branch, Phase B)
             "vad": None,
             "segmenter": None,
@@ -1266,6 +1296,77 @@ def create_app():
                         pass
                     break
 
+        def correct_turn(raw_text: str, turn_id: int, sock: "ws") -> None:
+            """Phase C (§5.4): async LLM correction pass over the turn's
+            raw text. Runs in a daemon thread — phrases already landed
+            raw and instantly; the corrected turn swaps in whenever it
+            is ready (the client replaces the raw substring it still
+            holds, keyed by turn id). Fail-open: any error, timeout,
+            guard rejection or disabled config means the frame never
+            ships and nothing happens — silence (raw) beats a blocked
+            input.
+
+            The correction is a standalone completion with its OWN
+            system prompt (correction.py contract): it must NOT go
+            through ChatManager, which would wrap it in the assistant's
+            persona and answer the user. The resident chat provider is
+            resolved through LiteLLM; `stt.correction.model` swaps the
+            model, and request_timeout bounds the wait. Previous-turn
+            context (§5.4 optional) is not wired yet — the eval shows
+            the pass works without it; adding it means reading chat
+            history here.
+            """
+            logger.info(
+                f"Correction turn {turn_id}: pass started "
+                f"(enabled={STT_CORRECTION_ENABLED})")
+            if not STT_CORRECTION_ENABLED or not raw_text.strip():
+                return
+            try:
+                from ainara.framework.llm.litellm import LiteLLM
+
+                if state["correction_llm"] is None:
+                    provider_cfg = dict(LiteLLM().provider)
+                    provider_cfg["request_timeout"] = STT_CORRECTION_TIMEOUT_S
+                    if STT_CORRECTION_MODEL:
+                        provider_cfg["model"] = STT_CORRECTION_MODEL
+                    state["correction_llm"] = LiteLLM(
+                        provider_config=provider_cfg)
+                llm = state["correction_llm"]
+                t0 = time.time()
+                out = llm.chat(
+                    build_correction_messages(
+                        raw_text, hotwords=STT_CORRECTION_HOTWORDS),
+                    temperature=0.0,
+                )
+                corrected = (out or "").strip() if isinstance(out, str) \
+                    else ""
+                latency = time.time() - t0
+                if not corrected:
+                    logger.info(
+                        f"Correction turn {turn_id}: empty output, "
+                        "raw kept")
+                    return
+                if correction_diverges(raw_text, corrected):
+                    logger.info(
+                        f"Correction turn {turn_id}: mechanical guard "
+                        "rejected implausible divergence, raw kept")
+                    return
+                if corrected == raw_text.strip():
+                    logger.info(
+                        f"Correction turn {turn_id}: nothing to fix")
+                    return
+                logger.info(
+                    f"Correction turn {turn_id}: {latency:.2f}s "
+                    f"raw={raw_text[:50]!r} "
+                    f"corrected={corrected[:50]!r}")
+                sock.send(json.dumps({
+                    "type": "corrected", "text": corrected,
+                    "turn": turn_id,
+                }))
+            except Exception as e:  # noqa: BLE001 — fail-open by design
+                logger.info(
+                    f"Correction turn {turn_id} failed (raw kept): {e}")
+
         def finish_turn():
             """Close the dictation turn: flush the phrase in progress,
             then send the turn summary (concatenated text, weakest-link
@@ -1279,12 +1380,23 @@ def create_app():
             confidence = min(c for _, c in phrases) if phrases else 0.0
             try:
                 ws.send(json.dumps({
-                    "type": "transcription",
-                    "text": text, "confidence": confidence,
-                    "language": None,
+                    "type": "transcription", "text": text,
+                    "confidence": confidence, "language": None,
+                    "turn": state["turn_id"],
                 }))
             except Exception:
                 pass
+            # Phase C: the correction pass races the user's review —
+            # phrases are already in the input, the corrected turn
+            # arrives as its own frame whenever ready (fail-open). The
+            # socket reference is captured because the handler closes
+            # over `ws`, which stays valid for this connection's life.
+            if text:
+                threading.Thread(
+                    target=correct_turn,
+                    args=(text, state["turn_id"], ws),
+                    daemon=True,
+                ).start()
 
         def transcribe_phrase(pcm: "np.ndarray") -> None:
             """Greedy per-phrase transcription (§5.2: beam_size=1 on CPU
@@ -1382,6 +1494,7 @@ def create_app():
                     return
                 state["turn_started"] = time.time()
                 state["phrases"] = []
+                state["turn_id"] += 1
                 arm_segmenter()
                 logger.info("Audio socket dictation turn started")
             elif mtype == "turn_end":
