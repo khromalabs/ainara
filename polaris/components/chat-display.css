@@ -31,6 +31,18 @@
     /* border: 1px solid blue; */
 }
 
+/* Switch choreography (composer unification): the whole window fades
+ * out before a view switch morphs the surfaces, and fades back in at
+ * its new location once the geometry is applied while hidden. Main
+ * sequences the phases; this is only the transition. */
+:host {
+    transition: opacity 0.25s ease;
+}
+
+:host(.switch-fade) {
+    opacity: 0;
+}
+
 .typing-container {
     position: fixed;
     bottom: 60px;  /* Adjust this value to position it where you want */
@@ -43,9 +55,23 @@
     pointer-events: auto;
 }
 
+/* Composer unification: in document view the float WINDOW is re-wrapped
+ * by main around the bar strip below the document frame (same spot the
+ * embedded composer occupied — window top = bar top, window width =
+ * column width minus 30px). The bar fills the window from its top edge
+ * and grows downward, exactly like the embedded composer did. The bar's
+ * own styling is untouched: same input, same spot, one implementation. */
+.typing-container.document-mode {
+    width: 98%;
+    bottom: auto;
+    transform: translateX(-50%) translateY(-40%);
+    max-height: 300px;
+}
+
 .typing-area {
     width: 100%;
-    padding: 8px 16px;
+    /* Right padding reserves room for the inline clear button */
+    padding: 8px 40px 8px 16px;
     border-radius: 10px;
     border: none;
     background-color: rgba(0, 0, 0, 0.3);
@@ -68,6 +94,53 @@
     background-color: rgba(0, 0, 0, 0.5);
     box-shadow: 0 0 10px rgba(255, 255, 255, 0.8),
                 0 0 20px rgba(255, 255, 255, 0.1);
+}
+
+/* Layered Esc, hold-to-discard arming (framework/esc-guard.js): while
+ * armed, the focus glow fades white -> red over exactly the guard's
+ * hold window — 1s, keep in sync with EscGuard's holdMs default.
+ * Releasing mid-fade snaps back to white (the transition only exists
+ * while armed, so the disarm is instant: cancelled = immediately
+ * harmless again). */
+.typing-area.esc-arming:focus {
+    transition: box-shadow 0.5s ease;
+    box-shadow: 0 0 10px rgba(255, 82, 82, 0.85),
+                0 0 22px rgba(255, 82, 82, 0.3);
+}
+
+/* A3b accumulator: quick way to clean up the draft (✕ clears the box;
+ * Esc hides and preserves, Enter sends). Sits INSIDE the input on the
+ * right, like the clear icon in browser text fields — not top-right of
+ * the container, which read as "close the control". Revealed only when
+ * the textarea holds text (placeholder-shown sibling trick) and only
+ * in typing mode. */
+.draft-clear {
+    position: absolute;
+    top: 50%;
+    right: 20px;
+    transform: translateY(-50%);
+    width: 25px;
+    height: 25px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 20px;
+    line-height: 20px;
+    text-align: center;
+    cursor: pointer;
+    display: none;
+    z-index: 2;
+}
+
+.draft-clear:hover {
+    background: rgba(255, 255, 255, 0.15);
+    color: rgba(255, 255, 255, 1);
+}
+
+.typing-container.active .typing-area:not(:placeholder-shown) ~ .draft-clear {
+    display: block;
 }
 
 .chat-container {

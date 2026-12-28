@@ -98,7 +98,10 @@ let appReady = false;
 let docsSites = [];
 
 const shortcutKey = config.get('shortcuts.show', 'F1');
-const triggerKey = config.get('shortcuts.trigger', 'Space');
+// NOTE: `shortcuts.trigger` is retired — the show key doubles as
+// push-to-talk (summon when hidden, hold-to-talk when visible), so
+// there is no separate trigger key anymore. Legacy config values for
+// it are inert.
 const hideKey = config.get('shortcuts.hide', 'Escape');
 const myEmitter = new EventEmitter();
 
@@ -377,8 +380,12 @@ async function appFirstInitializationTasks() {
                     // edit. Refocusing the ring here would leave the app
                     // keyboard-dead on that surface.
                     const chatDisplay = windowManager.getWindow('chatDisplay');
-                    if (chatDisplay && chatDisplay.isTypingMode &&
-                        !comRing.isDocumentView) {
+                    // Composer unification: typing mode pending means the
+                    // FLOAT has the caret — in every view (in document
+                    // view the float window sits in the strip below the
+                    // frame). Refocusing the ring here would leave the
+                    // app keyboard-dead on that surface.
+                    if (chatDisplay && chatDisplay.isTypingMode) {
                         chatDisplay.window.focus();
                         return;
                     }
@@ -396,13 +403,6 @@ async function appFirstInitializationTasks() {
                         comRing.window.setAlwaysOnTop(true);
                     }
                     comRing.focus();
-                    // Stage 3 (document-view composer proposal): typing
-                    // pending in document view — the caret belongs to the
-                    // embedded composer, not to a hidden floating bar.
-                    if (comRing.isDocumentView && chatDisplay &&
-                        chatDisplay.isTypingMode) {
-                        comRing.window.webContents.send('focus-document-composer');
-                    }
                     Logger.log('visibility-changed (active): focused comRing');
                 }
             }, 300);
@@ -634,7 +634,7 @@ function checkFirstRunTasks() {
     if (config.get('setup.firstLaunch', true)) {
         const notification2 = new Notification({
             title: 'Ainara AI',
-            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it and enter in background mode, ${triggerKey} to push-to-talk to Ainara`,
+            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it. Hold ${shortcutKey} while the UI is up to push-to-talk.`,
             icon: path.join(__dirname, 'assets/icon.png')  // Use your app icon
         });
         notification2.on('click', () => windowManager.showAll());  // Click notification to show UI
@@ -706,6 +706,38 @@ function appSetupShortcuts() {
                     + ` ring=${winState(comRingTrace)}`
                     + ` float=${winState(chatDisplayTrace)}`);
                 if (windowManager.isAnyApplicationWindowFocused()) {
+                    // A3a dual-role (voice-pipeline.md): with the UI up
+                    // and focused, the show key buys nothing as a summon —
+                    // reuse it as hold-to-talk. The user's original design:
+                    // one key ever needed (F1 summons; F1 talks once it is
+                    // up). The registered global shortcut swallows the
+                    // keypress before any renderer sees it, which is why
+                    // earlier in-window attempts never worked — forwarding
+                    // from THIS callback is the only path.
+                    const chatDisplayD = chatDisplayTrace;
+                    if (chatDisplayD && chatDisplayD.isTypingMode) {
+                        // A3b dictate-into-draft: the composer is focused;
+                        // the show key appends dictation into the draft
+                        // (the accumulator makes this safe — it never
+                        // replaces). One key, zero re-presses.
+                        Logger.log('Show shortcut: typing mode - dictate into draft');
+                        comRingTrace.window.webContents.send(
+                            'trigger-key-press', shortcutKey
+                        );
+                        return;
+                    }
+                    if (comRingTrace && comRingTrace.window.isVisible()
+                        && comRingTrace.window.isFocused()) {
+                        Logger.log('Show shortcut: UI focused - reusing as'
+                            + ' push-to-talk trigger');
+                        // Global shortcuts fire on press only; the release
+                        // edge comes from the OS key watch polling the held
+                        // key (ComRingWindow forces the stop, as with Space)
+                        comRingTrace.window.webContents.send(
+                            'trigger-key-press', shortcutKey
+                        );
+                        return;
+                    }
                     Logger.log('Show shortcut ignored: Polaris already has focus');
                     return;
                 }

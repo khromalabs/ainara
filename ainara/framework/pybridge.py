@@ -28,6 +28,7 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import time
 import wave
 from datetime import date, datetime, timedelta, timezone
@@ -73,7 +74,12 @@ from ainara.framework.vault import (
 )
 from ainara.framework.vault.keystore import KeystoreProvider
 from ainara.framework.vault.wallet import WalletKeyDerivation
+from ainara.framework.stt.correction import (
+    build_correction_messages,
+    correction_diverges,
+)
 from ainara.framework.stt.faster_whisper import FasterWhisperSTT
+from ainara.framework.stt.silero_stream import PhraseSegmenter, SileroStreamVAD
 from ainara.framework.stt.whisper import WhisperSTT
 from ainara.framework.tts import create_tts_backend
 from ainara.framework.utils import check_embedding_model, setup_embedding_model
@@ -1087,31 +1093,54 @@ def create_app():
     app.health_monitor = HealthMonitor(shutdown_callback=shutdown_server)
     atexit.register(app.health_monitor.stop)
 
-    @sock.route('/wakeword')
-    def wakeword_socket(ws):
-        """WebSocket endpoint for streaming audio for wake word detection"""
-        logger.info("Wake word socket connected")
-        cooldown_until = 0
+    # ------------------------------------------------------------------
+    # Unified audio socket (voice-pipeline.md A2)
+    # ------------------------------------------------------------------
 
-        # [WakeWordProbe] opt-in diagnostics (stt-pipeline-rework
-        # investigation): keep a rolling capture of the audio the backend
-        # actually receives and log its level, to discriminate "the model is
-        # deaf" from "the frames arrive attenuated". OFF by default — it
-        # buffers raw user voice in memory and dumps it to /tmp — enable
-        # only with AINARA_WW_PROBE=1 while reproducing a capture issue.
-        ww_probe = os.environ.get("AINARA_WW_PROBE") == "1"
-        probe_buf = bytearray()
-        probe_max = 16000 * 2 * 60      # 60s of 16-bit mono @16k
-        probe_last_rms = [time.time(), 0.0, 0]
+    # Duration cap for dictation turns transported over the socket:
+    # resource guard, mirrors the client-side and legacy-path caps.
+    # Phrase endpointing constants (voice-pipeline.md, Phase B):
+    # Silero threshold 0.4, silence window 500-700ms (user-tunable),
+    # minimum speech 250ms so breath noises never close a phrase, 40ms
+    # trailing pad, and a 30s phrase ceiling so constant noise can never
+    # grow an unbounded transcription.
+    AUDIO_TURN_MAX_SECONDS = config.get("stt.streaming.max_turn_seconds", 600)
+    VAD_SPEECH_THRESHOLD = 0.4
+    VAD_MIN_SILENCE_MS = config.get("stt.streaming.min_silence_ms", 600)
+    VAD_MIN_SPEECH_MS = 250
+    VAD_SPEECH_PAD_MS = 40
+    VAD_MAX_PHRASE_S = 30
+    # Phase C correction pass (voice-pipeline.md): enabled by
+    # default — field evidence is strong and the fail-open path is safe
+    # (raw text is already on screen when the LLM fails). Timeout is
+    # bounded via the provider's request_timeout override.
+    STT_CORRECTION_ENABLED = config.get("stt.correction.enabled", True)
+    STT_CORRECTION_MODEL = config.get("stt.correction.model", None)
+    STT_CORRECTION_TIMEOUT_S = config.get("stt.correction.timeout_s", 25)
+    STT_CORRECTION_HOTWORDS = config.get(
+        "stt.modules.faster_whisper.hotwords", [])
 
-        def probe_note(data):
-            if not ww_probe:
+    def _make_ww_probe():
+        """[WakeWordProbe] opt-in diagnostics for the unified audio socket
+        (same tooling as the legacy /wakeword socket, AINARA_WW_PROBE=1):
+        keeps a rolling capture of the audio the wakeword branch actually
+        receives and logs its level, to discriminate "the model is deaf"
+        from "the frames arrive attenuated". OFF by default — it buffers
+        raw user voice in memory and dumps it to /tmp."""
+        enabled = os.environ.get("AINARA_WW_PROBE") == "1"
+        buf = bytearray()
+        buf_max = 16000 * 2 * 60      # 60s of 16-bit mono @16k
+        rms_state = [time.time(), 0.0, 0]
+
+        def note(pcm_int16: "np.ndarray"):
+            if not enabled:
                 return
-            probe_buf.extend(data)
-            del probe_buf[:-probe_max]
-            samples = np.frombuffer(data, dtype=np.int16).astype(np.float64)
+            raw = pcm_int16.tobytes()
+            buf.extend(raw)
+            del buf[:-buf_max]
+            samples = pcm_int16.astype(np.float64)
             rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
-            st = probe_last_rms
+            st = rms_state
             st[1] += rms
             st[2] += 1
             now = time.time()
@@ -1120,74 +1149,400 @@ def create_app():
                             f"{now - st[0]:.1f}s, avg RMS={st[1] / max(st[2], 1):.0f}")
                 st[0], st[1], st[2] = now, 0.0, 0
 
-        def probe_dump():
-            if not ww_probe or len(probe_buf) < 16000:
+        def dump():
+            if not enabled or len(buf) < 16000:
                 return
             path = f"/tmp/ww_dump_{int(time.time())}.wav"
             with wave.open(path, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(16000)
-                wf.writeframes(bytes(probe_buf))
-            logger.info(f"[WakeWordProbe] dumped {len(probe_buf) / 32000:.1f}s of "
+                wf.writeframes(bytes(buf))
+            logger.info(f"[WakeWordProbe] dumped {len(buf) / 32000:.1f}s of "
                         f"received audio to {path}")
+
+        return note, dump
+
+    @sock.route('/audio')
+    def audio_socket(ws):
+        """Unified audio socket (voice-pipeline.md A2).
+
+        ONE socket for the whole voice pipeline; the legacy /wakeword
+        route stays frozen for compat until the new path is verified.
+
+        Text frames  = JSON control:
+          {"type": "hello", "sample_rate": <capture rate>}
+              first frame; arms server-side soxr resampling to 16k
+          {"type": "mode", "value": "wakeword"|"dictation"|"off"}
+          {"type": "turn_start"} / {"type": "turn_end"}
+              dictation turn lifecycle (PTT press/release)
+        Binary frames = float32 mono PCM at the declared capture rate.
+
+        Server → client frames (JSON):
+          {"type": "wakeword", "detected": true, "model", "score"}
+          {"type": "phrase", "text", "confidence"}
+          {"type": "transcription", "text", "confidence", "language", "turn"}
+          {"type": "corrected", "text", "turn"}
+          {"type": "error", "message"}
+
+        Wake word frames stream continuously; dictation frames are only
+        meaningful between turn_start/turn_end. Phase B (§5.2): Silero
+        endpointing closes phrases WHILE the user talks — each closed
+        phrase is transcribed greedily (beam_size=1) immediately and sent
+        back as a {"type": "phrase"} frame; the turn summary (weakest-link
+        confidence) still arrives as {"type": "transcription"} on turn_end
+        so the client's review modes keep their turn-level meaning.
+        Phase C (§5.4): a LLM correction pass runs async after turn_end;
+        when it succeeds and passes the mechanical divergence guard, its
+        result arrives as a {"type": "corrected"} frame keyed by turn id
+        (fail-open: the client swaps it into the draft only if the raw
+        turn text is still there verbatim; raw text already on screen is
+        never blocked by the pass).
+        """
+        logger.info("Unified audio socket connected")
+
+        state = {
+            "capture_rate": None,
+            "resampler": None,
+            "mode": "off",
+            "turn_started": 0.0,
+            "cooldown_until": 0.0,
+            # Phase C: monotonic turn id — the client matches the
+            # corrected frame to the turn it may still be editing
+            "turn_id": 0,
+            # Cached correction LLM (Phase C): building LiteLLM costs
+            # seconds (provider resolve + context-window init) — built
+            # once on the first correction, reused for the connection
+            # lifetime (config changes apply on service restart).
+            "correction_llm": None,
+            # Phrase streaming (dictation branch, Phase B)
+            "vad": None,
+            "segmenter": None,
+            "phrases": [],  # (text, confidence) turn summary
+        }
+        ww_probe_note, ww_probe_dump = _make_ww_probe()
+
+        def get_resampler():
+            if state["resampler"] is None:
+                import soxr
+
+                rate = state["capture_rate"] or 48000
+                state["resampler"] = (
+                    None if rate == 16000
+                    else soxr.ResampleStream(rate, 16000, 1, dtype="float32")
+                )
+            return state["resampler"]
+
+        def to_16k(pcm: "np.ndarray") -> "np.ndarray":
+            resampler = get_resampler()
+            if resampler is None:
+                return pcm
+            return resampler.resample_chunk(pcm)
+
+        def shared_vad():
+            """Process-wide Silero sessions (the expensive, stateless
+            part); per-connection streams clone them via from_shared().
+            onnxruntime sessions support concurrent run() calls, so
+            simultaneous connections sharing them is safe."""
+            if not hasattr(app, "silero_vad_base"):
+                app.silero_vad_base = SileroStreamVAD()
+                logger.info("Silero streaming VAD loaded (Phase B endpointing)")
+            return app.silero_vad_base
+
+        def process_wakeword(pcm_16k: "np.ndarray"):
+            """Feed the wake word detector and send a detection frame on
+            trigger (threshold + cooldown + model reset, Phase D items
+            4-5 semantics carried over from the legacy socket)."""
+            if not (hasattr(app, 'wakeword') and app.wakeword):
+                return
+            pcm_int16 = np.clip(pcm_16k, -1.0, 1.0)
+            pcm_int16 = (pcm_int16 * 32767).astype(np.int16)
+            ww_probe_note(pcm_int16)
+            try:
+                scores = app.wakeword.process_chunk(pcm_int16.tobytes())
+            except Exception as e:
+                logger.error(f"Wake word processing error: {e}")
+                return
+
+            if time.time() < state["cooldown_until"]:
+                return
+
+            threshold = config.get("wakeword.threshold", 0.5)
+            for model_name, score in scores.items():
+                if score > threshold:
+                    logger.info(
+                        f"Wake word detected: {model_name} (score: {score:.4f})"
+                    )
+                    # Comment says 2s, code sets 4s — the code is right
+                    # (proposal §3.4); keep 4s until Phase D retunes it
+                    state["cooldown_until"] = time.time() + 4.0
+
+                    # Phase D item 4: clear the model's rolling feature
+                    # buffers after a firing so state never drags over
+                    try:
+                        app.wakeword.model.reset()
+                    except Exception:
+                        pass
+
+                    ww_probe_dump()
+                    try:
+                        ws.send(json.dumps({
+                            "type": "wakeword",
+                            "detected": True,
+                            "model": model_name,
+                            "score": float(score),
+                        }))
+                    except Exception:
+                        pass
+                    break
+
+        def correct_turn(raw_text: str, turn_id: int, sock: "ws") -> None:
+            """Phase C (§5.4): async LLM correction pass over the turn's
+            raw text. Runs in a daemon thread — phrases already landed
+            raw and instantly; the corrected turn swaps in whenever it
+            is ready (the client replaces the raw substring it still
+            holds, keyed by turn id). Fail-open: any error, timeout,
+            guard rejection or disabled config means the frame never
+            ships and nothing happens — silence (raw) beats a blocked
+            input.
+
+            The correction is a standalone completion with its OWN
+            system prompt (correction.py contract): it must NOT go
+            through ChatManager, which would wrap it in the assistant's
+            persona and answer the user. The resident chat provider is
+            resolved through LiteLLM; `stt.correction.model` swaps the
+            model, and request_timeout bounds the wait. Previous-turn
+            context (§5.4 optional) is not wired yet — the eval shows
+            the pass works without it; adding it means reading chat
+            history here.
+            """
+            logger.info(
+                f"Correction turn {turn_id}: pass started "
+                f"(enabled={STT_CORRECTION_ENABLED})")
+            if not STT_CORRECTION_ENABLED or not raw_text.strip():
+                return
+            try:
+                from ainara.framework.llm.litellm import LiteLLM
+
+                if state["correction_llm"] is None:
+                    provider_cfg = dict(LiteLLM().provider)
+                    provider_cfg["request_timeout"] = STT_CORRECTION_TIMEOUT_S
+                    if STT_CORRECTION_MODEL:
+                        provider_cfg["model"] = STT_CORRECTION_MODEL
+                    state["correction_llm"] = LiteLLM(
+                        provider_config=provider_cfg)
+                llm = state["correction_llm"]
+                t0 = time.time()
+                out = llm.chat(
+                    build_correction_messages(
+                        raw_text, hotwords=STT_CORRECTION_HOTWORDS),
+                    temperature=0.0,
+                )
+                corrected = (out or "").strip() if isinstance(out, str) \
+                    else ""
+                latency = time.time() - t0
+                if not corrected:
+                    logger.info(
+                        f"Correction turn {turn_id}: empty output, "
+                        "raw kept")
+                    return
+                if correction_diverges(raw_text, corrected):
+                    logger.info(
+                        f"Correction turn {turn_id}: mechanical guard "
+                        "rejected implausible divergence, raw kept")
+                    return
+                if corrected == raw_text.strip():
+                    logger.info(
+                        f"Correction turn {turn_id}: nothing to fix")
+                    return
+                logger.info(
+                    f"Correction turn {turn_id}: {latency:.2f}s "
+                    f"raw={raw_text[:50]!r} "
+                    f"corrected={corrected[:50]!r}")
+                sock.send(json.dumps({
+                    "type": "corrected", "text": corrected,
+                    "turn": turn_id,
+                }))
+            except Exception as e:  # noqa: BLE001 — fail-open by design
+                logger.info(
+                    f"Correction turn {turn_id} failed (raw kept): {e}")
+
+        def finish_turn():
+            """Close the dictation turn: flush the phrase in progress,
+            then send the turn summary (concatenated text, weakest-link
+            confidence) so the client's review modes keep their
+            turn-level meaning."""
+            if state["segmenter"]:
+                state["segmenter"].close()
+            state["turn_started"] = 0.0
+            phrases, state["phrases"] = state["phrases"], []
+            text = " ".join(t for t, _ in phrases)
+            confidence = min(c for _, c in phrases) if phrases else 0.0
+            try:
+                ws.send(json.dumps({
+                    "type": "transcription", "text": text,
+                    "confidence": confidence, "language": None,
+                    "turn": state["turn_id"],
+                }))
+            except Exception:
+                pass
+            # Phase C: the correction pass races the user's review —
+            # phrases are already in the input, the corrected turn
+            # arrives as its own frame whenever ready (fail-open). The
+            # socket reference is captured because the handler closes
+            # over `ws`, which stays valid for this connection's life.
+            if text:
+                threading.Thread(
+                    target=correct_turn,
+                    args=(text, state["turn_id"], ws),
+                    daemon=True,
+                ).start()
+
+        def transcribe_phrase(pcm: "np.ndarray") -> None:
+            """Greedy per-phrase transcription (§5.2: beam_size=1 on CPU
+            is cheap enough to keep up conversationally). Runs
+            synchronously in the receive loop: frames arriving during a
+            decode are buffered by the socket and processed right after,
+            order preserved.
+
+            The temperature fallback chain is capped at two levels:
+            on low-confidence audio the full ladder multiplies decode
+            up to 3x (measured 2.64s -> 8.11s for one 2.4s phrase) and
+            the confidence gates drop the result anyway — pure waste on
+            the latency-sensitive path."""
+            duration = pcm.size / 16000.0
+            try:
+                t0 = time.time()
+                result = stt.transcribe_pcm(
+                    pcm, beam_size=1, temperature=[0.0, 0.2]
+                )
+                text = (result.get("text") or "").strip()
+                confidence = float(result.get("confidence") or 0.0)
+                logger.info(
+                    f"Audio socket phrase: {duration:.1f}s -> "
+                    f"{time.time() - t0:.2f}s conf={confidence:.2f} "
+                    f"text={text[:60]!r}"
+                )
+            except Exception as e:
+                logger.error(f"Audio socket phrase transcription failed: {e}")
+                return
+            if not text:
+                return
+            state["phrases"].append((text, confidence))
+            try:
+                ws.send(json.dumps({
+                    "type": "phrase",
+                    "text": text, "confidence": confidence,
+                }))
+            except Exception:
+                pass
+
+        def arm_segmenter():
+            """Fresh VAD state + phrase machine per turn: stale speech
+            dynamics from a previous turn must never bleed into
+            endpointing here."""
+            if state["vad"] is None:
+                state["vad"] = SileroStreamVAD.from_shared(shared_vad())
+            state["vad"].reset()
+            state["segmenter"] = PhraseSegmenter(
+                state["vad"], transcribe_phrase,
+                threshold=VAD_SPEECH_THRESHOLD,
+                min_silence_ms=VAD_MIN_SILENCE_MS,
+                min_speech_ms=VAD_MIN_SPEECH_MS,
+                speech_pad_ms=VAD_SPEECH_PAD_MS,
+                max_phrase_s=VAD_MAX_PHRASE_S,
+            )
+
+        def handle_control(frame: str):
+            try:
+                msg = json.loads(frame)
+            except (ValueError, TypeError):
+                logger.warning(f"Audio socket: bad control frame: {frame!r}")
+                return
+            mtype = msg.get("type")
+            if mtype == "hello":
+                state["capture_rate"] = int(msg.get("sample_rate") or 48000)
+                state["resampler"] = None
+                logger.info(
+                    f"Audio socket: capture rate {state['capture_rate']}Hz"
+                )
+            elif mtype == "mode":
+                value = msg.get("value")
+                if value in ("wakeword", "dictation", "off"):
+                    state["mode"] = value
+                    logger.info(f"Audio socket: mode -> {value}")
+                else:
+                    logger.warning(
+                        f"Audio socket: unknown mode {value!r} ignored"
+                    )
+            elif mtype == "turn_start":
+                if not isinstance(stt, FasterWhisperSTT):
+                    # Streaming is faster_whisper-only initially (§9.4):
+                    # the remote module keeps the legacy batch path; the
+                    # client degrades to its frozen MediaRecorder fallback
+                    try:
+                        ws.send(json.dumps({
+                            "type": "error",
+                            "message": (
+                                "stt.selected_module is not faster_whisper: "
+                                "the streaming transport only supports it "
+                                "for now"
+                            ),
+                        }))
+                    except Exception:
+                        pass
+                    return
+                state["turn_started"] = time.time()
+                state["phrases"] = []
+                state["turn_id"] += 1
+                arm_segmenter()
+                logger.info("Audio socket dictation turn started")
+            elif mtype == "turn_end":
+                finish_turn()
+            else:
+                logger.warning(
+                    f"Audio socket: unknown control type {mtype!r} ignored"
+                )
+
+        def handle_binary(data: bytes):
+            pcm = np.frombuffer(data, dtype=np.float32)
+            if pcm.size == 0:
+                return
+            try:
+                pcm_16k = to_16k(pcm)
+            except Exception as e:
+                logger.error(f"Audio socket resample error: {e}")
+                return
+            if state["mode"] == "wakeword":
+                process_wakeword(pcm_16k)
+            elif state["mode"] == "dictation":
+                if not state["turn_started"]:
+                    return  # frames outside a turn are discarded
+                if (
+                    time.time() - state["turn_started"]
+                    > AUDIO_TURN_MAX_SECONDS
+                ):
+                    return  # duration cap: keep the connection, drop audio
+                if pcm_16k.size:
+                    if state["segmenter"] is None:
+                        arm_segmenter()
+                    state["segmenter"].feed_audio(pcm_16k)
+            # mode 'off': discard (client should not be sending)
 
         try:
             while True:
                 data = ws.receive()
-                if not data:
-                    logger.debug("Wake word socket received empty data or closed")
+                if data is None:
                     break
-
-                if hasattr(app, 'wakeword') and app.wakeword:
-                    # [WakeWordProbe] record what the model is actually fed
-                    # (opt-in via AINARA_WW_PROBE=1 — buffers user voice)
-                    probe_note(data)
-                    # Process audio chunk to keep model state updated (flush buffers)
-                    scores = app.wakeword.process_chunk(data)
-
-                    # Cooldown check: ignore results if in cooldown
-                    if time.time() < cooldown_until:
-                        logger.debug(f"Cooldown active ({cooldown_until - time.time():.2f}s). Ignoring scores: {scores}")
-                        continue
-
-                    # Check threshold
-                    threshold = config.get("wakeword.threshold", 0.5)
-
-                    # Log significant scores to trace detection progression
-                    max_score = max(scores.values()) if scores else 0
-                    if max_score > 0.1:
-                        logger.debug(f"Processing scores: {scores}")
-
-                    for model_name, score in scores.items():
-                        if score > threshold:
-                            logger.info(f"Wake word detected: {model_name} (score: {score:.4f})")
-
-                            # Set cooldown (2 seconds) to ignore subsequent buffered chunks
-                            cooldown_until = time.time() + 4.0
-
-                            # Phase D item 4 (stt-pipeline-rework): the model's
-                            # rolling feature buffers must be cleared after a
-                            # firing, or state drags over between utterances.
-                            try:
-                                app.wakeword.model.reset()
-                            except Exception:
-                                pass
-
-                            probe_dump()
-
-                            ws.send(json.dumps({
-                                "detected": True,
-                                "model": model_name,
-                                "score": float(score)
-                            }))
-                            # Break inner loop to avoid sending multiple detections for the same frame
-                            break
+                if isinstance(data, (bytes, bytearray)):
+                    handle_binary(bytes(data))
+                else:
+                    handle_control(data)
         except Exception as e:
-            logger.warning(f"Wake word socket Exception: {e}")
+            logger.warning(f"Audio socket Exception: {e}")
         finally:
-            probe_dump()
-            logger.debug("Wake word socket disconnected")
+            ww_probe_dump()
+            logger.debug("Unified audio socket disconnected")
 
     # ------------------------------------------------------------------
     # Nexus apps & bundle subscriptions

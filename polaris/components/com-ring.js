@@ -34,6 +34,8 @@
  */
 
 const WhisperSTT = require('../services/stt/whisper');
+const VoiceSession = require('../services/voice/session');
+const VoiceFSM = require('../framework/voice-fsm');
 const ConfigManager = require('../framework/config');
 const ConfigHelper = require('../framework/ConfigHelper');
 const BaseComponent = require('./base');
@@ -162,13 +164,21 @@ class ComRing extends BaseComponent {
                 volume: this.config.get('ring.volume', 0)
             };
             console.log('ComRing: State initialized');
+            // VoiceFSM (voice-pipeline.md A3a): single state authority
+            // for the voice loop. The flags above become derived mirrors;
+            // gating (wake trigger, capture admission) reads the FSM.
+            this.fsm = new VoiceFSM();
             this.historyDate = null;
             this.lastMessageTimestamp = null;
 
             // Setup keyboard shortcut configuration
-            this.triggerKey = this.config.get('shortcuts.trigger', 'Space');
+            // The show key doubles as push-to-talk (voice-pipeline.md
+            // A3a/A3b): hidden it summons the UI, while visible it is
+            // hold-to-talk (dictating into a draft included). There is no
+            // separate PTT key anymore — the legacy `shortcuts.trigger`
+            // config key is inert.
             this.showKey = this.config.get('shortcuts.show', 'F1');
-            console.log('ComRing: Keyboard shortcuts initialized:', { trigger: this.triggerKey });
+            console.log('ComRing: Keyboard shortcuts initialized:', { show: this.showKey });
 
             this.stt = new WhisperSTT();
             console.log('ComRing: WhisperSTT initialized');
@@ -179,9 +189,12 @@ class ComRing extends BaseComponent {
 
             // Add Wake Word configuration
             this.wakeWordEnabled = this.config.get('wakeword.enabled', false);
-            this.wakeWordSocket = null;
-            this.audioProcessor = null;
-            this.isListeningForWakeWord = false;
+            // VoiceSession (voice-pipeline.md A2): owns the unified
+            // /audio transport (wake word + dictation). Created when the
+            // audio stream initializes; MediaRecorder stays as the frozen
+            // dictation fallback for socket outages.
+            this.voiceSession = null;
+            this._voiceLimitedHintShown = false;
 
             // VAD Configuration
             this.vadThreshold = 0.30; // Volume threshold (0.0 - 1.0)
@@ -313,6 +326,16 @@ class ComRing extends BaseComponent {
         // Force cleanup of audio resources
         this.stopRecording();
 
+        // VoiceSession owns the /audio socket — close it with the component
+        if (this.voiceSession) {
+            this.voiceSession.destroy();
+            this.voiceSession = null;
+        }
+        // VoiceFSM: nothing survives the component
+        if (this.fsm) {
+            this.fsm.reset('component disconnected');
+        }
+
         // Additional cleanup
         if (this.stt) {
             console.log('Cleaning up STT resources');
@@ -421,6 +444,18 @@ class ComRing extends BaseComponent {
                 console.log('ComRing: Received stopRecording (forced by key watch)');
                 this.stopRecording();
             }
+        });
+
+        // A3a dual-role: the show key doubles as hold-to-talk when the UI
+        // is focused (main forwards from the global-shortcut callback —
+        // the registration swallows the key before any renderer keydown
+        // could see it, which is why in-window attempts never worked).
+        // Hold semantics without keyup events: the OS key watch polls the
+        // held key (ptt-start carries it) and forces the release.
+        ipcRenderer.on('trigger-key-press', (event, key) => {
+            if (this.state.isRecording) return; // keyboard auto-repeat guard
+            this.state.keyPressed = true;
+            this.startRecording('ptt', { key });
         });
 
         // Add window visibility listeners
@@ -550,6 +585,9 @@ class ComRing extends BaseComponent {
 
             this.exitTypingMode();
 
+            // Composer unification: no embedded composer to close here —
+            // the float's own hide path preserves its draft.
+
             // TODO Unsure about what to do here
             // if (!this.onAnimation &&
             //     this.currentView === 'document' &&
@@ -621,26 +659,39 @@ class ComRing extends BaseComponent {
             console.log('ComRing: Typing mode changed to', isTypingMode);
             // Re-sync the synchronous local mirror from the main-process
             // broadcast: covers typing sessions ended from another surface
-            // (ChatDisplayWindow blur reset, document-view composerClose).
+            // (ChatDisplayWindow blur reset).
             this.isTypingMode = isTypingMode;
+            this.fsm.setTypingMode(isTypingMode);
             // Update UI based on typing mode
             this.circle.style.opacity = isTypingMode ? '0.3' : '1';
         });
 
-        // Composer state migration, document→ring half (stage 3): the
-        // floating bar's input state arrives here when the view enters
-        // document mode; the embedded composer adopts it.
-        ipcRenderer.on('composer-state:from-ring', (event, state) => {
-            this.documentView.composerImportState(state);
+        // Composer state migration, document→ring half (stage 3): REMOVED
+        // with the composer unification — the float never surrenders its
+        // state, so there is nothing to adopt on view entry.
+
+        // Layered Tab (A3b follow-up): the floating bar holds keyboard
+        // focus while typing in ring mode, so the com-ring window never
+        // sees the keydown — the float requests the switch through main
+        // and this renderer owns the view logic.
+        ipcRenderer.on('composer-tab-switch', async () => {
+            console.log('[ViewTrace] composer-tab-switch relay received');
+            await this.handleTabSwitch();
         });
 
-        // Deferred-restore focus (stage 3): background work landed while
-        // the app was hidden and the user returned with typing mode
-        // pending — the document surface keeps the focus, and its own
-        // composer gets the caret (the floating-bar focus-pending-input
-        // path is ring-mode only).
-        ipcRenderer.on('focus-document-composer', () => {
-            this.documentView.composerFocus();
+        // Composer unification: measure the bar anchor — the exact spot
+        // the embedded composer occupied (just below the document frame,
+        // column width minus 30px). Main converts content coords to
+        // screen coords and re-wraps the float window around that strip.
+        ipcRenderer.on('request-float-geometry', () => {
+            const anchor = this.documentView.shadowRoot.querySelector('.composer-anchor');
+            if (!anchor) return;
+            const rect = anchor.getBoundingClientRect();
+            ipcRenderer.send('float-geometry:set', {
+                x: Math.round(rect.left),
+                y: Math.round(rect.top),
+                width: Math.round(rect.width),
+            });
         });
 
         // Late stream chunks that crossed the view switch (document-view
@@ -692,14 +743,6 @@ class ComRing extends BaseComponent {
             }
         });
 
-        // The embedded composer is anchored just BELOW the document frame
-        // and grows downward into the ring strip: while it is active the
-        // ring is not relevant, so it fades out and yields the strip;
-        // closing the composer hands the strip back.
-        this.documentView.addEventListener('documentview-composer-toggled', (e) => {
-            this.ringContainer.classList.toggle('composer-active', !!e.detail.active);
-        });
-
         // Skill panels can ask to close themselves (#28): a panel iframe
         // posts {type: 'ainara:close-documents'} to its parent and we close
         // only the sender's document — other open panels are left alone.
@@ -748,24 +791,23 @@ class ComRing extends BaseComponent {
                 this.navigateFileBrowser(path);
                 return;
             }
-            // Terminal pick: stage into the embedded composer (stage 3
-            // of the document-view composer proposal — the composer lives
-            // in this surface now) and summon typing mode with focus; the
-            // user is done picking and will want to type around the
-            // reference. The view stays: the browser dissolves by the
-            // user's hand, not by the pick.
-            this.documentView.composerStageReference(`${path} `);
+            // Terminal pick: stage the reference into the float — the one
+            // input control (composer unification) — and summon typing
+            // mode with focus; the user is done picking and will want to
+            // type around the reference. The view stays: the browser
+            // dissolves by the user's hand, not by the pick.
+            ipcRenderer.send('stage-reference', `${path} `);
         });
 
         // Current-directory chip ('pick where I am'): the terminal
-        // action for directories — same staging into the embedded
-        // composer as a file pick (stage 3).
+        // action for directories — same staging into the float as a
+        // file pick.
         this.documentView.addEventListener('documentview-cwd-pick', (e) => {
             const { path } = e.detail || {};
             if (!path) {
                 return;
             }
-            this.documentView.composerStageReference(`${path} `);
+            ipcRenderer.send('stage-reference', `${path} `);
         });
 
         // Escape-dismissal (#26): the offer is already dissolved client-
@@ -929,20 +971,9 @@ class ComRing extends BaseComponent {
             }
 
             if (this.currentView === 'document' && event.key === this.config.get('shortcuts.hide', 'Escape')) {
-                // Embedded composer (stage 3): Esc while typing in the
-                // surface's own composer closes it, abandoning the draft —
-                // and it must do so even with an exchange in flight: typing
-                // Esc is an EDIT gesture, not a playback-axis one (the
-                // stream keeps flowing underneath; Ctrl+C remains the run
-                // stopper, and the mute/hold gesture is reachable again on
-                // the next Esc once the composer is closed). The view
-                // switch waits for a second Esc.
-                if (!event.repeat && this.documentView.composerTyping) {
-                    this.documentView.composerClose();
-                    event.preventDefault();
-                    event.stopPropagation();
-                    return;
-                }
+                // Composer unification: the composer layer lives in the
+                // float now — this branch only owns the view-level Esc
+                // (exchange mute gesture, view switch on second press).
                 if (this.state.isProcessingLLM || this.isProcessingMessage || this.messageQueue.length > 0) {
                     this.onEscapeDuringExchange(event);
                 } else if (!event.repeat) {
@@ -998,46 +1029,34 @@ class ComRing extends BaseComponent {
                 const isTypingMode = this.isTypingMode ||
                     await ipcRenderer.invoke('get-typing-mode-state');
 
-                if (event.key === 'Tab' &&
-                    // Tab while the document composer holds the caret is an
-                    // explicit exit gesture: it switches back to the ring
-                    // (abandoning the draft — switchToRingView closes the
-                    // composer) instead of being swallowed by typing mode.
-                    (!isTypingMode ||
-                     (this.currentView === 'document' &&
-                      this.documentView.composerTyping))) {
+                if (event.key === 'Tab' && !event.repeat) {
+                    console.log('[ViewTrace] keydown Tab in com-ring');
+                    // Tab ALWAYS switches surfaces now (A3b follow-up):
+                    // typing mode no longer swallows it, and the live
+                    // draft migrates to the other surface's composer via
+                    // the composer-state seam — switching while composing
+                    // keeps every character. (When the float holds
+                    // keyboard focus, Tab arrives via the
+                    // 'composer-tab-switch' relay instead — same method.)
                     event.preventDefault();
                     event.stopPropagation();
                     // #19 item 3: view switching is never gated on the window-
                     // resize animation lock — ComRingWindow queues the latest
                     // resize target instead of dropping the switch, so the
                     // gesture can't be silently eaten mid-exchange.
-                    if (this.currentView === 'ring') {
-                        await this.fetchAndDisplayChatHistory();
-                    } else if (this.currentView === 'document') {
-                        this.switchToRingView();
-                    }
+                    await this.handleTabSwitch();
                     return;
                 }
 
                 // console.log('ComRing: key detected: ' + event.key);
-                // A trigger key pressed INSIDE an editable (the embedded
-                // composer, the file filter) is text, never PTT — even if
-                // every state source somehow says "not typing". Same
-                // composed-path scan the any-letter summons branch uses.
-                const inSurfaceEditable = eventPath.some((el) =>
-                    el && (
-                        (el.tagName && /^(INPUT|TEXTAREA)$/i.test(el.tagName))
-                        || el.isContentEditable
-                    )
-                );
-                if (!isTypingMode && !inSurfaceEditable && event.code === this.triggerKey) {
-                    this.state.keyPressed = true;
-                    if (!this.state.isRecording) {
-                        console.log('ComRing: Shortcut detected - starting recording');
-                        this.startRecording();
-                    }
-                } else if (
+                // Space is text now: the show key (hidden → summon,
+                // visible → hold-to-talk) is the only voice trigger, and
+                // it is routed from the main-process global-shortcut
+                // callback ('trigger-key-press'), never from renderer
+                // keydowns. Removing the old triggerKey branch also stops
+                // Space from starting stray recordings when the ring is
+                // visible but unfocused.
+                if (
                     !isTypingMode &&
                     !this.state.isRecording &&
                     !event.ctrlKey &&
@@ -1090,18 +1109,15 @@ class ComRing extends BaseComponent {
 
 
         document.addEventListener('keyup', (event) => {
-            // console.log("keyup");
             // Releasing Escape cancels a pending hold-to-interrupt (#19 item 3)
             if (event.key === this.config.get('shortcuts.hide', 'Escape')) {
                 this.clearEscapeHold();
             }
-            // If we were recording and the modifier key was released
-            if (this.state.isRecording &&
-                event.code === this.triggerKey) {
-                console.log('ComRing: stopping recording');
-                this.state.keyPressed = false;
-                this.stopRecording();
-            }
+            // NOTE: the old trigger-key keyup branch is gone — the show
+            // key is the only PTT trigger and its releases never reach
+            // the renderer as keyups (the global shortcut swallows them);
+            // the OS key watch forces the stop instead. Any hold flag
+            // left over is cleared in stopRecording().
         });
 
         // Handle click outside
@@ -1447,6 +1463,11 @@ class ComRing extends BaseComponent {
             await this.showInfo('LLM Processing Error in message "' + message + '": ' + error.message, true)
             ipcRenderer.send('llm-error', error.message);
         }
+        // VoiceFSM (A3a): the exchange settled (success or error). If a
+        // barge-in already restarted a capture, leave the machine alone.
+        if (!this.fsm.is('listening') && !this.fsm.isIdle()) {
+            this.fsm.toIdle();
+        }
         this.state.isAwaitingResponse = false;
         this.circle.classList.remove('awaiting');
 
@@ -1489,28 +1510,154 @@ class ComRing extends BaseComponent {
     }
 
     setupTranscriptionHandler() {
-        this.stt.onTranscriptionResult = async (result) => {
-            this.clearTranscribingHint();
+        this.stt.onTranscriptionResult = (result) =>
+            this._handleTranscriptionResult(result);
+    }
 
-            // [MODIFIED] Handle both object (new) and string (legacy) formats
-            let text = '';
-            let confidence = undefined;
+    // Shared result routing for every STT path (voice transport event,
+    // frozen MediaRecorder fallback, whisper remote module callback)
+    async _handleTranscriptionResult(result) {
+        this.clearTranscribingHint();
 
-            if (typeof result === 'object' && result !== null) {
-                text = result.text;
-                confidence = result.confidence;
-            } else if (typeof result === 'string') {
-                text = result;
-            }
+        // Handle both object (new) and string (legacy) formats
+        let text = '';
+        let confidence = undefined;
 
-            if (text) {
-                if (this.shouldReview(text, confidence)) {
-                    await this.openComposerWithText(text);
-                } else {
+        if (typeof result === 'object' && result !== null) {
+            text = result.text;
+            confidence = result.confidence;
+        } else if (typeof result === 'string') {
+            text = result;
+        }
+
+        if (text && text.trim()) {
+            // Phase C: remember what this turn appended (the streamed
+            // phrases, or the whole-turn text) and its server turn id,
+            // so a late `corrected` frame can find and swap its own
+            // turn's text in the draft — never a newer turn's.
+            this.turnId = result.turn;
+            this.turnRawText = text;
+            if (this.turnPhrasesStreamed) {
+                // Phase B: the phrases already live in the draft —
+                // re-routing result.text here would duplicate them. Only
+                // the turn-level send decision remains (review modes).
+                this.turnPhrasesStreamed = false;
+                const streamedSetting = this.config.get('stt.review', 'on');
+                const autoSend =
+                    streamedSetting === 'off' ||
+                    (streamedSetting === 'auto' &&
+                     !this.turnDraftOccupiedAtStart &&
+                     !this.shouldReview(text, confidence));
+                if (autoSend) {
                     await this.queueOrProcessUserMessage(text);
+                    // The draft WAS the accumulator: the turn went out,
+                    // so clear it (the same discard the ✕ performs). The
+                    // review paths ('on', occupied-draft 'auto') leave it
+                    // in the input untouched.
+                    ipcRenderer.send('exit-typing-mode');
                 }
+                this.state.isAwaitingResponse = false;
+                if (!this.fsm.isIdle()) this.fsm.toIdle();
+                this.circle.classList.remove('awaiting');
+                return;
             }
-        };
+            // A3b accumulator routing (voice-pipeline.md): dictation
+            // reaches the composer through its own channel and APPENDS into
+            // the draft — typing-key-pressed keeps serving only actual
+            // keystrokes, and the replace bug dies with the old relay.
+            const setting = this.config.get('stt.review', 'on');
+            if (setting === 'off') {
+                // 'off': send blind, never review — unchanged behavior
+                await this.queueOrProcessUserMessage(text);
+            } else if (setting === 'auto') {
+                // 'auto': an occupied draft always appends and stays for
+                // review; from an empty box the confidence gate decides
+                const occupied = await this._draftOccupied();
+                if (!occupied && !this.shouldReview(text, confidence)) {
+                    await this.queueOrProcessUserMessage(text);
+                } else {
+                    await this.sendDictationToComposer(text);
+                }
+            } else {
+                // 'on': always review (append into the draft)
+                await this.sendDictationToComposer(text);
+            }
+        } else {
+            // Empty transcription - reset state
+            console.log('Empty transcription, resetting state');
+            if (!this.fsm.isIdle()) this.fsm.toIdle();
+            this.state.isAwaitingResponse = false;
+            this.circle.classList.remove('awaiting');
+        }
+    }
+
+    /**
+     * Phase B (voice-pipeline.md): a phrase closed by the
+     * server-side Silero endpointing lands in the draft IMMEDIATELY —
+     * the input visibly fills while the user keeps talking. The FSM
+     * stays in LISTENING (the turn is still open, PTT held); only the
+     * turn summary (transcription frame) settles it and runs the
+     * review/send decision.
+     */
+    _handleLivePhrase(msg) {
+        if (this.ignoreIncomingEvents) return;
+        const text = ((msg && msg.text) || '').trim();
+        if (!text) return;
+        this.turnPhrasesStreamed = true;
+        ipcRenderer.send('stt-phrase', text);
+        ipcRenderer.send('focus-chat-display');
+    }
+
+    /**
+     * Phase C (voice-pipeline.md): the server's LLM correction
+     * pass finished. Relay the swap to the composer surface — it owns
+     * the draft and replaces this turn's raw text only if the draft
+     * still holds it verbatim (fail-open: edited, sent or cleared
+     * drafts just ignore the frame).
+     */
+    _handleCorrected(msg) {
+        if (this.ignoreIncomingEvents) return;
+        const corrected = ((msg && msg.text) || '').trim();
+        if (!corrected || !this.turnRawText) return;
+        if (msg.turn !== undefined && this.turnId !== undefined &&
+            msg.turn !== this.turnId) {
+            console.log('[VoiceCorrection] stale corrected frame', msg.turn,
+                'vs turn', this.turnId, '- dropped');
+            return;
+        }
+        ipcRenderer.send('stt-corrected', {
+            raw: this.turnRawText,
+            corrected: corrected,
+        });
+    }
+
+    /**
+     * A3b accumulator: route a dictation result into the active composer
+     * surface. The FSM settles here — the voice loop is done, the turn
+     * now lives in the input for review/editing.
+     */
+    async sendDictationToComposer(text) {
+        if (!this.fsm.isIdle()) this.fsm.toIdle();
+        // Composer unification: dictation always lands in the float —
+        // the one input control, whatever view is behind it.
+        ipcRenderer.send('stt-phrase', text);
+        ipcRenderer.send('focus-chat-display');
+        this.state.isAwaitingResponse = false;
+        this.circle.classList.remove('awaiting');
+    }
+
+    /**
+     * 'auto' review mode needs to know whether the draft held
+     * pre-existing text before this turn. Queried from the ChatDisplay
+     * renderer via main (fail safe: assume occupied).
+     */
+    async _draftOccupied() {
+        try {
+            return await ipcRenderer.invoke('get-draft-occupied');
+        } catch (err) {
+            console.warn('Draft occupancy query failed, assuming occupied:', err);
+            return true;
+        }
     }
 
 
@@ -1522,7 +1669,7 @@ class ComRing extends BaseComponent {
             if (this.mediaStream) return; // Already initialized
 
             console.log('ComRing: Initializing persistent audio stream...');
-            // DSP flags are config-driven (stt-pipeline-rework §7 test 1).
+            // DSP flags are config-driven (voice-pipeline.md test 1).
             // Bare `false` values are only `ideal` constraints — Chromium may
             // still run its APM (AEC3) and duck capture after TTS playback.
             // `{exact: false}` forbids it; retry with plain values if the
@@ -1561,9 +1708,27 @@ class ComRing extends BaseComponent {
             const source = this.audioContext.createMediaStreamSource(this.mediaStream);
             source.connect(this.analyser);
 
-            // Start Wake Word Processing
-            if (this.wakeWordEnabled) {
-                this.setupWakeWordProcessing(source);
+            // VoiceSession (A2): unified /audio transport owner — wake
+            // word (when enabled) and dictation both ride it. On attach
+            // failure: wake word stays down (no parity pretense) and
+            // dictation degrades to the frozen MediaRecorder fallback at
+            // PTT time.
+            this.voiceSession = new VoiceSession({
+                pybridgeEndpoint: this.pybridgeEndpoint,
+                config: this.config
+            });
+            this.voiceSession.setMediaStream(this.mediaStream);
+            try {
+                await this.voiceSession.attach(this.audioContext, source);
+                this.voiceSession.connect();
+                this._setupVoiceSessionHandlers();
+                if (this.wakeWordEnabled) {
+                    this.voiceSession.setMode('wakeword');
+                }
+            } catch (err) {
+                console.error('[VoiceSession] attach failed:', err);
+                this.voiceSession.destroy();
+                this.voiceSession = null;
             }
 
             // Start visualization loop (runs continuously for VAD)
@@ -1575,248 +1740,78 @@ class ComRing extends BaseComponent {
         }
     }
 
-    // NEW: Wake Word WebSocket & Processing
-    async setupWakeWordProcessing(source) {
-        try {
-            console.log(`WakeWord: Setting up processing. AudioContext SampleRate: ${this.audioContext.sampleRate}`);
-        // Connect to WebSocket
-        const wsUrl = this.pybridgeEndpoint.replace('http', 'ws') + '/wakeword';
-        this.wakeWordSocket = new WebSocket(wsUrl);
-        } catch (error) {
-            console.error("Can't start WakeWord WebSocket!: " + error);
-            return false;
-        }
+    // VoiceSession handlers (voice-pipeline.md A2): com-ring is a
+    // subscriber of the unified /audio transport, nothing more. The
+    // ScriptProcessorNode wake-word path and the JS downsampleBuffer are
+    // retired; the server resamples with soxr (aliasing bug killed).
+    _setupVoiceSessionHandlers() {
+        const vs = this.voiceSession;
 
-        this.wakeWordSocket.onopen = () => {
-            console.log('WakeWord: WebSocket connected');
-            this.isListeningForWakeWord = true;
-            // this.circle.classList.add('listening');
-            this.emitEvent('wakeword-active');
-            ipcRenderer.send('wakeword-status', 'listening');
-        };
-
-        this.wakeWordSocket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            // Strict check: Don't trigger if recording, processing, or awaiting response
+        vs.on('wakeword', (data) => {
+            // VoiceFSM is the single wake gate (A3a): one settled state
+            // instead of four booleans that could diverge (the stuck-flag
+            // failure class)
             if (data.detected &&
-                !this.state.isRecording &&
-                !this.state.isProcessingLLM &&
-                !this.state.isAwaitingResponse &&
+                this.fsm.isIdle() &&
+                !this.fsm.typingMode &&
                 !this.wizardActive
             ) {
-
                 console.log(`WakeWord: Detected (${data.score})`);
                 this.triggerWakeWordActivation();
             } else if (data.detected) {
-                // [WakeWordWatch] server fired but the client suppressed it;
-                // the old code had a `data.detectd` typo here so this case
-                // (stuck flags swallowing real detections) was invisible.
+                // [WakeWordWatch] server fired but the client suppressed
+                // it; stuck flags swallowing real detections must stay
+                // visible.
                 console.log(`[WakeWordWatch] server detected (${data.score}) but suppressed: ` +
-                    `recording=${this.state.isRecording} processingLLM=${this.state.isProcessingLLM} ` +
-                    `awaiting=${this.state.isAwaitingResponse} wizard=${this.wizardActive}`);
+                    `fsm=${this.fsm.state} typing=${this.fsm.typingMode} wizard=${this.wizardActive}`);
             }
-        };
+        });
 
-        this.wakeWordSocket.onclose = () => {
-            console.log('WakeWord: WebSocket disconnected');
-            this.isListeningForWakeWord = false;
-            // this.circle.classList.remove('listening');
-            this.emitEvent('wakeword-inactive');
-        };
+        vs.on('phrase', (msg) => this._handleLivePhrase(msg));
 
-        // Audio Processing (Downsampling to 16kHz)
-        // Note: ScriptProcessor is deprecated but widely supported.
-        // For production, AudioWorklet is preferred but requires separate file loading.
-        this.audioProcessor = this.audioContext.createScriptProcessor(4096, 1, 1);
+        vs.on('transcription', (result) => this._handleTranscriptionResult(result));
 
-        this.audioProcessor.onaudioprocess = (e) => {
-            const inputData = e.inputBuffer.getChannelData(0);
+        vs.on('corrected', (msg) => this._handleCorrected(msg));
 
-            // [WakeWordWatch] measure what WebAudio actually delivers
-            // (post-APM): discriminates Chromium-capture attenuation from
-            // JS-path loss.
-            this._wwSumSq = (this._wwSumSq || 0) + inputData.reduce((a, v) => a + v * v, 0);
-            this._wwNSamples = (this._wwNSamples || 0) + inputData.length;
-            // Layer discriminators: dropouts (zero-fraction/max) vs uniform
-            // attenuation; channel-2 presence (downmix/cancellation) vs the
-            // independent analyser tap (node graph vs track/service).
-            let z = 0, m = 0;
-            for (let i = 0; i < inputData.length; i++) {
-                const v = inputData[i];
-                if (v === 0) z++;
-                const av = v < 0 ? -v : v;
-                if (av > m) m = av;
+        vs.on('error', (err) => {
+            console.error('[VoiceSession] error:', err.message);
+        });
+
+        vs.on('turn_overflow', (info) => {
+            console.warn('[VoiceSession] turn overflow:', info.durationMs, 'ms');
+            this.showInfo('Voice: turn limit reached (10 min)', true);
+            // Finalize the capped turn so its transcription lands and the
+            // UI releases instead of waiting forever
+            if (this.state.isRecording) {
+                this.stopRecording();
+            } else {
+                this.voiceSession.turnEnd();
+                this.voiceSession.setMode(this.wakeWordEnabled ? 'wakeword' : 'off');
             }
-            this._wwZero = (this._wwZero || 0) + z;
-            this._wwMax = Math.max(this._wwMax || 0, m);
-            let in2 = null;
-            try {
-                in2 = e.inputBuffer.getChannelData(1);
-            } catch { /* mono input buffer - no channel 2 */ }
-            if (in2) {
-                this._wwSq1 = (this._wwSq1 || 0) + in2.reduce((a, v) => a + v * v, 0);
-                this._wwN1 = (this._wwN1 || 0) + in2.length;
-                let dot = 0;
-                for (let i = 0; i < in2.length; i++) dot += inputData[i] * in2[i];
-                this._wwDot = (this._wwDot || 0) + dot;
-            }
-            if (this.analyser) {
-                if (!this._wwAnBuf) {
-                    this._wwAnBuf = new Float32Array(this.analyser.fftSize);
+        });
+
+        vs.on('state', (s) => {
+            if (s.socket === 'open') {
+                if (this.wakeWordEnabled) {
+                    this.emitEvent('wakeword-active');
+                    ipcRenderer.send('wakeword-status', 'listening');
                 }
-                this.analyser.getFloatTimeDomainData(this._wwAnBuf);
-                this._wwAnSumSq = (this._wwAnSumSq || 0) +
-                    this._wwAnBuf.reduce((a, v) => a + v * v, 0);
-                this._wwAnN = (this._wwAnN || 0) + this._wwAnBuf.length;
+                // Transport recovered: the limited-voice hint may clear
+                this._voiceLimitedHintShown = false;
+            } else if (s.socket === 'down' && this.wakeWordEnabled) {
+                this.emitEvent('wakeword-inactive');
+                ipcRenderer.send('wakeword-status', 'inactive');
             }
-
-            // Only send if we are listening (socket is open/intended)
-            // We REMOVE the checks for isRecording/isProcessingLLM/isAwaitingResponse
-            // to ensure continuous stream to server, preventing timeouts and buffer issues.
-            if (!this.isListeningForWakeWord) {
-                return;
+            if (s.socket === 'down' && this.state.isRecording) {
+                // Mid-turn drop: that turn's audio is lost (the frozen
+                // MediaRecorder fallback cannot cover an in-flight turn);
+                // reset the UI so the user is not stuck awaiting
+                console.warn('[VoiceSession] socket dropped mid-turn, resetting UI');
+                this.state.isAwaitingResponse = false;
+                this.circle.classList.remove('awaiting');
+                this.clearTranscribingHint();
             }
-
-            const downsampled = this.downsampleBuffer(inputData, this.audioContext.sampleRate, 16000);
-
-            if (this.wakeWordSocket && this.wakeWordSocket.readyState === WebSocket.OPEN) {
-                this.wakeWordSocket.send(downsampled);
-                this._wwFramesSent++;
-            }
-        };
-
-        source.connect(this.audioProcessor);
-        this.audioProcessor.connect(this.audioContext.destination); // Necessary for the processor to run
-
-        // [WakeWordWatch] temporary diagnostics for the mid-session wake-word
-        // death (stt-pipeline-rework investigation). Logs the health of every
-        // link in the capture chain: context, mic track, socket, send rate.
-        // The periodic sampler is noisy (one line per 10s) — gated behind
-        // `wakeword.debugWatch`; the event markers above always run.
-        this._wwFramesSent = 0;
-        this._wwLastFrames = 0;
-        if (this._wwWatch) clearInterval(this._wwWatch);
-        this._wwWatchEnabled = this.config.get('wakeword.debugWatch', false);
-        this.audioContext.onstatechange = () => {
-            console.log(`[WakeWordWatch] audioContext state -> ${this.audioContext.state}`);
-        };
-        const wwTrack = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-        if (wwTrack) {
-            wwTrack.onended = () => console.log('[WakeWordWatch] mic track ENDED');
-            wwTrack.onmute = () => console.log('[WakeWordWatch] mic track MUTED');
-            wwTrack.onunmute = () => console.log('[WakeWordWatch] mic track unmuted');
-            // Chromium fires configurationchange when the browser renegotiates
-            // the track (processing flags, channel layout, rate). If the duck
-            // coincides with this event, the capture pipeline changed under us.
-            if (typeof wwTrack.onconfigurationchange !== 'undefined') {
-                wwTrack.onconfigurationchange = () => {
-                    console.log('[WakeWordWatch] track CONFIGURATION CHANGED: ' +
-                        JSON.stringify(wwTrack.getSettings()));
-                };
-            }
-        }
-        if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-            navigator.mediaDevices.addEventListener('devicechange', () => {
-                console.log('[WakeWordWatch] media device change');
-            });
-        }
-        // Immediate in-band markers so RMS anomalies correlate with the exact
-        // pipeline event (recording / TTS playback) in the same log stream.
-        this.logWatchMarker = (label) => {
-            const t = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-            console.log(`[WakeWordWatch] marker=${label} ` +
-                `track=${t ? t.readyState : 'null'} recording=${this.state.isRecording} ` +
-                `processingLLM=${this.state.isProcessingLLM}`);
-        };
-        // [WakeWordWatch] Chromium audio-service workaround candidate
-        // (stt-pipeline-rework investigation, 2026-12-23): holding a MediaRecorder
-        // open did NOT prevent the capture duck (refuted, see
-        // docs/proposals/wakeword-capture-duck-forensics.md) — not kept.
-        this._wwWatch = setInterval(() => {
-            if (!this._wwWatchEnabled) return;
-            const track = this.mediaStream && this.mediaStream.getAudioTracks()[0];
-            const sent = this._wwFramesSent - this._wwLastFrames;
-            this._wwLastFrames = this._wwFramesSent;
-            const inRms = (this._wwNSamples > 0)
-                ? Math.sqrt(this._wwSumSq / this._wwNSamples) * 32767
-                : 0;
-            const sq0 = this._wwSumSq;
-            const zeroPct = (this._wwNSamples > 0)
-                ? (100 * this._wwZero / this._wwNSamples).toFixed(1) : '0.0';
-            const maxAbs = ((this._wwMax || 0) * 32767).toFixed(0);
-            this._wwSumSq = 0;
-            this._wwNSamples = 0;
-            this._wwZero = 0;
-            this._wwMax = 0;
-            // Channel-2 + analyser discriminators (may be absent in mono paths)
-            let ch1Info = '';
-            if (this._wwN1 > 0) {
-                const ch1Rms = Math.sqrt(this._wwSq1 / this._wwN1) * 32767;
-                const corr = (this._wwSq1 > 0 && sq0 > 0)
-                    ? (this._wwDot / Math.sqrt(sq0 * this._wwSq1)).toFixed(2)
-                    : 'n/a';
-                ch1Info = ` ch1RMS=${ch1Rms.toFixed(0)} corr=${corr}`;
-                this._wwSq1 = 0; this._wwN1 = 0; this._wwDot = 0;
-            }
-            let anInfo = '';
-            if (this._wwAnN > 0) {
-                const anRms = Math.sqrt(this._wwAnSumSq / this._wwAnN) * 32767;
-                anInfo = ` anRMS=${anRms.toFixed(0)}`;
-                this._wwAnSumSq = 0; this._wwAnN = 0;
-            }
-            // Track settings: log only when they change (renegotiation detector)
-            let settingsInfo = '';
-            if (track && typeof track.getSettings === 'function') {
-                const s = track.getSettings();
-                const sig = JSON.stringify({
-                    ch: s.channelCount, sr: s.sampleRate,
-                    ec: s.echoCancellation, ns: s.noiseSuppression,
-                    agc: s.autoGainControl, vi: s.voiceIsolation
-                });
-                if (sig !== this._wwLastSettingsSig) {
-                    this._wwLastSettingsSig = sig;
-                    settingsInfo = ` settings=${sig}`;
-                }
-            }
-            console.log('[WakeWordWatch] ' +
-                `ctx=${this.audioContext ? this.audioContext.state : 'null'} ` +
-                `ws=${this.wakeWordSocket ? this.wakeWordSocket.readyState : 'null'} ` +
-                `listening=${this.isListeningForWakeWord} framesSent(10s)=${sent} ` +
-                `inputRMS(10s)=${inRms.toFixed(0)} z%=${zeroPct} max=${maxAbs}` +
-                `${ch1Info}${anInfo}${settingsInfo} ` +
-                `track=${track ? `${track.readyState} muted=${track.muted} enabled=${track.enabled}` : 'null'} ` +
-                `recording=${this.state.isRecording} awaiting=${this.state.isAwaitingResponse} ` +
-                `processingLLM=${this.state.isProcessingLLM}`);
-        }, 10000);
-    }
-
-    // NEW: Downsampling Utility
-    downsampleBuffer(buffer, sampleRate, outSampleRate) {
-        if (outSampleRate === sampleRate) {
-            return buffer;
-        }
-        if (outSampleRate > sampleRate) {
-            throw new Error("Downsampling rate show be smaller than original sample rate");
-        }
-        const sampleRateRatio = sampleRate / outSampleRate;
-        const newLength = Math.round(buffer.length / sampleRateRatio);
-        const result = new Int16Array(newLength);
-        let offsetResult = 0;
-        let offsetBuffer = 0;
-        while (offsetResult < result.length) {
-            const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
-            let accum = 0, count = 0;
-            for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
-                accum += buffer[i];
-                count++;
-            }
-            // Convert float to 16-bit PCM
-            let s = Math.max(-1, Math.min(1, accum / count));
-            result[offsetResult] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            offsetResult++;
-            offsetBuffer = nextOffsetBuffer;
-        }
-        return result;
+        });
     }
 
     // NEW: Trigger Activation
@@ -1828,7 +1823,7 @@ class ComRing extends BaseComponent {
         // 3. Show Window
         ipcRenderer.send('show-window');
         // 4. Start Recording
-        await this.startRecording();
+        await this.startRecording('wakeword');
     }
 
     playFeedbackSound() {
@@ -1851,7 +1846,23 @@ class ComRing extends BaseComponent {
     }
 
     // REFACTORED: Start Recording (Uses existing stream)
-    async startRecording() {
+    // source: 'ptt' (physical trigger key) | 'wakeword' (voice trigger).
+    // The main-process key watch (ptt-start) only makes sense for a real
+    // keypress — arming it on a wake-word trigger polls a Space that was
+    // never pressed and force-stops the recording ~250ms in (verified in
+    // the 2026-12-27 electron trace: this was the long-standing wake-word
+    // killer).
+    async startRecording(source = null, opts = {}) {
+        // VoiceFSM admission (A3a): one authority decides whether a
+        // capture can start. isRecording below stays as a derived mirror
+        // for the not-yet-refactored orchestration code. Rejections are
+        // logged, never silent — a wedged machine must be visible in the
+        // trace (the 2026-12-28 post-answer PROCESSING wedge showed up
+        // as "F1 does nothing" with zero evidence).
+        if (!this.fsm.canListen()) {
+            console.log(`ComRing: capture rejected by FSM (state=${this.fsm.state})`);
+            return;
+        }
         if (this.state.isRecording) return;
 
         // Implicit playback barge-in (#19 item 3): the user starting to
@@ -1871,9 +1882,17 @@ class ComRing extends BaseComponent {
         // the keyup handler - the recording then started with the key already
         // up and stayed stuck. ptt-start also goes out first so the
         // main-process key watch arms while the key is still physically down.
+        // Only for real keypresses: a wake-word trigger has no key down and
+        // the OS key watch would immediately force-stop the recording.
         this.state.isRecording = true;
         this.recordingStartedAt = Date.now();
-        ipcRenderer.send('ptt-start');
+        this.fsm.toListening({
+            source: source || 'ptt',
+            triggerKey: opts.key || null,
+        });
+        if (source === 'ptt') {
+            ipcRenderer.send('ptt-start', opts.key || null);
+        }
 
         // Ensure audio is initialized
         if (!this.mediaStream) {
@@ -1902,64 +1921,30 @@ class ComRing extends BaseComponent {
         this.innerCircle.style.opacity = 0;
 
         try {
-            console.log('Starting MediaRecorder...');
-            this.audioChunks = [];
-            this.mediaRecorder = new MediaRecorder(this.mediaStream, { mimeType: 'audio/webm' });
-
-            this.mediaRecorder.ondataavailable = (event) => {
-                if (event.data.size > 0) {
-                    this.audioChunks.push(event.data);
+            // A2 voice transport (voice-pipeline.md): dictation streams
+            // as float32 PCM over the unified /audio socket. The frozen
+            // MediaRecorder path is the fallback for a socket outage
+            // (§5.1): entered never extended, its known bugs not fixed
+            // there, degradation user-visible.
+            if (this.voiceSession) {
+                const ready = this.voiceSession.isReady()
+                    || await this.voiceSession.waitReady(700);
+                if (ready) {
+                    console.log('Recording via voice transport (/audio)');
+                    // Phase B per-turn state: whether phrases stream live
+                    // into the draft, and whether the draft was occupied
+                    // BEFORE the turn (the 'auto' review decision needs
+                    // the pre-turn answer, not the end-state).
+                    this.turnPhrasesStreamed = false;
+                    this.turnDraftOccupiedAtStart = await this._draftOccupied();
+                    this.voiceSession.setMode('dictation');
+                    this.voiceSession.turnStart();
+                } else {
+                    this._startLegacyMediaRecorder();
                 }
-            };
-
-            this.mediaRecorder.onstop = async () => {
-                console.log('MediaRecorder stopped, processing audio...');
-                const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
-                console.log(`[WakeWordWatch] rec blob size=${audioBlob.size}`);
-
-                // Send to STT (Passive Mode)
-                try {
-                    const result = await this.stt.transcribe(audioBlob);
-                    this.clearTranscribingHint();
-
-                    // [MODIFIED] Handle both object (new) and string (legacy) formats
-                    let text = '';
-                    let confidence = undefined;
-
-                    if (typeof result === 'object' && result !== null) {
-                        text = result.text;
-                        confidence = result.confidence;
-                    } else if (typeof result === 'string') {
-                        text = result;
-                    }
-
-                    // Handle result via existing logic
-                    if (text && text.trim()) {
-                        if (this.shouldReview(text, confidence)) {
-                            await this.openComposerWithText(text);
-                            // Reset awaiting state since we are now typing
-                            this.state.isAwaitingResponse = false;
-                            this.circle.classList.remove('awaiting');
-                        } else {
-                            await this.queueOrProcessUserMessage(text);
-                        }
-                    } else {
-                        // Empty transcription - reset state
-                        console.log('Empty transcription, resetting state');
-                        this.state.isAwaitingResponse = false;
-                        this.circle.classList.remove('awaiting');
-                    }
-                } catch (e) {
-                    console.error('Transcription failed:', e);
-                    this.clearTranscribingHint();
-                    this.showInfo('Transcription failed', true);
-                    // Error - reset state
-                    this.state.isAwaitingResponse = false;
-                    this.circle.classList.remove('awaiting');
-                }
-            };
-
-            this.mediaRecorder.start();
+            } else {
+                this._startLegacyMediaRecorder();
+            }
             if (this.logWatchMarker) this.logWatchMarker('rec-start');
 
             // Visuals
@@ -1970,7 +1955,55 @@ class ComRing extends BaseComponent {
         } catch (error) {
             console.error('Recording Error:', error);
             this.stopRecording();
+            // A failed start must never leave the FSM wedged: stopRecording
+            // settles it into PROCESSING, but nothing is pending here — a
+            // wedged machine silently rejects every further trigger (the
+            // F1-auto-repeat + socket-down case, 2026-12-27). Reset hard.
+            if (!this.fsm.isIdle() && !this.fsm.is('listening')) {
+                this.fsm.reset('recording start failed');
+            }
+            this.state.isAwaitingResponse = false;
+            this.circle.classList.remove('awaiting');
         }
+    }
+
+    // Frozen fallback (§5.1): MediaRecorder capture → whisper.js client →
+    // POST /framework/stt. Entered only when the voice transport is down,
+    // covering PTT dictation ONLY (wake word has no fallback — it stays
+    // down during an outage, user-visibly); extended never, its known
+    // bugs (e.g. the replace bug) not fixed here.
+    _startLegacyMediaRecorder() {
+        console.log('Voice transport unavailable - MediaRecorder fallback (voice: limited)');
+        if (!this._voiceLimitedHintShown) {
+            this._voiceLimitedHintShown = true;
+            this.showInfo('Voice: limited mode (transport down)', true);
+        }
+        console.log('Starting MediaRecorder...');
+        this.audioChunks = [];
+        this.mediaRecorder = new MediaRecorder(this.mediaStream, { mimeType: 'audio/webm' });
+
+        this.mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+                this.audioChunks.push(event.data);
+            }
+        };
+
+        this.mediaRecorder.onstop = async () => {
+            console.log('MediaRecorder stopped, processing audio...');
+            const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+            console.log(`[WakeWordWatch] rec blob size=${audioBlob.size}`);
+
+            try {
+                const result = await this.stt.transcribe(audioBlob);
+                await this._handleTranscriptionResult(result);
+            } catch (e) {
+                console.error('Transcription failed:', e);
+                this.showInfo('Transcription failed', true);
+                this._handleTranscriptionResult('');
+            }
+        };
+
+        this.mediaRecorder.start();
     }
 
     async enterTypingMode() {
@@ -1989,33 +2022,26 @@ class ComRing extends BaseComponent {
         // (set-state-before-await): keydowns landing while the invoke is
         // in flight must already see typing mode active.
         this.isTypingMode = true;
+        this.fsm.setTypingMode(true);
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', true);
         // Update UI
         this.circle.style.opacity = '0.4';
-        // Document-view composer proposal, stage 3: in document view the
-        // input UI is the embedded composer — the floating bar stays
-        // hidden (ChatDisplayWindow is ring-mode-only now).
-        if (this.currentView === 'document' && this.documentView) {
-            await this.documentView.composerOpen();
-        } else {
-            ipcRenderer.send('enter-typing-mode');
-        }
+        // Composer unification: the float is the ONLY input control, in
+        // every view — typing always opens the floating bar (main
+        // re-wraps its window around the document frame's bar strip when
+        // document view is active).
+        ipcRenderer.send('enter-typing-mode');
     }
 
     /**
-     * Open the input surface for a review/summons payload (stage 3):
-     * document view routes the text into the embedded composer; ring mode
-     * keeps the floating-bar relay (typing-key-pressed + focus grab).
+     * Open the input surface for a review/summons payload: always the
+     // floating bar now (composer unification — one input control).
      */
     async openComposerWithText(text) {
         await this.enterTypingMode();
-        if (this.currentView === 'document' && this.documentView) {
-            this.documentView.composerReceiveText(text);
-        } else {
-            ipcRenderer.send('typing-key-pressed', text);
-            ipcRenderer.send('focus-chat-display');
-        }
+        ipcRenderer.send('typing-key-pressed', text);
+        ipcRenderer.send('focus-chat-display');
     }
 
     async exitTypingMode() {
@@ -2024,6 +2050,7 @@ class ComRing extends BaseComponent {
         // enterTypingMode); the broadcast re-sync keeps it honest when
         // typing mode ends from another surface.
         this.isTypingMode = false;
+        this.fsm.setTypingMode(false);
         // Set state in window
         await ipcRenderer.invoke('set-typing-mode-state', false);
         // Update UI
@@ -2037,6 +2064,12 @@ class ComRing extends BaseComponent {
     stopTTSPlayback() {
         if (this.currentAudio) {
             if (this.logWatchMarker) this.logWatchMarker('tts-abort');
+            // VoiceFSM: playback aborted, the LLM stream may still be
+            // running (barge-in / hold-Esc) — back to PROCESSING. Guarded:
+            // aborts can also land on idle paths (history replay).
+            if (this.fsm.is('speaking')) {
+                this.fsm.toProcessing();
+            }
             this.closeTTSAudioContext(this.currentAudio);
             this.currentAudio.pause();
             this.currentAudio.src = '';
@@ -2134,10 +2167,20 @@ class ComRing extends BaseComponent {
         if (!this.state.isRecording) return;
         console.log('Stopping recording...');
         this.state.isRecording = false;
+        // A hold started via the show-key dual role never sees a keyup
+        // (the global shortcut swallows it) — clear the hold flag here so
+        // the VAD auto-stop gate cannot stay stuck closed.
+        this.state.keyPressed = false;
+        // VoiceFSM (A3a): capture over, outcome pending (transcription
+        // flight / LLM exchange) — wake gating reads this state.
+        this.fsm.toProcessing();
         ipcRenderer.send('ptt-stop');
 
-        // Stop MediaRecorder
-        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+        // Close the voice-transport turn (A2) or stop the frozen fallback
+        if (this.voiceSession && this.voiceSession.turnActive) {
+            this.voiceSession.turnEnd();
+            this.voiceSession.setMode(this.wakeWordEnabled ? 'wakeword' : 'off');
+        } else if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
             this.mediaRecorder.stop();
             if (this.logWatchMarker) this.logWatchMarker('rec-stop');
         }
@@ -2197,6 +2240,10 @@ class ComRing extends BaseComponent {
                 if (volume < this.vadThreshold) {
                     if (this.silenceStartTimestamp === null) {
                         this.silenceStartTimestamp = Date.now();
+                        // VoiceFSM: trailing-silence wait begins
+                        // (mechanical mapping of today's energy-VAD
+                        // endpointing; Phase B moves it server-side)
+                        this.fsm.toEndpointing();
                     } else {
                         const silenceDuration = Date.now() - this.silenceStartTimestamp;
                         if (silenceDuration > this.maxSilenceDuration) {
@@ -2205,6 +2252,10 @@ class ComRing extends BaseComponent {
                         }
                     }
                 } else {
+                    // Speech resumed before the endpoint fired
+                    if (this.fsm.is('endpointing')) {
+                        this.fsm.toListening({ source: this.fsm.source });
+                    }
                     this.silenceStartTimestamp = null;
                 }
             } else {
@@ -2513,8 +2564,7 @@ class ComRing extends BaseComponent {
 // - **/refresh**: Refresh the frontend application.
         const helpContent = `
 ### Keyboard Shortcuts
-- **${this.showKey}**: Show the UI interface (Also clicking on tray icon).
-- **${this.triggerKey}**: Hold to record your voice.
+- **${this.showKey}**: Show the UI (when hidden) · Hold to record your voice (when the UI is up).
 - **Tab**: Toggle between Ring and Document Mode chat history view.
 - **Escape**: Abort current action, hide Polaris, in document view exit view."
 - **ArrowUp** / **ArrowDown**: Navigate command history in typing mode.
@@ -2772,8 +2822,26 @@ Visit our project site at: https://ainara.app
         this.documentView.show();
     }
 
+    /**
+     * Layered Tab (A3b follow-up): the surface-switch gesture, shared by
+     * the com-ring keydown path AND the 'composer-tab-switch' relay (the
+     * float holds keyboard focus while typing in ring mode, so its Tab
+     * arrives through main). Ring -> document fetches the chat history
+     * surface; document -> ring migrates the composer draft on the way
+     * out (switchToRingView).
+     */
+    async handleTabSwitch() {
+        console.log(`[ViewTrace] handleTabSwitch entry, currentView=${this.currentView}`);
+        if (this.currentView === 'ring') {
+            await this.fetchAndDisplayChatHistory();
+        } else if (this.currentView === 'document') {
+            this.switchToRingView();
+        }
+    }
+
     switchToRingView() {
         console.log(`[ViewTrace] switchToRingView: document/${this.docFormat} -> ring, streaming=${this.isLLMStreaming}, muted=${this.playbackMuted}`);
+        return (async () => {
         // Leaving document view always drops the pin (#19 follow-up):
         // re-entering starts unpinned, conversation-first. Reset the
         // local mirror and inform main (no echo loop: main only
@@ -2788,34 +2856,31 @@ Visit our project site at: https://ainara.app
         // made the setView guard swallow every later code-block switch
         // (document view never appeared from the ring again).
         this.docFormat = 'text';
-        // Leaving document view abandons the embedded composer's draft:
-        // Esc/Tab are exit gestures, not migrations — the box and its
-        // stash clear here, so no discarded text resurfaces when the
-        // document surface is summoned again later (the composer-state
-        // seam stays one-directional: float → document on entry).
-        if (this.documentView.composerTyping) {
-            this.documentView.composerClose();
-        }
+        // Composer unification: no migration block — the float never
+        // surrendered its draft in the first place, so leaving document
+        // view is a pure surface switch.
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });
         this.documentView.hide();
+        })();
     }
 
     /**
-     * Long-recording progress hint (#19).
+     * Transcription progress hint (A3b revision).
      *
-     * STT is normally near-instant, so per-transcription progress chrome
-     * would be pure noise. But for long recordings the user stares at the
-     * 'awaiting' ring with no signal that anything is happening. Show a
-     * transient 'Transcribing…' status only when the recording exceeded
-     * stt.transcriptionHintAfterSec, held until the result lands.
+     * #19's premise — STT is near-instant, so progress chrome is noise —
+     * died with the accumulator: users now chain short dictations back
+     * to back, and the silent gap between release and result reads as a
+     * freeze. Show 'Transcribing…' for EVERY recording end, held until
+     * the result lands. stt.transcriptionHintAfterSec still exists as an
+     * opt-out (set it to a large number to silence the hint entirely).
      */
     maybeShowTranscribingHint() {
         const startedAt = this.recordingStartedAt;
         this.recordingStartedAt = null;
         if (!startedAt) return;
-        const thresholdSec = this.config.get('stt.transcriptionHintAfterSec', 5);
+        const thresholdSec = this.config.get('stt.transcriptionHintAfterSec', 0);
         if ((Date.now() - startedAt) / 1000 < thresholdSec) return;
         const sttStatus = this.shadowRoot.querySelector('.stt-status');
         if (!sttStatus) return;
@@ -3117,6 +3182,11 @@ Visit our project site at: https://ainara.app
                     audio.onended = () => {
                         console.log(`Audio completed for: ${messageId}`);
                         if (this.logWatchMarker) this.logWatchMarker(`tts-end id=${messageId}`);
+                        // VoiceFSM: phrase played; the LLM stream may still
+                        // be generating the next one
+                        if (this.fsm.is('speaking')) {
+                            this.fsm.toProcessing();
+                        }
 
                         // Clear the timeout when audio ends
                         if (this.audioTimeouts.has(messageId)) {
@@ -3180,6 +3250,9 @@ Visit our project site at: https://ainara.app
                     // Start playing the audio
                     this.currentAudio = audio;
                     if (this.logWatchMarker) this.logWatchMarker(`tts-start id=${messageId}`);
+                    // VoiceFSM: TTS playback active (from PROCESSING in the
+                    // live loop, IDLE on history replays)
+                    this.fsm.toSpeaking();
                     audio.play().catch(error => {
                         console.error(`Error playing audio for message ${messageId}:`, error);
 
@@ -3249,6 +3322,19 @@ Visit our project site at: https://ainara.app
                 setTimeout(() => this.processMessageQueue(), 10);
             } else {
                 console.log(`No more messages to process or playback muted. Queue length: ${this.messageQueue.length}, muted: ${this.playbackMuted}`);
+                // VoiceFSM settle (2026-12-28 post-answer wedge): the TTS
+                // queue drained — playback is over (ended, timed out or
+                // aborted) and with it the speaking chain. The last
+                // onended settled SPEAKING -> PROCESSING ("the LLM stream
+                // may still be generating"), but when the exchange already
+                // unwound (its tail ran toIdle BEFORE playback started,
+                // the idle->speaking replay path) NOTHING would ever come
+                // back to IDLE — the machine sat wedged in PROCESSING and
+                // canListen() silently rejected every F1. Same shape as
+                // the exchange tail: never touch a barge-in LISTENING.
+                if (!this.fsm.isIdle() && !this.fsm.is('listening')) {
+                    this.fsm.toIdle();
+                }
                 // #19 items 3/4: the TTS queue drained after the answer
                 // finished streaming — dispatch user turns that were queued
                 // while playback was still running.

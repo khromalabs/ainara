@@ -25,7 +25,13 @@ class ChatDisplayWindow extends BaseWindow {
             onBlur: (window, manager) => {
                 const chatDisplay = manager.getWindow('chatDisplay');
                 if (chatDisplay.isTypingMode) {
-                    chatDisplay.send('set-typing-mode-state', false);
+                    // Focus loss during typing exits typing mode (the
+                    // floating bar's onMouseDown relies on it). The old
+                    // code sent 'set-typing-mode-state' to the renderer —
+                    // an event no renderer listens for (it is an invoke
+                    // handle), so the flag silently persisted. Route it
+                    // through the real mutator instead.
+                    chatDisplay.setTypingModeState(false);
                 }
                 chatDisplay.window.setFocusable(false);
             },
@@ -109,9 +115,10 @@ class ChatDisplayWindow extends BaseWindow {
         this.setupEventHandlers();
         this.isTypingMode = false;
         this.pendingRestore = false;
-        // Composer state migration (stage 3): one-shot resolve for the
-        // pending input-state export pull.
-        this.composerStateResolve = null;
+        // Composer unification: the float's ring-mode bounds, captured at
+        // creation so view switches can restore them exactly.
+        this.defaultBounds = this.window.getBounds();
+        this.geometryAnimation = null;
 
         // #19: background STT/LLM completion must not pop this window up
         // on its own while the application is hidden (user switched to
@@ -159,33 +166,17 @@ class ChatDisplayWindow extends BaseWindow {
      * senders are view-gated in the com-ring renderer.
      */
     showOrDefer() {
-        if (this.isDocumentViewActive()) {
-            // Authoritative main-side gate (document-view composer proposal,
-            // stage 3): this window is ring-mode-only and the embedded
-            // composer owns the input surface in document view. The senders
-            // gate by the renderer's currentView, but the view switch is
-            // asynchronous (IPC + resize animation) — an event that crossed
-            // the switch must never pop the float over the document surface.
-            return;
-        }
+        // Composer unification: the float is the ONLY input control, in
+        // every view — the old document gate (defer while the document
+        // surface is active) is gone. The float window is re-geometried
+        // per view by the view-mode handler in ComRingWindow (it wraps
+        // just the bar strip in document mode), so summoning here can
+        // never cover the document frame.
         if (this.manager && !this.manager.isAnyVisible()) {
             this.pendingRestore = true;
             return;
         }
         this.show();
-    }
-
-    /**
-     * True while the ring window is expanded as a document view: the
-     * floating bar must stay hidden and every surface interaction routes
-     * to the embedded composer.
-     */
-    isDocumentViewActive() {
-        if (!this.manager) {
-            return false;
-        }
-        const comRing = this.manager.getWindow('comRing');
-        return !!(comRing && comRing.isDocumentView);
     }
 
     /**
@@ -196,14 +187,10 @@ class ChatDisplayWindow extends BaseWindow {
      * next question ready) applies — matching the uninterrupted flow.
      */
     restoreAfterBackgroundWork() {
-        if (this.isDocumentViewActive()) {
-            // Document view: the float stays hidden (ring-mode-only). The
-            // transcript already lives in this hidden renderer and the
-            // shared 'active' handler routes a pending review focus to the
-            // embedded composer (focus-document-composer); surfacing it
-            // again belongs to the next ring-mode restore.
-            return;
-        }
+        // Composer unification: no view gate here — the float is the
+        // input control in every view, so surfacing pending input is
+        // always correct (in document view its window sits in the strip
+        // below the frame).
         this.show();
         if (this.isTypingMode) {
             this.window.focus();
@@ -212,29 +199,88 @@ class ChatDisplayWindow extends BaseWindow {
     }
 
     /**
-     * Pull the floating bar's input state (history, draft stash, box
-     * content) for migration into the embedded document composer (stage 3
-     * of the document-view composer proposal). Round trip to the renderer:
-     * the state lives in the chat-display component. Resolves null on
-     * timeout — migration degrades to an empty composer, never blocks the
-     * view switch.
+     * True while the ring window is expanded as a document view. NOT a
+     * composer concern anymore (composer unification: the float is the
+     * input control in every view) — this gates RESPONSE-STREAM routing:
+     * answers render in the document surface's karaoke layer while it is
+     * active, not in the float.
      */
-    exportComposerState() {
-        this.send('composer-state:export');
-        return new Promise((resolve) => {
-            const timeout = setTimeout(() => {
-                if (this.composerStateResolve) {
-                    const pending = this.composerStateResolve;
-                    this.composerStateResolve = null;
-                    pending(null);
+    isDocumentViewActive() {
+        if (!this.manager) {
+            return false;
+        }
+        const comRing = this.manager.getWindow('comRing');
+        return !!(comRing && comRing.isDocumentView);
+    }
+
+    /**
+     * Composer unification: re-wrap the float window around the bar
+     * strip below the document frame (document view) or back to the
+     * ring-mode bounds. Animated so the bar glides between spots
+     * instead of teleporting.
+     */
+    setGeometry(targetBounds, animate) {
+        if (!this.window || this.window.isDestroyed()) return;
+        if (!animate) {
+            this.window.setBounds(targetBounds, false);
+            return;
+        }
+        if (this.geometryAnimation) {
+            clearInterval(this.geometryAnimation);
+            this.geometryAnimation = null;
+        }
+        const startBounds = this.window.getBounds();
+        const startTime = Date.now();
+        const duration = 300;
+        this.geometryAnimation = setInterval(() => {
+            const progress = Math.min((Date.now() - startTime) / duration, 1);
+            const eased = 1 - Math.pow(1 - progress, 3);
+            this.window.setBounds({
+                x: Math.round(startBounds.x + (targetBounds.x - startBounds.x) * eased),
+                y: Math.round(startBounds.y + (targetBounds.y - startBounds.y) * eased),
+                width: Math.round(startBounds.width + (targetBounds.width - startBounds.width) * eased),
+                height: Math.round(startBounds.height + (targetBounds.height - startBounds.height) * eased),
+            }, false);
+            if (progress >= 1) {
+                clearInterval(this.geometryAnimation);
+                this.geometryAnimation = null;
+                this.window.setBounds(targetBounds, false);
+            }
+        }, 16);
+    }
+
+    restoreGeometry(animate) {
+        this.setGeometry(this.defaultBounds, animate);
+    }
+
+    /**
+     * The single mutator for typing mode (A3a single authority): flag,
+     * click-through capture and the renderer broadcast live here. Used by
+     * the 'set-typing-mode-state' invoke handle AND by window handlers
+     * (onBlur) that previously duplicated or dead-dropped the logic.
+     */
+    setTypingModeState(isTyping) {
+        const oldState = this.isTypingMode;
+        this.isTypingMode = isTyping;
+
+        // When typing, capture mouse events. Otherwise, let them pass through.
+        if (this.window) {
+            this.window.setIgnoreMouseEvents(!isTyping);
+
+            // Only broadcast if state actually changed
+            if (oldState !== isTyping) {
+                Logger.log(`ChatDisplayWindow: Typing mode changed to ${isTyping}`);
+
+                // Broadcast to all relevant components
+                this.window.webContents.send('typing-mode-changed', isTyping);
+                const comRing = this.manager.getWindow('comRing');
+                if (comRing) {
+                    comRing.window.webContents.send('typing-mode-changed', isTyping);
                 }
-            }, 750);
-            this.composerStateResolve = (state) => {
-                clearTimeout(timeout);
-                this.composerStateResolve = null;
-                resolve(state);
-            };
-        });
+            }
+        }
+
+        return this.isTypingMode;
     }
 
     setupEventHandlers() {
@@ -249,28 +295,30 @@ class ChatDisplayWindow extends BaseWindow {
             return this.isTypingMode;
         });
 
+        // A3b accumulator: does the floating-bar draft hold pre-existing
+        // text? ('auto' review mode appends-and-reviews into occupied
+        // drafts, sends straight from an empty one.) The value lives in
+        // the renderer, so this is a round-trip query with a timeout.
+        ipcMain.handle('get-draft-occupied', () => {
+            if (!this.window || this.window.isDestroyed()) return false;
+            return new Promise((resolve) => {
+                const requestId = `q${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+                const timer = setTimeout(() => {
+                    ipcMain.removeAllListeners(`draft-occupied-reply-${requestId}`);
+                    resolve(true); // fail safe: review rather than blind-send
+                }, 300);
+                ipcMain.once(`draft-occupied-reply-${requestId}`, (event, occupied) => {
+                    clearTimeout(timer);
+                    resolve(!!occupied);
+                });
+                this.window.webContents.send('draft-occupied-query', requestId);
+            });
+        });
+
         // Handle for setting typing mode state
         ipcMain.handle('set-typing-mode-state', (event, isTyping) => {
             try {
-                const oldState = this.isTypingMode;
-                this.isTypingMode = isTyping;
-
-                // When typing, capture mouse events. Otherwise, let them pass through.
-                if (this.window) {
-                    this.window.setIgnoreMouseEvents(!isTyping);
-
-                    // Only broadcast if state actually changed
-                    if (oldState !== isTyping) {
-                        Logger.log(`ChatDisplayWindow: Typing mode changed to ${isTyping}`);
-
-                        // Broadcast to all relevant components
-                        this.window.webContents.send('typing-mode-changed', isTyping);
-                        const comRing = this.manager.getWindow('comRing');
-                        if (comRing) {
-                            comRing.window.webContents.send('typing-mode-changed', isTyping);
-                        }
-                    }
-                }
+                return this.setTypingModeState(isTyping);
             } catch (error) {
                 Logger.error('ChatDisplayWindow: Error in setupEventHandlers: ', error);
             }
@@ -332,6 +380,18 @@ class ChatDisplayWindow extends BaseWindow {
             this.window.webContents.send('typing-key-pressed', key);
         });
 
+        // A3b accumulator relay: dictation flows com-ring → main → the
+        // chat display renderer through its own channel (never
+        // typing-key-pressed, which keeps serving only keystrokes).
+        // Missing relay = transcription processed but never rendered: the
+        // 2026-12-27 trace showed the FSM settling to idle with no text
+        // in the box because this hop did not exist.
+        ipcMain.on('stt-phrase', (event, text) => {
+            Logger.log('ChatDisplayWindow: Dictation phrase received');
+            this.showOrDefer();
+            this.window.webContents.send('stt-phrase', text);
+        });
+
         // #19 item 7: the ChatDisplay renderer stashed a draft into its
         // input history on hide. Relay to the ring, which owns the
         // transient hint UI. ui.educationalHints is the single switch for
@@ -343,16 +403,6 @@ class ChatDisplayWindow extends BaseWindow {
             const comRing = this.manager.getWindow('comRing');
             if (comRing) {
                 comRing.window.webContents.send('draft-stashed');
-            }
-        });
-
-        // Composer state migration (document-view composer proposal,
-        // stage 3): the renderer answers the export pull — the seam is
-        // one-directional (float → document on view entry); there is no
-        // draft migration back out of the document surface.
-        ipcMain.on('composer-state:export', (event, state) => {
-            if (this.composerStateResolve) {
-                this.composerStateResolve(state);
             }
         });
 

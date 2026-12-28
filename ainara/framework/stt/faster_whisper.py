@@ -24,6 +24,7 @@ import platform
 from collections import deque
 from typing import Any, Dict, Optional
 
+import numpy as np
 from huggingface_hub import hf_hub_download
 from huggingface_hub.utils import HfHubHTTPError
 
@@ -222,6 +223,9 @@ class FasterWhisperSTT(STTBackend):
         # Store transcription parameters
         self.beam_size = optimal_config.get("beam_size", 5)
         self.best_of = optimal_config.get("best_of", 5)  # [NEW]
+        # None = faster-whisper's default fallback chain (full retry
+        # ladder); overridable per call (the phrase-streaming path caps it)
+        self.temperature = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
         self.patience = optimal_config.get("patience", 1.0)  # [NEW]
         self.length_penalty = optimal_config.get(
             "length_penalty", 1.0
@@ -482,93 +486,80 @@ class FasterWhisperSTT(STTBackend):
 
         return history_text
 
-    def transcribe_file(self, audio_file: str) -> Any:
-        """Transcribe an audio file using Faster-Whisper"""
+    # Single inference entry point: every capture path (batch file, raw
+    # PCM stream) decodes to float32 mono @16kHz and lands here.
+    SAMPLE_RATE = 16000
 
+    def transcribe_pcm(self, pcm: np.ndarray, beam_size: int = None,
+                       temperature=None) -> Dict[str, Any]:
+        """Transcribe raw PCM audio (numpy, float32 mono @16kHz).
+
+        The single inference entry point of the module (voice-pipeline.md
+        A1): the batch path decodes files to PCM server-side and funnels
+        here; the streaming path posts PCM directly.
+        faster-whisper accepts numpy float32 @16k natively, so no
+        intermediate file is ever needed.
+
+        `beam_size` overrides the configured beam for one call — the
+        phrase-streaming path passes 1 (greedy per phrase, proposal §5.2:
+        cheap enough to keep up conversationally).
+
+        `temperature` overrides the fallback chain for one call. The
+        module default (full chain) suits the latency-insensitive batch
+        path, but on low-confidence audio it multiplies decode cost up
+        to 6x while the confidence gates drop the result anyway
+        (measured: 2.64s -> 8.11s for the same 2.4s phrase, conf
+        unchanged at 0.29) — the phrase-streaming path caps it.
+
+        Returns the standard structured result:
+        {"text", "confidence", "language"}.
+        """
         if not self.model:
             self.load_model()
 
-        # logger.info("transcribe_file 1")
         try:
-            # logger.info("transcribe_file 2")
+            # Normalize input: force float32 mono at the model's expected
+            # sample rate. int16 (typical mic capture) is rescaled to the
+            # [-1.0, 1.0] range; a plain astype would keep the integer
+            # scale and distort the audio
+            pcm = np.asarray(pcm)
+            if pcm.dtype == np.int16:
+                pcm = pcm.astype(np.float32) / 32768.0
+            elif pcm.dtype != np.float32:
+                pcm = pcm.astype(np.float32)
+            if pcm.ndim > 1:
+                # Fold to mono: handle both (channels, samples) and
+                # (samples, channels) layouts — the channel axis is the
+                # short one in any realistic capture
+                if pcm.shape[0] <= pcm.shape[1]:
+                    pcm = pcm.mean(axis=0)
+                else:
+                    pcm = pcm.mean(axis=1)
 
-            # [MODIFIED] Generate prompt including context
+            # Generate prompt including context
             current_prompt = self._get_dynamic_prompt()
 
-            # Transcribe the audio with the optimized parameters
+            # Transcribe the PCM array with the optimized parameters
             segments, info = self.model.transcribe(
-                audio_file,
-                beam_size=self.beam_size,
-                best_of=self.best_of,  # [NEW]
-                patience=self.patience,  # [NEW]
-                length_penalty=self.length_penalty,  # [NEW]
+                pcm,
+                beam_size=beam_size if beam_size else self.beam_size,
+                temperature=(temperature if temperature is not None
+                             else self.temperature),
+                best_of=self.best_of,
+                patience=self.patience,
+                length_penalty=self.length_penalty,
                 # None enables language autodetection
                 language=None if self.language is None else self.language,
                 vad_filter=self.vad_filter,
                 vad_parameters=self.vad_parameters,
                 word_timestamps=self.word_timestamps,
                 condition_on_previous_text=self.condition_on_previous_text,
-                initial_prompt=current_prompt,  # [MODIFIED] Use dynamic prompt
-                hotwords=self.hotwords or None,  # [NEW] Hotwords (string)
+                initial_prompt=current_prompt,  # Use dynamic prompt
+                hotwords=self.hotwords or None,  # Hotwords (string)
             )
 
-            # [MODIFIED] Process segments with explicit anti-hallucination
-            # gates (mirrors faster-whisper's internal defaults so they are
-            # visible in our confidence / dynamic-prompt logic)
-            text_segments = []
-            min_confidence = 1.0  # Start at 100%
-
-            for segment in segments:
-                # Silence-hallucination gate: high no_speech_prob
-                if segment.no_speech_prob > 0.6:
-                    logger.debug(
-                        "Dropped segment (no_speech_prob="
-                        f"{segment.no_speech_prob:.2f}): {segment.text!r}"
-                    )
-                    continue
-                # Repetition/loop gate: high compression ratio
-                if segment.compression_ratio > 2.4:
-                    logger.debug(
-                        "Dropped segment (compression_ratio="
-                        f"{segment.compression_ratio:.2f}):"
-                        f" {segment.text!r}"
-                    )
-                    continue
-                text_segments.append(segment.text)
-                # Convert log probability to linear probability (0.0 to 1.0)
-                segment_confidence = math.exp(segment.avg_logprob)
-                # Track the lowest confidence segment (the "weakest link")
-                if segment_confidence < min_confidence:
-                    min_confidence = segment_confidence
-
-            transcript = " ".join(text_segments).strip()
-
-            # An empty result (e.g. VAD filtered everything) is NOT a
-            # confident one: report 0.0, not the 1.0 the loop started at
-            if not transcript:
-                min_confidence = 0.0
-
-            # [NEW] Feed the dynamic prompt only above the confidence floor
-            # so low-confidence (garbage/hallucinated) transcriptions do not
-            # get reinforced into subsequent decodes
-            if transcript and min_confidence >= self.CONTEXT_PROMPT_FLOOR:
-                self.context_buffer.append(transcript)
-
-            logger.info(
-                f"Detected language: {info.language} with probability"
-                f" {info.language_probability:.2f}"
-            )
-            logger.info(f"Transcription result: {transcript} (Confidence: {min_confidence:.2f})")
-            # logger.info("transcribe_file 3")
-
-            # Return dictionary with metadata instead of just string
-            return {
-                "text": transcript,
-                "confidence": min_confidence,
-                "language": info.language
-            }
+            return self._collect_transcript(segments, info)
         except Exception as e:
-            # logger.info("transcribe_file 4")
             logger.error(f"Error transcribing with Faster-Whisper: {e}")
             import traceback
 
@@ -586,6 +577,85 @@ class FasterWhisperSTT(STTBackend):
                     " 'device' to 'cpu' in your config."
                 )
             return {"text": "", "confidence": 0.0}
+
+    def transcribe_file(self, audio_file: str) -> Any:
+        """Transcribe an audio file of any format PyAV can decode.
+
+        Thin decode shim (voice-pipeline.md A1): converts the file to
+        float32 mono @16kHz numpy server-side (faster-whisper's own
+        decoder, no ffmpeg subprocess) and delegates to transcribe_pcm(),
+        the single inference entry point.
+        """
+        try:
+            from faster_whisper.audio import decode_audio
+
+            pcm = decode_audio(audio_file, sampling_rate=self.SAMPLE_RATE)
+        except Exception as e:
+            logger.error(f"Error decoding audio file {audio_file!r}: {e}")
+            import traceback
+
+            logger.error(traceback.format_exc())
+            return {"text": "", "confidence": 0.0}
+        return self.transcribe_pcm(pcm)
+
+    def _collect_transcript(self, segments, info) -> Dict[str, Any]:
+        """Shared segment processing: anti-hallucination gates, weakest-link
+        confidence, dynamic-prompt feedback and logging. Consumed by
+        transcribe_pcm() after model.transcribe()."""
+        text_segments = []
+        min_confidence = 1.0  # Start at 100%
+
+        for segment in segments:
+            # Silence-hallucination gate: high no_speech_prob
+            if segment.no_speech_prob > 0.6:
+                logger.debug(
+                    "Dropped segment (no_speech_prob="
+                    f"{segment.no_speech_prob:.2f}): {segment.text!r}"
+                )
+                continue
+            # Repetition/loop gate: high compression ratio
+            if segment.compression_ratio > 2.4:
+                logger.debug(
+                    "Dropped segment (compression_ratio="
+                    f"{segment.compression_ratio:.2f}):"
+                    f" {segment.text!r}"
+                )
+                continue
+            text_segments.append(segment.text)
+            # Convert log probability to linear probability (0.0 to 1.0)
+            segment_confidence = math.exp(segment.avg_logprob)
+            # Track the lowest confidence segment (the "weakest link")
+            if segment_confidence < min_confidence:
+                min_confidence = segment_confidence
+
+        transcript = " ".join(text_segments).strip()
+
+        # An empty result (e.g. VAD filtered everything) is NOT a
+        # confident one: report 0.0, not the 1.0 the loop started at
+        if not transcript:
+            min_confidence = 0.0
+
+        # Feed the dynamic prompt only above the confidence floor
+        # so low-confidence (garbage/hallucinated) transcriptions do not
+        # get reinforced into subsequent decodes
+        if transcript and min_confidence >= self.CONTEXT_PROMPT_FLOOR:
+            self.context_buffer.append(transcript)
+
+        logger.info(
+            f"Detected language: {info.language} with probability"
+            f" {info.language_probability:.2f}"
+        )
+        logger.info(
+            f"Transcription result: {transcript} (Confidence:"
+            f" {min_confidence:.2f})"
+        )
+
+        # Return dictionary with metadata instead of just string
+        return {
+            "text": transcript,
+            "confidence": min_confidence,
+            "language": info.language,
+        }
 
     def listen(self) -> str:
         """

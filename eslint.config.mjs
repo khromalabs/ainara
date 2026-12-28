@@ -22,5 +22,19 @@ export default [
             },
         },
     },
+    {
+        // AudioWorklet processors run in the AudioWorkletGlobalScope:
+        // their constructor/globals don't exist in page scopes
+        files: ["**/worklets/*.js"],
+        languageOptions: {
+            sourceType: "module",
+            globals: {
+                AudioWorkletProcessor: "readonly",
+                registerProcessor: "readonly",
+                sampleRate: "readonly",
+                ...globals.browser
+            }
+        }
+    },
     pluginJs.configs.recommended,
 ];

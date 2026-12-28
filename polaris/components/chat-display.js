@@ -18,6 +18,8 @@
 
 const BaseComponent = require('./base')
 const electron = require('electron');
+const joinDictation = require('../framework/dictation-join');
+const EscGuard = require('../framework/esc-guard');
 
 var ipcRenderer = electron.ipcRenderer;
 
@@ -90,17 +92,45 @@ class ChatDisplay extends BaseComponent {
     };
 
     async enterTypingMode() {
-        // Set state in window first
-        await this.ipcRenderer.invoke('set-typing-mode-state', true);
+        // Idempotent single entry (A3b seam fix): the previous mirror
+        // check lived in the CALLERS, and a stale-true mirror skipped
+        // entry entirely - leaving the visible float with NO keydown
+        // handler (Esc and Tab dead). Entry is now unconditional-safe:
+        // an active session is a no-op, anything else re-attaches.
+        if (this.keydownHandler) return;
+
+        // Set-state-before-await: mark the session BEFORE the invoke gap.
+        // Concurrent entries (summon + keystroke injection landing in the
+        // same tick) all passed the null check while the first call was
+        // still awaiting this invoke, and each attached its own keydown
+        // listener closure — one Tab press then fired the view switch N
+        // times (2026-12-28 triple-fire trace: 3 relays, 3 piled-up
+        // choreographies, typing mode killed mid-switch). The placeholder
+        // is replaced by the real handler below, before the attach.
+        this.keydownHandler = true;
+        try {
+            await this.ipcRenderer.invoke('set-typing-mode-state', true);
+        } catch (err) {
+            this.keydownHandler = null;
+            throw err;
+        }
 
         // Then update UI
         this.typingArea.style.opacity = '1';
+        this.typingArea.classList.add('active');
         this.textInput.style.display = 'block';
         this.textInput.focus();
         this.container.style.marginBottom = '60px';
 
         this.textInput.addEventListener('input', this.inputHandler);
         this.textInput.addEventListener('paste', this.pasteHandler);
+        // Layered Esc: the keyup is the tap/hold decision point — a
+        // release before the guard's hold window means "put away",
+        // never destroy.
+        this.escKeyupHandler = (e) => {
+            if (e.key === 'Escape') this.escGuard.up();
+        };
+        this.textInput.addEventListener('keyup', this.escKeyupHandler);
         this.autoResizeTextArea();
 
 
@@ -112,6 +142,9 @@ class ChatDisplay extends BaseComponent {
                     this.messageHistory.push(text);
                     this.historyIndex = this.messageHistory.length;
                     this.stashedDraft = null; // draft became a history entry
+                    // The staged reference is part of the message now —
+                    // the framework's span ends with the send.
+                    this.invalidateStagedReference();
                     this.addMessage(text, 1, false);
                     console.log("SENDING process-typed-message");
                     ipcRenderer.send('process-typed-message', text);
@@ -120,7 +153,24 @@ class ChatDisplay extends BaseComponent {
                 }
                 this.exitTypingMode();
             } else if (e.key === 'Escape') {
-                this.exitTypingMode();
+                // Layered Esc (hold-to-discard): trivial drafts die
+                // instantly; real drafts arm — the frame fades white->red
+                // over the hold window and only the COMPLETED hold
+                // discards. A tap aborts and leaves the bar open. Esc
+                // NEVER destroys a real draft, and never closes the bar
+                // on it either.
+                e.preventDefault();
+                this.escGuard.down(this.textInput.value);
+            } else if (e.key === 'Tab' && !e.repeat) {
+                // DISABLED until the one-window merge
+                // (docs/proposals/one-window-surface.md): the view switch
+                // while typing crosses the two-window boundary and keeps
+                // producing race fallout — queued-choreography bounce,
+                // triple-fire, bar blocked after ring→document, typing
+                // state not carried across. Tab stays inert inside the
+                // composer: Esc first (preserves the draft), then Tab.
+                e.preventDefault();
+                // ipcRenderer.send('composer-tab-switch');
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (this.historyIndex > 0) {
@@ -136,6 +186,9 @@ class ChatDisplay extends BaseComponent {
                     }
                     this.historyIndex--;
                     this.textInput.value = this.messageHistory[this.historyIndex];
+                    // History recall replaces the draft wholesale — staging
+                    // yields when the span no longer holds the reference.
+                    this.invalidateStagedReference();
                     this.textInput.selectionStart = this.textInput.selectionEnd = this.textInput.value.length;
                     this.autoResizeTextArea();
                 }
@@ -165,28 +218,149 @@ class ChatDisplay extends BaseComponent {
         this.textInput.addEventListener('keydown', this.keydownHandler);
     }
 
-    async exitTypingMode() {
+    async exitTypingMode(opts = {}) {
         if (this.keydownHandler) {
             this.textInput.removeEventListener('keydown', this.keydownHandler);
             this.keydownHandler = null;
         }
+        if (this.escKeyupHandler) {
+            this.textInput.removeEventListener('keyup', this.escKeyupHandler);
+            this.escKeyupHandler = null;
+        }
         this.textInput.removeEventListener('input', this.inputHandler);
-        this.textInput.removeEventListener('paste', this.inputHandler);
+        // (Pre-existing leak: this used to remove this.inputHandler from
+        // the paste listener — the handler entered here was pasteHandler,
+        // so every typing session leaked one.)
+        this.textInput.removeEventListener('paste', this.pasteHandler);
+        // A close for other reasons (send, ✕, hide) must abort any
+        // pending hold-to-discard arm without re-closing.
+        this.escGuard.cancel();
+        // Mirror the authoritative exit directly (the broadcast may be
+        // skipped when main already believed the state): a stale-true
+        // mirror here would make later entry paths skip handler setup.
+        this.isTypingMode = false;
 
         // Set state in window first
         await this.ipcRenderer.invoke('set-typing-mode-state', false);
 
         // Then update UI
         this.typingArea.style.opacity = '0';
+        this.typingArea.classList.remove('active');
         this.textInput.style.display = 'none';
-        this.textInput.value = '';
-        // Exiting typing mode is either an explicit send (draft became a
-        // history entry) or an explicit discard (Escape): the stash is not
-        // meant to survive either.
-        this.stashedDraft = null;
+        if (!opts.preserveDraft) {
+            // Explicit send or discard: clean box. Preserved drafts
+            // (Escape, A3b accumulator) survive hidden and reappear when
+            // typing mode reopens — dictation into them APPENDS.
+            this.textInput.value = '';
+            // Exiting typing mode is either an explicit send (draft became
+            // a history entry) or an explicit discard (cross button): the
+            // stash is not meant to survive either.
+            this.stashedDraft = null;
+        }
         this.autoResizeTextArea();
         this.container.style.marginBottom = '0';
         ipcRenderer.send('exit-typing-mode');
+    }
+
+    // A3b accumulator (voice-pipeline.md): dictation APPENDS into
+    // the draft with the shared join rules — it never replaces (the
+    // replace bug dies here). The input IS the accumulator; user edits
+    // and dictation coexist in one box.
+    appendDictation(text) {
+        const input = this.textInput;
+        input.value = joinDictation(input.value, text);
+        // A dictation append is a fresh draft at the end of the history:
+        // re-anchor so ArrowUp stashes it instead of navigating from a
+        // stale position (#19).
+        this.historyIndex = this.messageHistory.length;
+        input.selectionStart = input.selectionEnd = input.value.length;
+        this.autoResizeTextArea();
+    }
+
+    /**
+     * Phase C (voice-pipeline.md): the server's LLM correction
+     * pass finished — replace this turn's raw text with the corrected
+     * version IN PLACE, wherever it sits in the draft (there may be
+     * user-typed text before it). Fail-open: if the draft no longer
+     * holds the raw turn verbatim — user edited it, cleared it, or the
+     * turn was already sent — the swap is dropped and the raw text
+     * stands. Silence (raw) beats a blocked input; the corrector never
+     * gets to destroy content the user touched.
+     */
+    swapDictationText(raw, corrected) {
+        const input = this.textInput;
+        const value = input.value;
+        const needle = raw.trim();
+        if (!needle || !value) return;
+        const idx = value.indexOf(needle);
+        if (idx === -1) {
+            console.log('ChatDisplay: correction target no longer in draft, dropped');
+            return;
+        }
+        input.value = value.slice(0, idx) + corrected +
+            value.slice(idx + needle.length);
+        this.historyIndex = this.messageHistory.length;
+        this.autoResizeTextArea();
+        console.log('ChatDisplay: corrected turn swapped into draft');
+    }
+
+    /**
+     * Stage a file-browser reference into the draft (terminal pick),
+     * summoning typing mode with focus. ONE span holds the reference:
+     * re-picking replaces it if the user left it intact; user-edited
+     * text is never touched. Ported from the embedded document composer
+     * (composer-unification: the float is the only input surface).
+     */
+    stageReference(text) {
+        if (!text) {
+            return;
+        }
+        this.validateStagedSpan();
+        const input = this.textInput;
+        const value = input.value;
+        let start;
+        let end;
+        if (this.stagedSpan) {
+            start = this.stagedSpan.start;
+            end = this.stagedSpan.end;
+        } else {
+            start = value.length;
+            end = value.length;
+        }
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        input.value = before + lead + text + after;
+        this.stagedSpan = {
+            start: before.length + lead.length,
+            end: before.length + lead.length + text.length,
+        };
+        this.stagedRef = text;
+        this.autoResizeTextArea();
+        input.focus();
+    }
+
+    /**
+     * The staged span is the framework's, but the draft is the user's:
+     * the moment the span no longer holds the staged reference
+     * (hand-edited around or over it, history recall), staging yields.
+     */
+    validateStagedSpan() {
+        if (!this.stagedSpan || this.stagedRef === null || this.stagedRef === undefined) {
+            return;
+        }
+        const current = this.textInput.value.slice(
+            this.stagedSpan.start,
+            this.stagedSpan.end
+        );
+        if (current !== this.stagedRef) {
+            this.invalidateStagedReference();
+        }
+    }
+
+    invalidateStagedReference() {
+        this.stagedSpan = null;
+        this.stagedRef = null;
     }
 
     cleanupState() {
@@ -232,7 +406,39 @@ class ChatDisplay extends BaseComponent {
             this.container = this.shadowRoot.querySelector('.chat-container');
             this.typingArea = this.shadowRoot.querySelector('.typing-container');
             this.textInput = this.shadowRoot.querySelector('.typing-area');
+            // Layered Esc (hold-to-discard): see framework/esc-guard.js.
+            // The arming visual fades the focus glow white -> red over
+            // exactly the guard's hold window (chat-display.css, 1s).
+            // Contract (2026-12-28 user tuning): trivial drafts discard
+            // instantly; a real draft ARMS on keydown and only COMPLETING
+            // the hold discards it — a tap aborts and leaves the bar open
+            // (Esc never closes the bar on real content; putting it away
+            // with the draft intact is the blur/switch-away path).
+            this.escGuard = new EscGuard({
+                // A few words (~10-15 chars) already arm the guard.
+                minChars: 12,
+                onArm: () => this.textInput.classList.add('esc-arming'),
+                onDisarm: () => this.textInput.classList.remove('esc-arming'),
+                onDiscard: () => {
+                    this.textInput.classList.remove('esc-arming');
+                    this.exitTypingMode(); // discard: box + stash cleared
+                },
+            });
             console.log('ChatDisplay: Container initialized:', !!this.container);
+
+            // A3b accumulator: the ✕ is the quick way to clean up the
+            // draft (Esc hides and preserves; Enter sends)
+            this.clearDraftButton = this.shadowRoot.querySelector('.draft-clear');
+            if (this.clearDraftButton) {
+                this.clearDraftButton.addEventListener('click', () => {
+                    console.log('ChatDisplay: draft cleared (cross button)');
+                    this.textInput.value = '';
+                    this.stashedDraft = null;
+                    this.historyIndex = this.messageHistory.length;
+                    this.autoResizeTextArea();
+                    this.textInput.focus();
+                });
+            }
 
 
             // Add IPC listeners with error handling
@@ -251,6 +457,11 @@ class ChatDisplay extends BaseComponent {
 
                 // Add listener for typing mode changes from window
                 this.ipcRenderer.on('typing-mode-changed', async (event, isTypingMode) => {
+                    // Mirror the authoritative state (A3b seam): without it
+                    // the typing-key-pressed guard can never be false, so
+                    // every press re-entered typing mode and STACKED a
+                    // duplicate keydown listener (double-send on Enter).
+                    this.isTypingMode = isTypingMode;
 
                     // Update UI based on state from window
                     if (isTypingMode) {
@@ -258,13 +469,19 @@ class ChatDisplay extends BaseComponent {
                         this.textInput.style.display = 'block';
                         this.container.style.marginBottom = '60px';
                     } else {
+                        // A3b accumulator: a flag flip never destroys the
+                        // draft — preserved drafts survive hidden and
+                        // reappear on the next typing session (explicit
+                        // content decisions: Enter sends, ✕ clears,
+                        // Escape preserves). Removing the old value wipe
+                        // here kills the second half of the replace bug.
                         if (this.keydownHandler) {
                             this.textInput.removeEventListener('keydown', this.keydownHandler);
                             this.keydownHandler = null;
                         }
                         this.typingArea.style.opacity = '0';
+                        this.typingArea.classList.remove('active');
                         this.textInput.style.display = 'none';
-                        this.textInput.value = '';
                         this.container.style.marginBottom = '0';
                     }
                 });
@@ -327,6 +544,29 @@ class ChatDisplay extends BaseComponent {
                     this.enterTypingMode();
                 });
 
+                // Composer unification (composer-unification proposal): the
+                // float is the ONLY input control. View switches just tell
+                // it which layout to wear — the window itself is re-geometried
+                // by main (set-view-mode → float-geometry), so this is a
+                // pure CSS class flip. The draft never moves.
+                ipcRenderer.on('view-context', (event, ctx) => {
+                    const container = this.shadowRoot.querySelector('.typing-container');
+                    if (container) {
+                        container.classList.toggle('document-mode', !!(ctx && ctx.mode === 'document'));
+                    }
+                });
+
+                // Staged references (file/cwd terminal picks): ONE span in
+                // the draft holds the reference; re-picking replaces it if
+                // intact, user-edited text is never touched. Summoned into
+                // typing mode with focus — same gesture the embedded
+                // composer served before unification.
+                ipcRenderer.on('stage-reference', (event, text) => {
+                    if (!text) return;
+                    this.enterTypingMode();
+                    this.stageReference(text);
+                });
+
                 ipcRenderer.on('exit-typing-mode', () => {
                     console.log('ChatDisplay: Exiting typing mode');
                     this.exitTypingMode();
@@ -339,19 +579,19 @@ class ChatDisplay extends BaseComponent {
                     this.textInput.focus();
                 });
 
-                // Composer state migration (document-view composer proposal,
-                // stage 3): the floating bar exports its input state when
-                // the view enters document mode — the embedded composer
-                // adopts it. The reverse direction was removed: Esc/Tab
-                // leaving document view abandon the embedded draft, they
-                // never migrate it back into the float.
-                ipcRenderer.on('composer-state:export', () => {
-                    ipcRenderer.send('composer-state:export', {
-                        messageHistory: this.messageHistory,
-                        historyIndex: this.historyIndex,
-                        stashedDraft: this.stashedDraft,
-                        draft: this.textInput.value,
-                    });
+                // Switch choreography (composer unification): view switches
+                // fade this window out, move it while hidden, and fade it
+                // back in at its new spot — main owns the sequence, this is
+                // just the 250ms CSS opacity transition on the whole host.
+                ipcRenderer.on('float-fade', (event, show) => {
+                    this.classList.toggle('switch-fade', !show);
+                });
+
+                // Switch choreography: after the float window re-shows at
+                // its new location, put the caret back in the textarea so
+                // the user can keep typing (and Tab-switch) immediately.
+                ipcRenderer.on('focus-float-input', () => {
+                    this.textInput.focus();
                 });
 
                 ipcRenderer.on('hide', () => {
@@ -383,28 +623,65 @@ class ChatDisplay extends BaseComponent {
 
                 ipcRenderer.on('typing-key-pressed', async (event, key) => {
                     console.log('ChatDisplay: Received typing key:', key);
-                    if (!this.isTypingMode) {
-                        await this.enterTypingMode();
-                        if (key == "ArrowUp" || key == "ArrowDown") {
-                            await this.keydownHandler({
-                                key: key, preventDefault: () => {}
-                            });
+                    // Idempotent entry FIRST (handlers guaranteed), then
+                    // the injection semantics: a fresh entry replaces the
+                    // box, an already-open one appends (mirror may be
+                    // stale — keydownHandler is the truth).
+                    const wasTyping = !!this.keydownHandler;
+                    await this.enterTypingMode();
+                    if (key == "ArrowUp" || key == "ArrowDown") {
+                        await this.keydownHandler({
+                            key: key, preventDefault: () => {}
+                        });
+                    } else if (key) {
+                        if (wasTyping) {
+                            this.textInput.value += key;
                         } else {
                             this.textInput.value = key;
-                            // Injected text (transcription or first keystroke)
-                            // is a fresh draft at the end of the history:
-                            // re-anchor the navigation index so ArrowUp stashes
-                            // it instead of navigating from a stale position.
-                            // Only for text: arrow keys must keep the position
-                            // the navigation just moved to (#19).
-                            this.historyIndex = this.messageHistory.length;
                         }
-                    } else {
-                        this.textInput.value += key;
+                        // Injected text (transcription or first keystroke)
+                        // is a fresh draft at the end of the history:
+                        // re-anchor the navigation index so ArrowUp stashes
+                        // it instead of navigating from a stale position.
+                        // Only for text: arrow keys must keep the position
+                        // the navigation just moved to (#19).
                         this.historyIndex = this.messageHistory.length;
                     }
+                    // Empty key = open only (openComposerWithText('')):
+                    // injecting '' would wipe any draft the box already
+                    // holds — the summon must just show and focus it.
                     this.autoResizeTextArea();
                     this.textInput.focus();
+                });
+
+                ipcRenderer.on('stt-phrase', async (event, text) => {
+                    // A3b accumulator (voice-pipeline.md): dictation
+                    // has its own channel — typing-key-pressed keeps
+                    // serving only actual keystrokes and arrow navigation.
+                    // enterTypingMode is idempotent — call it
+                    // unconditionally so the handlers exist no matter
+                    // which surface turned typing mode on.
+                    console.log('ChatDisplay: dictation phrase received');
+                    await this.enterTypingMode();
+                    this.appendDictation(text);
+                    this.textInput.focus();
+                });
+
+                ipcRenderer.on('stt-corrected', (event, payload) => {
+                    // Phase C fail-open swap (voice-pipeline.md):
+                    // corrected text replaces the turn's raw text only
+                    // while the draft still holds it verbatim.
+                    if (payload && payload.corrected) {
+                        this.swapDictationText(payload.raw, payload.corrected);
+                    }
+                });
+
+                ipcRenderer.on('draft-occupied-query', (event, requestId) => {
+                    // 'auto' review mode asks whether the draft held
+                    // pre-existing text before the dictation turn: occupied
+                    // drafts always append and stay for review
+                    ipcRenderer.send(`draft-occupied-reply-${requestId}`,
+                        !!(this.textInput.value && this.textInput.value.trim()));
                 });
 
                 ipcRenderer.on('save-text', () => {
@@ -426,6 +703,9 @@ class ChatDisplay extends BaseComponent {
                     if (this.textInput.style.display !== 'block') return;
                     // Let clicks on rendered messages behave normally (text selection)
                     if (e.target.closest && e.target.closest('.message')) return;
+                    // The ✕ button needs its click (preventDefault on
+                    // mousedown would kill it)
+                    if (e.target.closest && e.target.closest('.draft-clear')) return;
                     if (e.target !== this.textInput) {
                         // Keep the textarea focused
                         e.preventDefault();
@@ -439,7 +719,7 @@ class ChatDisplay extends BaseComponent {
                     const realTarget = e.composedPath ? e.composedPath()[0] : e.target;
                     if (e.key === 'Escape' && realTarget !== this.textInput &&
                         this.textInput.style.display === 'block') {
-                        this.exitTypingMode();
+                        this.exitTypingMode({ preserveDraft: true });
                     }
                 });
                 console.log('ChatDisplay: IPC listeners setup complete');

@@ -49,11 +49,16 @@ const DARWIN_KVK = {
     ShiftLeft: 56, ShiftRight: 60,
     ControlLeft: 59, ControlRight: 62,
     AltLeft: 58, AltRight: 61,
+    // Function keys (kVK_F1 = 122 ... kVK_F12 = 111, non-contiguous)
+    F1: 122, F2: 119, F3: 99, F4: 118, F5: 96, F6: 97,
+    F7: 98, F8: 100, F9: 101, F10: 109, F11: 103, F12: 111,
 };
 
 function win32VirtualKeyCode(codeName) {
     if (WIN32_VK[codeName] !== undefined) return WIN32_VK[codeName];
-    let m = codeName.match(/^Key([A-Z])$/);
+    let m = codeName.match(/^F([1-9]|1[0-2])$/);
+    if (m) return 0x70 + Number(m[1]) - 1; // VK_F1..VK_F12
+    m = codeName.match(/^Key([A-Z])$/);
     if (m) return 0x41 + m[1].charCodeAt(0) - 65; // 'A'..'Z'
     m = codeName.match(/^Digit([0-9])$/);
     if (m) return 0x30 + Number(m[1]); // '0'..'9'
@@ -62,7 +67,9 @@ function win32VirtualKeyCode(codeName) {
 
 function x11KeysymName(codeName) {
     if (codeName === 'Space') return 'space';
-    let m = codeName.match(/^Key([A-Z])$/);
+    let m = codeName.match(/^F([1-9]|1[0-2])$/);
+    if (m) return `F${m[1]}`;
+    m = codeName.match(/^Key([A-Z])$/);
     if (m) return m[1].toLowerCase();
     m = codeName.match(/^Digit([0-9])$/);
     if (m) return m[1];
@@ -71,7 +78,9 @@ function x11KeysymName(codeName) {
 
 function darwinKeyCode(codeName) {
     if (DARWIN_KVK[codeName] !== undefined) return DARWIN_KVK[codeName];
-    let m = codeName.match(/^Key([A-Z])$/);
+    let m = codeName.match(/^F([1-9]|1[0-2])$/);
+    if (m) return DARWIN_KVK[`F${m[1]}`];
+    m = codeName.match(/^Key([A-Z])$/);
     if (m) return m[1].charCodeAt(0) - 65; // kVK_ANSI_A = 0
     m = codeName.match(/^Digit([1-9])$/);
     if (m) return 17 + Number(m[1]); // kVK_ANSI_1 = 18 .. kVK_ANSI_9 = 26

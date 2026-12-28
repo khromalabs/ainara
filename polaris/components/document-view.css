@@ -1,61 +1,20 @@
-/* Embedded composer (document-view composer proposal, stage 3): soft,
-   translucent, constrained-width bar aligned with the document column —
-   "everything is soft" wins over a full-width bar.
-
-   Anchored by its TOP edge just BELOW the document frame: it never
-   covers the conversation's last lines, and multiline growth extends
-   DOWNWARD into the ring strip (the ring fades out while the composer
-   is active — it is not relevant while typing). maxHeight in
-   autoResizeComposer() is capped so the bar never reaches the window
-   bottom edge. */
-.composer {
-    /* :host carries a transform (scale), which makes it the containing
-       block for fixed descendants: the bar anchors to the document
-       surface's own box; top: 100% is the frame's bottom edge. */
+/* Composer unification: the input control is the floating bar
+   (chat-display). This invisible anchor preserves the exact geometry the
+   old embedded composer occupied — the spot Rubén confirmed as perfect —
+   so main can re-wrap the float window around the same strip: TOP edge
+   just BELOW the document frame, column width minus 30px, centered. The
+   float bar grows downward into the ring strip exactly like this bar
+   did (the com-ring window is the containing block via :host's
+   transform). */
+.composer-anchor {
     position: fixed;
     top: calc(100% + 6px);
     left: 50%;
     transform: translateX(-50%);
     width: calc(100% - 30px);
-    padding: 10px 14px;
-    background-color: rgba(20, 20, 20, 0.7);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 14px;
-    box-shadow: rgba(0, 0, 0, 0.8) 0px 8px 30px -12px;
-    opacity: 0;
+    height: 0;
     visibility: hidden;
     pointer-events: none;
-    transition: opacity 0.35s;
-    z-index: 90;
-}
-
-.composer.active {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-}
-
-.composer-input {
-    width: 100%;
-    padding: 4px 8px;
-    border-width: medium;
-    border-style: none;
-    border-color: currentcolor;
-    border-image: initial;
-    background-color: transparent;
-    color: rgb(255, 255, 255);
-    font-family: Inter, sans-serif;
-    font-size: 1.45em;
-    line-height: 1.5;
-    outline: none;
-    display: none;
-    resize: none;
-    overflow-y: hidden;
-    box-sizing: border-box;
-}
-
-.composer-input::placeholder {
-    color: rgba(255, 255, 255, 0.4);
 }
 
 :host {

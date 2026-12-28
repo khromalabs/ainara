@@ -36,10 +36,12 @@
     <template id="document-view-template">
         <div class="document-container">
         </div>
-        <div class="composer">
-            <textarea class="composer-input" rows="1"
-                placeholder="Type a message"></textarea>
-        </div>
+        <!-- Composer unification: the input control is the floating bar
+             (chat-display). This invisible anchor marks the spot the old
+             embedded composer occupied — just below the document frame,
+             column width minus 30px — so main can re-wrap the float
+             window around exactly that strip in document view. -->
+        <div class="composer-anchor"></div>
     </template>
 
     <com-ring></com-ring>

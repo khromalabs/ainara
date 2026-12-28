@@ -10,25 +10,27 @@ function init(ctx) {
 
     const showInput = document.getElementById('show-shortcut');
     const hideInput = document.getElementById('hide-shortcut');
-    const triggerInput = document.getElementById('trigger-shortcut');
     const showDisplay = document.getElementById('show-key-display');
     const hideDisplay = document.getElementById('hide-key-display');
-    const triggerDisplay = document.getElementById('trigger-key-display');
 
-    if (!showInput || !hideInput || !triggerInput || !showDisplay || !hideDisplay || !triggerDisplay) {
+    // The separate push-to-talk key is retired: the show key doubles as
+    // push-to-talk (summon when hidden, hold-to-talk when visible). The
+    // legacy `shortcuts.trigger` config key is inert.
+    if (!showInput || !hideInput || !showDisplay || !hideDisplay) {
         return;
     }
 
     const currentShow = config.get('shortcuts.show', 'F1');
     const currentHide = config.get('shortcuts.hide', 'Escape');
-    const currentTrigger = config.get('shortcuts.trigger', 'Space');
 
     showInput.value = currentShow;
     hideInput.value = currentHide;
-    triggerInput.value = currentTrigger;
-    showDisplay.textContent = currentShow;
+    // The show key is referenced twice in the usage instructions (summon
+    // and push-to-talk) — update every instance, not just the first
+    document.querySelectorAll('[id="show-key-display"]').forEach(el => {
+        el.textContent = currentShow;
+    });
     hideDisplay.textContent = currentHide;
-    triggerDisplay.textContent = currentTrigger;
 
     function captureKey(input, displayElement) {
         input.addEventListener('focus', () => {
@@ -67,7 +69,6 @@ function init(ctx) {
 
     captureKey(showInput, showDisplay);
     captureKey(hideInput, hideDisplay);
-    captureKey(triggerInput, triggerDisplay);
 
     showInput.addEventListener('input', () => {
         showDisplay.textContent = showInput.value;
@@ -77,11 +78,6 @@ function init(ctx) {
     hideInput.addEventListener('input', () => {
         hideDisplay.textContent = hideInput.value;
         modifiedFields.shortcuts.add('hide-shortcut');
-    });
-
-    triggerInput.addEventListener('input', () => {
-        triggerDisplay.textContent = triggerInput.value;
-        modifiedFields.shortcuts.add('trigger-shortcut');
     });
 }
 
@@ -94,16 +90,12 @@ function save(ctx) {
     try {
         const showShortcut = document.getElementById('show-shortcut').value.trim();
         const hideShortcut = document.getElementById('hide-shortcut').value.trim();
-        const triggerShortcut = document.getElementById('trigger-shortcut').value.trim();
 
         if (showShortcut && modifiedFields.shortcuts.has('show-shortcut')) {
             ctx.config.set('shortcuts.show', showShortcut);
         }
         if (hideShortcut && modifiedFields.shortcuts.has('hide-shortcut')) {
             ctx.config.set('shortcuts.hide', hideShortcut);
-        }
-        if (triggerShortcut && modifiedFields.shortcuts.has('trigger-shortcut')) {
-            ctx.config.set('shortcuts.trigger', triggerShortcut);
         }
 
         ctx.config.saveConfig();

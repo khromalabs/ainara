@@ -106,6 +106,10 @@ class ComRingWindow extends BaseWindow {
         // Latest view switch requested while a resize animation was running
         // (#19 item 3); applied when the animation completes.
         this.pendingViewMode = null;
+        // Switch choreography: guards the async applyViewMode chain
+        // (fade → morph → move → fade-in) against re-entrant switches.
+        this._switchingView = false;
+        this.floatAnchorResolve = null;
         // Session-level backend trust for the PTT key watch (#19 item 5): set
         // once the OS key-state backend has ever reported the trigger key
         // down. From then on an "up" report is trusted even within a
@@ -136,11 +140,66 @@ class ComRingWindow extends BaseWindow {
             Logger.log(`ComRingWindow: document view pin -> ${this.documentPinned}`);
         });
 
-        ipcMain.on('ptt-start', async () => {
+        // Layered Tab (A3b follow-up): the float requests a surface
+        // switch while it holds keyboard focus (ring mode, typing).
+        ipcMain.on('composer-tab-switch', () => {
+            const comRing = this.manager.getWindow('comRing');
+            if (comRing) {
+                comRing.window.webContents.send('composer-tab-switch');
+            }
+        });
+
+        // Staged references (file/cwd terminal picks): the com-ring
+        // renderer owns the file browser; the float owns the draft —
+        // renderer-to-renderer IPC doesn't exist, so this relay carries
+        // the pick to the one input surface (composer unification).
+        ipcMain.on('stage-reference', (event, text) => {
+            const chatDisplay = this.manager.getWindow('chatDisplay');
+            if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                chatDisplay.showOrDefer();
+                chatDisplay.window.webContents.send('stage-reference', text);
+            }
+        });
+
+        // Composer unification: the com-ring renderer measures the bar
+        // anchor rect (same spot the embedded composer occupied — just
+        // below the document frame). The pending measurement (switch
+        // choreography) consumes the reply; stray later adjustments fall
+        // through to a direct geometry apply.
+        ipcMain.on('float-geometry:set', (event, rect) => {
+            if (!rect || !this.window || this.window.isDestroyed()) {
+                return;
+            }
+            if (this.floatAnchorResolve) {
+                this.floatAnchorResolve(rect);
+                return;
+            }
+            if (!this.isDocumentView) {
+                return;
+            }
+            const chatDisplay = this.manager.getWindow('chatDisplay');
+            if (!chatDisplay || chatDisplay.window.isDestroyed()) {
+                return;
+            }
+            const { screen } = require('electron');
+            const contentBounds = this.window.getContentBounds();
+            const { height: screenHeight } = screen.getPrimaryDisplay().size;
+            const x = contentBounds.x + rect.x;
+            const y = contentBounds.y + rect.y;
+            // The bar grows downward into the strip below the frame; the
+            // window wraps the strip and stops at the screen bottom.
+            const height = Math.max(120, Math.min(240, screenHeight - y));
+            chatDisplay.setGeometry({ x, y, width: rect.width, height }, true);
+        });
+
+        ipcMain.on('ptt-start', async (event, pollKey) => {
             // Arm the OS key-state watcher (#19 item 5): if Electron drops
             // the Space keyup, this is what forces the release. The paired
             // stop happens in the 'ptt-stop' handler / beforeHide.
-            this.startPTTKeyWatch();
+            // pollKey: the key that actually started this recording (the
+            // show key doubles as PTT when the UI is focused, A3a) — the
+            // watch must poll the held key, not the configured one.
+            this.startPTTKeyWatch(pollKey);
             if (this.config.get('stt.lowerVolume', true)) {
                 try {
                     this.originalVolume = await loudness.getVolume();
@@ -169,16 +228,30 @@ class ComRingWindow extends BaseWindow {
         });
 
         ipcMain.on('set-view-mode', (event, args) => {
-            if (this.onAnimation) {
-                // #19 item 3: never drop a view switch. During the resize
-                // animation, remember the latest requested target and apply
-                // it on completion — dropping it here left renderer and main
-                // with divergent views (the streamed answer then never
-                // reached the document the user was looking at).
+            // #19 item 3: never drop a view switch. During a resize
+            // animation OR an in-flight choreographed switch (fade → morph
+            // → move → fade-in), remember the latest requested target and
+            // apply it when the current one completes — dropping it here
+            // left renderer and main with divergent views.
+            if (this._switchingView || this.onAnimation) {
                 this.pendingViewMode = args;
                 return;
             }
-            this.applyViewMode(args);
+            this._switchingView = true;
+            Promise.resolve(this.applyViewMode(args))
+                .catch(err => Logger.log('ComRingWindow: view switch failed:', err))
+                .finally(() => {
+                    this._switchingView = false;
+                    if (this.pendingViewMode) {
+                        const pending = this.pendingViewMode;
+                        this.pendingViewMode = null;
+                        Logger.log(`[ViewTrace] applying queued view switch: ${pending.view}`);
+                        this._switchingView = true;
+                        Promise.resolve(this.applyViewMode(pending))
+                            .catch(err => Logger.log('ComRingWindow: view switch failed:', err))
+                            .finally(() => { this._switchingView = false; });
+                    }
+                });
         });
 
         ipcMain.on('com-ring-focus', () => {
@@ -268,14 +341,17 @@ class ComRingWindow extends BaseWindow {
      * recording is still going the keyup event was dropped and the force-stop
      * is exactly what is needed.
      */
-    startPTTKeyWatch() {
+    startPTTKeyWatch(pollKey = null) {
         this.stopPTTKeyWatch();
         if (!KeyState.isAvailable()) {
             Logger.warn('PTT key watch: no OS key-state backend available, '
                 + 'relying on keyup events only');
             return;
         }
-        const triggerKey = this.config.get('shortcuts.trigger', 'Space');
+        // No separate PTT key exists anymore (the show key doubles as
+        // push-to-talk); the fallback polls the show key. Recordings
+        // started via 'trigger-key-press' always pass the held key.
+        const triggerKey = pollKey || this.config.get('shortcuts.show', 'F1');
         const pollMs = 250;
         const armTimeoutPolls = 4; // 1s to observe the key down, else untrust
         // Immediate first poll: arm without waiting for the first interval
@@ -319,10 +395,12 @@ class ComRingWindow extends BaseWindow {
     }
 
     // Applies a view switch: expands the window to document size or
-    // restores it to ring size. Called directly, or after a resize
-    // animation finishes when a switch was requested mid-animation
-    // (pendingViewMode, #19 item 3).
-    applyViewMode(args) {
+    // restores it to ring size. Async — runs the full switch
+    // choreography (fade float → morph → move float while hidden →
+    // fade float in). Called by the set-view-mode handler (which guards
+    // re-entrancy and applies pending switches), or after a resize
+    // animation finishes.
+    async applyViewMode(args) {
         const { screen } = require('electron');
         console.log(`[ViewTrace] applyViewMode: ${args.view} (isDocumentView=${this.isDocumentView}, pending=${!!this.pendingViewMode})`);
         if (args.view === 'document' && !this.isDocumentView) {
@@ -330,6 +408,11 @@ class ComRingWindow extends BaseWindow {
 
             const docHeight = screenHeight * .95
             const docWidth = screenWidth * .95
+
+            // Switch choreography (composer unification): every window
+            // moves while nothing is visible. Phase 1+2 — fade the float
+            // out and hide it, so the com-ring morph below races nobody.
+            const stash = await this.stashFloatForSwitch();
 
             // Store current position before resizing
             if (!this.isDocumentView) {
@@ -347,25 +430,27 @@ class ComRingWindow extends BaseWindow {
             // apps (yield-on-blur already lets it stay up on focus loss).
             // Ring mode restores the overlay behavior.
             this.window.setAlwaysOnTop(false);
-            this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400);
+            // Phase 3 — the ring morphs into the document surface.
+            await this.animateBounds({ x: targetX, y: targetY, width: docWidth, height: docHeight }, 400);
             this.isDocumentView = true;
 
-            // Stage 3 (document-view composer proposal): the composer now
-            // lives at the bottom of the document surface — hide the float
-            // and mirror its input state (draft + history) into the
-            // embedded composer. The z-order moveTop (#19 item 8) is
-            // obsolete: a hidden window stacks with nobody.
-            const chatDisplay = this.manager.getWindow('chatDisplay');
-            if (chatDisplay) {
-                chatDisplay.exportComposerState().then((state) => {
-                    if (state && this.isDocumentView) {
-                        this.window.webContents.send('composer-state:from-ring', state);
-                    }
-                }).catch((err) => {
-                    Logger.log('ComRingWindow: composer state export failed:', err);
-                });
-                chatDisplay.window.hide();
-            }
+            // Phase 4+5 — re-wrap the float window around the bar strip
+            // (measured AFTER the morph: the anchor depends on the final
+            // bounds) while it is still hidden, then reveal it with a
+            // fade-in at its new spot. The draft never moves.
+            await this.restoreFloatForSwitch(stash, async (chatDisplay) => {
+                chatDisplay.window.webContents.send('view-context', { mode: 'document' });
+                const rect = await this.measureFloatAnchor();
+                if (rect) {
+                    const contentBounds = this.window.getContentBounds();
+                    const x = contentBounds.x + rect.x;
+                    const y = contentBounds.y + rect.y;
+                    const height = Math.max(120, Math.min(240, screenHeight - y));
+                    chatDisplay.setGeometry({ x, y, width: rect.width, height }, false);
+                } else {
+                    chatDisplay.restoreGeometry(false);
+                }
+            });
 
         } else if (args.view === 'ring' && this.isDocumentView) {
             // Restore original size and position
@@ -387,15 +472,117 @@ class ComRingWindow extends BaseWindow {
                 this.window.setResizable(false);
                 this.window.setAlwaysOnTop(true);
                 this.isDocumentView = false;
+                // Composer unification: the float returns to ring bounds
+                // even when the revert arrives while hidden (next summon
+                // must not inherit document geometry).
+                const chatDisplay = this.manager.getWindow('chatDisplay');
+                if (chatDisplay && !chatDisplay.window.isDestroyed()) {
+                    chatDisplay.window.webContents.send('view-context', { mode: 'ring' });
+                    chatDisplay.restoreGeometry(false);
+                }
                 return;
             }
+            // Switch choreography: same fade-out → hide → morph →
+            // move-while-hidden → fade-in sequence as the document path.
+            const stash = await this.stashFloatForSwitch();
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
-            this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
+            await this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
             this.window.setResizable(false);
             // Ring mode is the ambient overlay again: restore
-            // always-on-top.
+            // always-on-top. This MUST happen before the float reveal:
+            // raising the ring AFTER the float took focus re-maps the
+            // window and steals the OS focus straight back, leaving the
+            // visible bar keyboard-dead.
             this.window.setAlwaysOnTop(true);
             this.isDocumentView = false;
+            await this.restoreFloatForSwitch(stash, (chatDisplay) => {
+                chatDisplay.window.webContents.send('view-context', { mode: 'ring' });
+                chatDisplay.restoreGeometry(false);
+            });
+        }
+    }
+
+    /**
+     * Switch choreography, phase 1+2: fade the float out (renderer CSS,
+     * 250ms) and hide it — the view morph then moves every window while
+     * nothing is visible, which is the only race-free way to relocate
+     * windows in Electron.
+     */
+    async stashFloatForSwitch() {
+        const chatDisplay = this.manager.getWindow('chatDisplay');
+        if (!chatDisplay || chatDisplay.window.isDestroyed()) {
+            return { chatDisplay: null, wasVisible: false };
+        }
+        const wasVisible = chatDisplay.window.isVisible();
+        if (wasVisible) {
+            chatDisplay.window.webContents.send('float-fade', false);
+            await new Promise(resolve => setTimeout(resolve, 280));
+            chatDisplay.window.hide();
+        }
+        return { chatDisplay, wasVisible };
+    }
+
+    /**
+     * Switch choreography, phase 4+5: apply the float's geometry for the
+     * NEW view while it is still hidden, then show + fade it back in at
+     * its new spot. A visible float returns; a typing session always
+     * does (the preserved draft must be typable after the switch).
+     */
+    async restoreFloatForSwitch(stash, geometryFn) {
+        const { chatDisplay, wasVisible } = stash;
+        if (!chatDisplay || chatDisplay.window.isDestroyed()) {
+            return;
+        }
+        await geometryFn(chatDisplay);
+        if (wasVisible || this.isTypingMode) {
+            // setFocusable(true) FIRST: onHide marks the float
+            // non-focusable, and the WindowManager's onShow restore runs
+            // on the (asynchronous) 'show' event — which on X11 lands
+            // AFTER the focus() below, making a bare show()+focus() a
+            // silent no-op and leaving the revealed bar keyboard-dead.
+            chatDisplay.window.setFocusable(true);
+            chatDisplay.window.show();
+            chatDisplay.window.moveTop();
+            chatDisplay.window.webContents.send('float-fade', true);
+            // The bar was on screen when the switch started (or a typing
+            // session is live): it takes focus back, whichever view it
+            // landed in — the user continues typing immediately.
+            chatDisplay.window.focus();
+            chatDisplay.window.webContents.send('focus-float-input');
+        }
+    }
+
+    /**
+     * Switch choreography, geometry measurement: round trip to the
+     * com-ring renderer for the bar-anchor rect (the spot the old
+     * embedded composer occupied). Resolves null on timeout — the float
+     * then falls back to its ring bounds, never blocks the switch.
+     */
+    measureFloatAnchor() {
+        return new Promise((resolve) => {
+            const timeout = setTimeout(() => {
+                this.floatAnchorResolve = null;
+                resolve(null);
+            }, 500);
+            this.floatAnchorResolve = (rect) => {
+                clearTimeout(timeout);
+                this.floatAnchorResolve = null;
+                resolve(rect);
+            };
+            this.requestFloatGeometry();
+        });
+    }
+
+    /**
+     * Composer unification: ask the com-ring renderer to measure the bar
+     * anchor (the spot the embedded composer occupied) — the reply on
+     * 'float-geometry:set' re-wraps the float window around the strip
+     * below the document frame. Sent AFTER the view animation settles:
+     * the anchor rect depends on the final window size.
+     */
+    requestFloatGeometry() {
+        if (this.window && !this.window.isDestroyed()) {
+            this.window.webContents.send('request-float-geometry');
         }
     }
 
@@ -439,13 +626,9 @@ class ComRingWindow extends BaseWindow {
                     }
                     this.onAnimation = false;
                     this.window.webContents.send('not-on-animation');
-                    // Apply a view switch requested mid-animation (#19 item 3)
-                    if (this.pendingViewMode) {
-                        const pending = this.pendingViewMode;
-                        this.pendingViewMode = null;
-                        Logger.log(`[ViewTrace] applying queued view switch after animation: ${pending.view}`);
-                        this.applyViewMode(pending);
-                    }
+                    // Pending switches are applied by the set-view-mode
+                    // handler once the choreographed applyViewMode settles
+                    // (the old here-recursion could re-enter mid-switch).
                     resolve();
                 }
             }, 16); // ~60 FPS

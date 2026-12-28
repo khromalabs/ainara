@@ -815,6 +815,23 @@
             "type": "object",
             "properties": {
                 "language": {"type": "string"},
+                "correction": {
+                    "type": "object",
+                    "description": "LLM correction pass over the dictation turn (stt-pipeline-rework Phase C). Fail-open: raw text is already on screen; a failed pass changes nothing.",
+                    "properties": {
+                        "enabled": {"type": "boolean", "description": "Run the LLM correction pass on turn end (default true)."},
+                        "model": {"type": "string", "description": "Model id for the correction pass; defaults to the resident chat model."},
+                        "timeout_s": {"type": "integer", "minimum": 5, "maximum": 120, "description": "Bounding timeout for one correction call (default 25s)."}
+                    }
+                },
+                "streaming": {
+                    "type": "object",
+                    "description": "Phrase-streaming endpointing over the unified audio socket (stt-pipeline-rework Phase B).",
+                    "properties": {
+                        "min_silence_ms": {"type": "integer", "minimum": 200, "maximum": 2000, "description": "Silence window that closes a dictation phrase (proposal recommends 500-700ms)."},
+                        "max_turn_seconds": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "Duration cap for a dictation turn (resource guard)."}
+                    }
+                },
                 "selected_module": {"type": "string", "enum": ["faster_whisper", "whisper"]},
                 "modules": {
                     "type": "object",
