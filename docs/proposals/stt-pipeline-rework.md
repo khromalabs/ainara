@@ -532,6 +532,17 @@ Regressions stay bisectable.
 
 - Correction pass on `turn_end` (prompt contract §5.4, mechanical guard,
   fail-open streaming swap); config keys; schema + wizard exposure.
+  - **Offline validation SHIPPED** (2026-12-28): the deterministic
+    surface lives in `framework/stt/correction.py` (prompt contract,
+    message builder, divergence guard — no LLM call in the module, so
+    pybridge and the harness consume the same code);
+    `scripts/evaluation/tests/test_llm_correction.py` runs two layers —
+    guard unit checks (LLM-free) and a 52-utterance ES+EN eval set
+    through the resident chat model at temperature 0. First run:
+    45/45 error cases fixed or kept conservative where the raw form was
+    plausible, 20 content-changing fixes, 0 inventions (8/8 clean
+    controls content-preserved), 0 guard trips, 0 language swaps.
+    Semantic pairs reviewed by hand. Next: socket wiring.
 
 ### Phase D — Reliable wake word
 
