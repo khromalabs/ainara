@@ -147,6 +147,7 @@ class ChatDisplay extends BaseComponent {
                 e.preventDefault();
                 this.escGuard.down(this.textInput.value);
             } else if (e.key === 'Tab') {
+                console.log('[ViewTrace] float Tab keydown -> composer-tab-switch');
                 // Surface switch (layered model, A3b follow-up): the float
                 // holds keyboard focus while typing, so the com-ring
                 // window never sees Tab — request the switch through main;
@@ -538,6 +539,13 @@ class ChatDisplay extends BaseComponent {
                 // just the 250ms CSS opacity transition on the whole host.
                 ipcRenderer.on('float-fade', (event, show) => {
                     this.classList.toggle('switch-fade', !show);
+                });
+
+                // Switch choreography: after the float window re-shows at
+                // its new location, put the caret back in the textarea so
+                // the user can keep typing (and Tab-switch) immediately.
+                ipcRenderer.on('focus-float-input', () => {
+                    this.textInput.focus();
                 });
 
                 ipcRenderer.on('hide', () => {

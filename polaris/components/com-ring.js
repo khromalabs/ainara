@@ -675,6 +675,7 @@ class ComRing extends BaseComponent {
         // sees the keydown — the float requests the switch through main
         // and this renderer owns the view logic.
         ipcRenderer.on('composer-tab-switch', async () => {
+            console.log('[ViewTrace] composer-tab-switch relay received');
             await this.handleTabSwitch();
         });
 
@@ -1029,6 +1030,7 @@ class ComRing extends BaseComponent {
                     await ipcRenderer.invoke('get-typing-mode-state');
 
                 if (event.key === 'Tab') {
+                    console.log('[ViewTrace] keydown Tab in com-ring');
                     // Tab ALWAYS switches surfaces now (A3b follow-up):
                     // typing mode no longer swallows it, and the live
                     // draft migrates to the other surface's composer via
@@ -2743,6 +2745,7 @@ Visit our project site at: https://ainara.app
      * out (switchToRingView).
      */
     async handleTabSwitch() {
+        console.log(`[ViewTrace] handleTabSwitch entry, currentView=${this.currentView}`);
         if (this.currentView === 'ring') {
             await this.fetchAndDisplayChatHistory();
         } else if (this.currentView === 'document') {

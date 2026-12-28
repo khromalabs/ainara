@@ -487,15 +487,18 @@ class ComRingWindow extends BaseWindow {
             const stash = await this.stashFloatForSwitch();
             let fixMouse = 'fixMouse' in args ? args.fixMouse : true;
             await this.animateBounds({ x: this.originalPosition[0], y: this.originalPosition[1], width: originalWidth, height: originalHeight }, 400, fixMouse);
+            this.window.setResizable(false);
+            // Ring mode is the ambient overlay again: restore
+            // always-on-top. This MUST happen before the float reveal:
+            // raising the ring AFTER the float took focus re-maps the
+            // window and steals the OS focus straight back, leaving the
+            // visible bar keyboard-dead.
+            this.window.setAlwaysOnTop(true);
+            this.isDocumentView = false;
             await this.restoreFloatForSwitch(stash, (chatDisplay) => {
                 chatDisplay.window.webContents.send('view-context', { mode: 'ring' });
                 chatDisplay.restoreGeometry(false);
             });
-            this.window.setResizable(false);
-            // Ring mode is the ambient overlay again: restore
-            // always-on-top.
-            this.window.setAlwaysOnTop(true);
-            this.isDocumentView = false;
         }
     }
 
@@ -536,6 +539,11 @@ class ComRingWindow extends BaseWindow {
             chatDisplay.window.webContents.send('float-fade', true);
             if (this.isTypingMode) {
                 chatDisplay.window.focus();
+                // The caret must land in the textarea too: OS window
+                // focus alone doesn't restore DOM-level input focus after
+                // a hide/show cycle — without this the visible bar can't
+                // be typed into or Tab-switched right away.
+                chatDisplay.window.webContents.send('focus-float-input');
             }
         }
     }
