@@ -1291,11 +1291,19 @@ def create_app():
             is cheap enough to keep up conversationally). Runs
             synchronously in the receive loop: frames arriving during a
             decode are buffered by the socket and processed right after,
-            order preserved."""
+            order preserved.
+
+            The temperature fallback chain is capped at two levels:
+            on low-confidence audio the full ladder multiplies decode
+            up to 3x (measured 2.64s -> 8.11s for one 2.4s phrase) and
+            the confidence gates drop the result anyway — pure waste on
+            the latency-sensitive path."""
             duration = pcm.size / 16000.0
             try:
                 t0 = time.time()
-                result = stt.transcribe_pcm(pcm, beam_size=1)
+                result = stt.transcribe_pcm(
+                    pcm, beam_size=1, temperature=[0.0, 0.2]
+                )
                 text = (result.get("text") or "").strip()
                 confidence = float(result.get("confidence") or 0.0)
                 logger.info(

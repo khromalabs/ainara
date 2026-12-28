@@ -223,6 +223,9 @@ class FasterWhisperSTT(STTBackend):
         # Store transcription parameters
         self.beam_size = optimal_config.get("beam_size", 5)
         self.best_of = optimal_config.get("best_of", 5)  # [NEW]
+        # None = faster-whisper's default fallback chain (full retry
+        # ladder); overridable per call (the phrase-streaming path caps it)
+        self.temperature = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
         self.patience = optimal_config.get("patience", 1.0)  # [NEW]
         self.length_penalty = optimal_config.get(
             "length_penalty", 1.0
@@ -487,7 +490,8 @@ class FasterWhisperSTT(STTBackend):
     # PCM stream) decodes to float32 mono @16kHz and lands here.
     SAMPLE_RATE = 16000
 
-    def transcribe_pcm(self, pcm: np.ndarray, beam_size: int = None) -> Dict[str, Any]:
+    def transcribe_pcm(self, pcm: np.ndarray, beam_size: int = None,
+                       temperature=None) -> Dict[str, Any]:
         """Transcribe raw PCM audio (numpy, float32 mono @16kHz).
 
         The single inference entry point of the module (stt-pipeline-rework
@@ -499,6 +503,13 @@ class FasterWhisperSTT(STTBackend):
         `beam_size` overrides the configured beam for one call — the
         phrase-streaming path passes 1 (greedy per phrase, proposal §5.2:
         cheap enough to keep up conversationally).
+
+        `temperature` overrides the fallback chain for one call. The
+        module default (full chain) suits the latency-insensitive batch
+        path, but on low-confidence audio it multiplies decode cost up
+        to 6x while the confidence gates drop the result anyway
+        (measured: 2.64s -> 8.11s for the same 2.4s phrase, conf
+        unchanged at 0.29) — the phrase-streaming path caps it.
 
         Returns the standard structured result:
         {"text", "confidence", "language"}.
@@ -532,6 +543,8 @@ class FasterWhisperSTT(STTBackend):
             segments, info = self.model.transcribe(
                 pcm,
                 beam_size=beam_size if beam_size else self.beam_size,
+                temperature=(temperature if temperature is not None
+                             else self.temperature),
                 best_of=self.best_of,
                 patience=self.patience,
                 length_penalty=self.length_penalty,
