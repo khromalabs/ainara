@@ -409,9 +409,10 @@ Regressions stay bisectable.
   folded to mono; empty/silence → confidence 0.0; decode failures return
   the structured error. Verified E2E against real Kokoro speech wavs
   (file path ≡ PCM path, int16/stereo normalization, silence, bad file).
-- [ ] **A2 — AudioWorklet PCM capture + unified `/audio` socket**, built
-  as the VoiceSession module (§5.6). IMPLEMENTED, awaiting live Electron
-  verification: server socket (hello/mode/turn control frames, binary
+- [x] **A2 — AudioWorklet PCM capture + unified `/audio` socket**, built
+  as the VoiceSession module (§5.6). SHIPPED — live-verified in daily
+  use 2026-12-28 (PTT dictation over the socket, user report:
+  "dramatic improvement of the STT experience"): server socket (hello/mode/turn control frames, binary
   float32 PCM, per-connection soxr `ResampleStream` @16k, wakeword
   branch with threshold/cooldown/reset + AINARA_WW_PROBE port, dictation
   branch buffering the turn → `transcribe_pcm()`, 10-min cap, legacy
@@ -425,13 +426,14 @@ Regressions stay bisectable.
   `_handleTranscriptionResult()`. Server protocol verified E2E against
   real speech (dictation turn ≡ batch result, empty turn → 0.0,
   wake-word silence → no frames, garbage frames ignored, reconnect).
-  Pending: live PTT/wake-word run (§7 tests). The legacy `/wakeword`
-  route was deleted with Phase B (the unified socket is the only
-  transport; `/framework/stt` stays as the compat surface).
+  Wake-word live soak stays with Phase D's testing; the legacy
+  `/wakeword` route was deleted with Phase B (the unified socket is the
+  only transport; `/framework/stt` stays as the compat surface).
 - [x] **A3a — FSM refactor** (IDLE → LISTENING → ENDPOINTING →
   PROCESSING → SPEAKING; folds the #19 key-state PTT edges) as a
-  standalone module (§5.6). IMPLEMENTED, awaiting live verification:
-  `polaris/framework/voice-fsm.js` (validated transition table, context:
+  standalone module (§5.6). SHIPPED, live-verified in daily use
+  2026-12-28: `polaris/framework/voice-fsm.js` (validated transition
+  table, context:
   source/triggerKey/typingMode; LISTENING/ENDPOINTING authoritative,
   PROCESSING/SPEAKING informed mirrors — voice-input scope per §5.6).
   com-ring: capture admission and the wake-word gate read the FSM
@@ -455,8 +457,8 @@ Regressions stay bisectable.
   checks: PTT loop, wake flow, both barge-in edges, invalid
   rejections, reset, events); F-key mappings verified against X11.
 - [x] **A3b — `stt-phrase` accumulator IPC** with per-turn semantics
-  (§5.3) as a thin consumer of the FSM. IMPLEMENTED, awaiting live
-  verification. Decisions locked with Rubén: **append-until-sent** (a
+  (§5.3) as a thin consumer of the FSM. SHIPPED, live-verified in daily
+  use 2026-12-28. Decisions locked with Rubén: **append-until-sent** (a
   re-pressed PTT/F1 continues the draft — no more typing the ending to
   avoid re-transcription), **✕ button clears** the draft, **Esc hides
   and preserves** it (reappears on reopen), mid-turn typing accepted
@@ -490,8 +492,7 @@ Regressions stay bisectable.
   document composer's Esc still abandons its draft (pre-existing
   semantics, untouched).
 
-### Phase B — Phrase streaming (IMPLEMENTED 2026-12-28, awaiting live
-mic verification)
+### Phase B — Phrase streaming (SHIPPED 2026-12-28, live-verified)
 
 - [x] Silero endpointing in the dictation path: stateful streaming VAD
   wrapping the Silero v5 ONNX sessions shipped inside faster-whisper
@@ -523,8 +524,9 @@ mic verification)
   faster (first pass succeeds, no retries).
 - [ ] 5-minute test of Chromium DSP in PipeWire (§7); if it does not
   apply, RNNoise filter in PipeWire as fallback.
-- [ ] Live PTT mic run: phrases appear in the input mid-speech; latency
-  budget (§8 item 6) holds on real voice.
+- [x] Live PTT mic run (2026-12-28, user: "works like a charm,
+  dramatic improvement of the STT experience"): phrases appear in the
+  input mid-speech; latency is conversational on real voice.
 
 ### Phase C — LLM correction
 
