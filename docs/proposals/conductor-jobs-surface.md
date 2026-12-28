@@ -1,6 +1,7 @@
 # Proposal: Background job registry & result delivery (first consumer: Conductor plans)
 
-**Status:** Draft
+**Status:** Draft (§3.2 delivery: **implemented** 2026-12-24 via scheduled
+polling — see §3.2a)
 **Author:** Rubén Gómez
 **Date:** 2026-12-24
 **Related:** Issue #12 (skill builder — the other gated meta-capability), Issue #18 (operation authorization policy — the posture layer these gates will migrate into), Issues #26/#35 (agent runs: poll bracket + user-facing cancel — the existing partial precedent)
@@ -79,6 +80,33 @@ Delivery path options (to be decided):
 
 Start with (a); (b) can layer on later for proactive notification.
 
+### 3.2a Decision (2026-12-24): poll-on-schedule through the notification
+pipeline — implemented
+
+A third path beat both options on simplicity, reusing machinery that already
+existed on both ends: the `system_conductor` skill now **schedules itself**
+(`default_schedule`, one-minute interval, overridable via
+`scheduler.overrides.conductor`) and polls Bureau's `/v1/conductor/status`.
+Bureau's per-plan `last_run` timestamp only changes when a NEW run starts and
+survives the run's own state transition back to `idle`, so diffing it against
+a map persisted in the skill's data dir (`conductor_plan_watch.json`) yields
+exactly one event per completed run — even for runs that start and finish
+entirely between two polls, and even for runs that finished while Orakle was
+down (reported once on the first poll after restart). Emitted events carry
+mechanical facts only (plan, run start, state, failure detail, synthetic
+`id = plan:last_run`) and flow through the scheduler's existing push channel
+(`/framework/queue/push` → NotificationManager → consolidation →
+profile-evaluated notification). Idle/error polls return an empty `result`,
+which the notification manager's emptiness filter discards — silence by
+construction. Noise gate: `bureau.plan_runner.notify` = `always` (default) |
+`failure` | `never`; suppressed events are still tracked, so toggling the
+never replays old runs.
+
+What this closes: plan-completion delivery (the §1 "No delivery" bullet) for
+the *notification* surface. What remains open: a formal Bureau job registry
+with cancel (§3.1) and cancel/jobs skill actions (§3.3) — delivery alone does
+not give observation or cancellation.
+
 ### 3.3 Skill surface
 
 `system_conductor` (or a successor `jobs` capability) grows:
@@ -100,11 +128,14 @@ the allowlist/posture.
    allowlist is empty; `docs/architecture/bureau.md` reference page.
 2. **Phase 1:** Bureau job registry + plan cancel endpoint (reuses existing
    step-termination machinery).
-3. **Phase 2:** poll-on-turn delivery of terminal job states as mechanical
-   trail records (middleware).
+3. **Phase 2 (delivery — DONE, superseded by §3.2a):** plan completion now
+   reaches the user via the conductor skill's scheduled poll + notification
+   pipeline. The registry-based poll-on-turn trail records remain relevant
+   only for non-plan job kinds (agent runs), if ever needed.
 4. **Phase 3:** `cancel`/`jobs` skill actions behind the same gating as
    `run`; migrate gate to the #18 posture layer when it lands.
-5. **Phase 4:** Polaris jobs panel; optional push delivery (option b).
+5. **Phase 4:** Polaris jobs panel; the optional push delivery (option b) is
+   unnecessary for plan completions — the notification pipeline covers it.
 
 ## 5. Non-goals
 

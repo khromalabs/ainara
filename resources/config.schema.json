@@ -253,6 +253,12 @@
                             "items": {"type": "string"},
                             "default": [],
                             "description": "Deny-by-default allowlist of plan names the plan_runner skill may trigger; empty refuses every plan."
+                        },
+                        "notify": {
+                            "type": "string",
+                            "enum": ["always", "failure", "never"],
+                            "default": "always",
+                            "description": "Scheduled completion watch: which terminal plan states are reported as notifications by the conductor skill's one-minute poll. 'always' reports every completed run, 'failure' only failed/stopped ones (completions still tracked so re-enabling never replays old runs), 'never' disables reporting."
                         }
                     }
                 }

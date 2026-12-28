@@ -33,12 +33,17 @@ applies. So the model chooses WHICH plan and WHICH declared inputs; the plan
 itself remains deterministic.
 
 It is a TRIGGER, not an executor: the DAG runs asynchronously in Bureau's own
-process, outside every Orakle timebox. The skill returns a receipt (run id)
-and nothing is delivered back into the conversation when the plan finishes —
-closure is pull-only today: `status` for per-plan state, plus Bureau's
-forensic report files (<logging.directory>/bureau/reports/). Push delivery of
-job outcomes is a framework gap, tracked in
-docs/proposals/conductor-jobs-surface.md.
+process, outside every Orakle timebox. The skill returns a receipt (run id).
+Closure is both pull (`status` for per-plan state, plus Bureau's forensic
+report files under <logging.directory>/bureau/reports/) and push: the skill
+schedules itself (default_schedule) to poll Bureau's status every minute and
+reports terminal plan states (completed/failed/stopped) through the regular
+scheduler → PyBridge notification pipeline, so a finished run reaches the
+user as a profile-evaluated notification instead of relying on someone
+asking. The poll diffs Bureau's per-plan `last_run` (which only changes when
+a NEW run starts) against a persisted map, so each run notifies exactly once
+and idle polls are silent (empty result → discarded by the notification
+manager). Gated by bureau.plan_runner.notify: always | failure | never.
 
 Some plans have real-world side effects, so running is OFF by default: a plan
 must be named in `bureau.plan_runner.allowed_plans` before it can be triggered.
@@ -47,12 +52,14 @@ available, and with an empty allowlist the matcher is steered to advertise
 only the observe surface (see __init__).
 """
 
+import json
 import logging
+from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import requests
 
-from ainara.framework.config import config
+from ainara.framework.config import config, get_data_dir
 from ainara.framework.skill import Skill
 
 
@@ -76,6 +83,19 @@ class SystemConductor(Skill):
             "apis.bureau.url", "http://127.0.0.1:8010"
         ).rstrip("/")
         self.timeout = float(config.get("apis.bureau.timeout", 30))
+        # Scheduled completion watch: state file + one-minute poll so plan
+        # completions reach the notification pipeline (see _poll).
+        self.default_schedule = {
+            "trigger": "interval",
+            "minutes": 1,
+            "kwargs": {"action": "poll"},
+            "default": True,
+        }
+        self._watch_state_path = (
+            Path(get_data_dir()) / "conductor_plan_watch.json"
+        )
+        self._watch_state: Dict[str, Any] = {}
+        self._watch_loaded = False
         # Routing honesty: with an empty allowlist this skill cannot run
         # anything — it is an observe-only surface. Steer the matcher to
         # advertise exactly that instead of a capability whose `run`
@@ -143,6 +163,12 @@ class SystemConductor(Skill):
     async def run(
         self,
         action: Annotated[
+            # NOTE: "poll" is deliberately NOT in this Literal. The annotation
+            # is the conversational menu (selection LLM + capability digest);
+            # the scheduled watch (see _poll / module docstring) is a
+            # framework-facing surface invoked by the scheduler directly, and
+            # the scheduler never reads annotations. Advertising "poll" here
+            # would only invite the model to route conversations to it.
             Literal["run", "list", "status"],
             "'list' the Conductor's plans and which are allowed to be triggered"
             " (read-only, always available); 'status' shows each plan's run"
@@ -166,6 +192,11 @@ class SystemConductor(Skill):
         ] = None,
     ) -> Dict[str, Any]:
         """Trigger or inspect a Conductor plan."""
+        if action == "poll":
+            # Framework-facing surface (scheduler only): not in the advertised
+            # Literal above — see the note there and the module docstring.
+            return self._poll()
+
         if action == "list":
             plans = self._get("/v1/conductor/plans")
             if isinstance(plans, dict) and plans.get("error"):
@@ -236,10 +267,10 @@ class SystemConductor(Skill):
                     "run_id": run_id,
                     "status_code": r.status_code, "result": payload,
                     "note": "Triggered only — the plan now runs asynchronously"
-                            " in Bureau and nothing is delivered back into the"
-                            " conversation when it finishes. Check with"
-                            " action='status'; the full run report lands in"
-                            " <logging.directory>/bureau/reports/."}
+                            " in Bureau. Its completion is reported"
+                            " automatically as a notification once it reaches a"
+                            " terminal state; use action='status' for the live"
+                            " state in the meantime."}
         if r.status_code == 409:
             # Conflict is the interlock doing its job, not a failure.
             return {"ran": False, "plan": plan, "skipped": "conflict",
@@ -254,3 +285,85 @@ class SystemConductor(Skill):
                              " must be in the config's bureau/ plans directory."}
         return {"ran": False, "plan": plan, "status_code": r.status_code,
                 "error": payload}
+
+    # ------------------------------------------------------------------
+    # Scheduled completion watch
+    #
+    # Each scheduled run diffs Bureau's per-plan `last_run` against the
+    # persisted map. `last_run` is set when a run STARTS and never changes
+    # afterwards, so a terminal state with an unseen last_run means "a run
+    # finished and nobody reported it yet". Persisting at observation of a
+    # TERMINAL state (never while running) makes each run emit at most one
+    # event, and only once it is actually over.
+    # ------------------------------------------------------------------
+    def _load_watch_state(self) -> Dict[str, Any]:
+        try:
+            with open(self._watch_state_path) as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_watch_state(self) -> None:
+        try:
+            tmp = self._watch_state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._watch_state))
+            tmp.replace(self._watch_state_path)
+        except OSError as e:
+            self.logger.error(
+                f"Failed to persist conductor watch state: {e}"
+            )
+
+    def _poll(self) -> Dict[str, Any]:
+        """One scheduled poll: report unseen terminal plan states.
+
+        Mechanical facts only (plan, run start, state, failure detail); the
+        notification pipeline's consolidator words them later. Idle/error
+        polls return an empty `result` so the notification manager discards
+        them and the user hears nothing.
+        """
+        status = self._get("/v1/conductor/status")
+        if isinstance(status, dict) and status.get("error"):
+            # Bureau down (or mid-restart): stay silent — pushing an error
+            # every minute would be spam, and the next successful poll
+            # still reports anything that finished meanwhile.
+            return {"success": False, "result": [], "error": status["error"]}
+
+        notify = str(config.get("bureau.plan_runner.notify", "always"))
+        if not self._watch_loaded:
+            # Load-once: the in-memory map is the source of truth afterwards,
+            # so a failed state-file write cannot cause a re-notify storm.
+            self._watch_state = self._load_watch_state()
+            self._watch_loaded = True
+        events: List[Dict[str, Any]] = []
+        seen_terminal = False
+        for plan, st in sorted(status.items()):
+            if not isinstance(st, dict):
+                continue
+            state = st.get("state")
+            last_run = st.get("last_run")
+            if state not in ("idle", "failed", "stopped") or not last_run:
+                # running/unknown, or never run (None): nothing to report.
+                continue
+            if self._watch_state.get(plan) == last_run:
+                continue
+            seen_terminal = True
+            self._watch_state[plan] = last_run
+            if notify == "never":
+                continue
+            if st.get("last_result") != "failed" and notify != "always":
+                continue
+            events.append({
+                "id": f"{plan}:{last_run}",
+                "plan": plan,
+                "state": state,
+                "result": st.get("last_result"),
+                "run_started": last_run,
+                "failure": st.get("last_failure"),
+            })
+
+        if seen_terminal:
+            self._save_watch_state()
+        # Non-empty `result` reaches the notification pipeline; an empty one
+        # is discarded by its emptiness filter (silence by construction).
+        return {"success": True, "result": events}
