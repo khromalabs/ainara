@@ -20,6 +20,10 @@ every hard bug of the session was a **two-window artifact**.
 - The geometry races (animating the float while the ring's `fixMouse`
   hide/show interleaved — the original "won't come back to the
   expected location" report)
+- Bar blocked / typing status not carried after a ring→document
+  switch while composing — the last straw: Tab-while-typing is now
+  DISABLED at the trigger (chat-display composer branch) until this
+  merge lands
 - The choreography itself (fade → hide → morph → move-while-hidden →
   fade-in) — an entire dance that exists ONLY because the input
   control and the surface are separate OS windows that must be moved

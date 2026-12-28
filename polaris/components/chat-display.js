@@ -160,14 +160,15 @@ class ChatDisplay extends BaseComponent {
                 e.preventDefault();
                 this.escGuard.down(this.textInput.value);
             } else if (e.key === 'Tab' && !e.repeat) {
-                console.log('[ViewTrace] float Tab keydown -> composer-tab-switch');
-                // Surface switch (layered model, A3b follow-up): the float
-                // holds keyboard focus while typing, so the com-ring
-                // window never sees Tab — request the switch through main;
-                // com-ring owns the view logic (and the draft migrates
-                // via the composer-state seam on the way).
+                // DISABLED until the one-window merge
+                // (docs/proposals/one-window-surface.md): the view switch
+                // while typing crosses the two-window boundary and keeps
+                // producing race fallout — queued-choreography bounce,
+                // triple-fire, bar blocked after ring→document, typing
+                // state not carried across. Tab stays inert inside the
+                // composer: Esc first (preserves the draft), then Tab.
                 e.preventDefault();
-                ipcRenderer.send('composer-tab-switch');
+                // ipcRenderer.send('composer-tab-switch');
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (this.historyIndex > 0) {
