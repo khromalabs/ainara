@@ -266,7 +266,7 @@ orakle: vertical search types are engine-exclusive
 
 ## Installing Python+Node Dependencies
 
-One-shot, idempotent bootstrap (creates `.venv`, installs Python + Node deps, downloads the Kokoro TTS model files into `resources/tts/models/` (~354 MB; see `scripts/fetch_models.py`) and the Playwright Chromium browser (~170 MB, used by the webpage skill for JS rendering), installs `ainara` in editable mode; safe to re-run):
+One-shot, idempotent bootstrap (creates `.venv`, installs Python + Node deps, downloads the Kokoro TTS model files into `resources/tts/models/` (~354 MB; see `scripts/fetch_models.py`) and the Playwright Chromium browser (~170 MB, the webpage skill's default rendering path), installs `ainara` in editable mode; safe to re-run):
 
 ```bash
 npm run setup                 # cross-platform (Linux/macOS/Windows)

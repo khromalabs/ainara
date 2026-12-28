@@ -23,6 +23,7 @@ from typing import Annotated, Any, Dict, Literal
 
 import trafilatura
 import validators
+from ainara.framework.config import config
 from ainara.framework.skill import Skill
 from playwright.async_api import async_playwright
 
@@ -44,6 +45,39 @@ class HtmlWebpage(Skill):
 
     def __init__(self):
         super().__init__()
+        # One headless Chromium reused across fetches: launching a fresh
+        # browser per request would make the default rendering path pay
+        # the startup cost every time.
+        self._playwright = None
+        self._browser = None
+
+    async def _get_browser(self):
+        """Lazily launch and reuse one headless Chromium, or None when
+        the browser binaries are missing (launch fails).
+
+        Lifecycle: the driver and browser processes persist for the
+        lifetime of this skill instance (one per Orakle process); only a
+        page is opened per fetch and closed after it, giving each request
+        a clean tab. A crashed/removed browser is detected via
+        ``is_connected()`` and relaunched on the next call. If a very
+        long session ever shows memory bloat from accumulated browser
+        state, the cheap remedy is a max-age or max-fetches recycle here.
+        """
+        if self._browser is not None and self._browser.is_connected():
+            return self._browser
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        try:
+            self._browser = await self._playwright.chromium.launch(
+                headless=True
+            )
+        except Exception as e:
+            await self._playwright.stop()
+            self._playwright = None
+            if "Executable doesn't exist" in str(e):
+                return None
+            raise
+        return self._browser
 
     async def run(
         self,
@@ -52,16 +86,6 @@ class HtmlWebpage(Skill):
             Literal["text", "html"],
             "The format of the returned output: html or text",
         ] = "html",
-        render_js: Annotated[
-            bool,
-            "Whether to render the page with the bundled headless Chromium"
-            " (Playwright). Set to True for Single Page Applications (SPAs),"
-            " sites with dynamically loaded content, or pages that block"
-            " static fetches (bot walls, consent screens). True is slower"
-            " (tens of seconds) but handles JavaScript-heavy sites; False"
-            " uses fast static HTML extraction, which fails on pages that"
-            " require JavaScript or refuse non-browser clients.",
-        ] = False,
     ) -> Dict[str, Any]:
         """Downloads the text of a website or webpage represented by a URL"""
         # Try adding https:// prefix if no protocol specified
@@ -83,41 +107,46 @@ class HtmlWebpage(Skill):
         if not validators.url(url):
             return {"error": f"The provided address is not a valid URL: {url}"}
 
+        # Rendering is the default path: static fetches increasingly fail
+        # on JavaScript-heavy or bot-hostile sites. Static extraction is a
+        # config-level downgrade (html.webpage.render_js: false), not a
+        # per-request decision.
+        render_js = bool(config.get("html.webpage.render_js", True))
+
         # Download and extract content
         try:
             if render_js:
-                # Use the bundled headless Chromium for JS-rendered content
-                async with async_playwright() as p:
-                    try:
-                        browser = await p.chromium.launch(headless=True)
-                    except Exception as e:
-                        # Missing browser binaries surface as a launch-time
-                        # error; give the caller an actionable hint instead
-                        # of a bare traceback
-                        if "Executable doesn't exist" in str(e):
-                            return {
-                                "error": (
-                                    "The bundled Chromium browser is not"
-                                    " installed; JavaScript rendering is"
-                                    " unavailable. Run 'playwright install"
-                                    " chromium' to enable it."
-                                )
-                            }
-                        raise
-                    page = await browser.new_page()
+                browser = await self._get_browser()
+                if browser is None:
+                    return {
+                        "error": (
+                            "The bundled Chromium browser is not"
+                            " installed; JavaScript rendering is"
+                            " unavailable. Run 'playwright install"
+                            " chromium' to enable it."
+                        )
+                    }
+                page = await browser.new_page()
+                try:
                     await page.goto(
                         url, wait_until="networkidle", timeout=20000
                     )
-
                     if format == "html":
                         output = await page.content()
                     else:
                         output = await page.inner_text("body")
-
-                    await browser.close()
+                finally:
+                    await page.close()
+                if format == "text" and (not output or not output.strip()):
+                    return {
+                        "error": (
+                            "Failed to extract readable text from the"
+                            f" rendered page {url}"
+                        )
+                    }
             else:
-                # Fast static extraction (trafilatura); both calls block, so
-                # keep them out of the event loop
+                # Static downgrade (html.webpage.render_js: false);
+                # both calls block, so keep them out of the event loop
                 downloaded = await asyncio.to_thread(trafilatura.fetch_url, url)
                 if not downloaded:
                     return {"error": f"Failed to download content from {url}"}

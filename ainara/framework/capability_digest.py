@@ -90,7 +90,10 @@ CACHE_FILENAME = "capability_digest.json"
 # Bureau (agents compile per allowed_skills subset), the compiler prompt
 # gained the required-params and verbatim-hard-limits rules, and
 # payload_hash started covering the required/default parameter fields.
-CACHE_VERSION = 3
+# v4: compiler prompt gained the affordance-preservation rule (optional
+# modes like JavaScript rendering must survive into rendered entries);
+# prompt changes affect every compile, so the version forces recompile.
+CACHE_VERSION = 4
 
 # Bound on the cache map: one entry per distinct skill combination
 # (blueprint subset or full payload). Superseded entries are evicted
@@ -208,6 +211,10 @@ _GENERATION_SYSTEM_PROMPT = (
     "- Preserve any hard limit, cap, prohibition or fails-closed rule from"
     " the card's description VERBATIM — never paraphrase it away or drop"
     " it: the reader must obey the contract exactly as written.\n"
+    "- Where a card's description mentions an optional mode or affordance"
+    " (e.g. 'optionally rendering JavaScript'), include it in the entry so"
+    " the reader can ask for it — never drop an affordance the ability"
+    " offers.\n"
     "- Each entry: max 25 words plus any fixed option and requires lists.\n"
     "\n"
     "Respond with ONLY a JSON array:"

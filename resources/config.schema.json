@@ -190,6 +190,23 @@
                 }
             }
         },
+        "html": {
+            "type": "object",
+            "description": "Webpage fetching (HtmlWebpage skill).",
+            "properties": {
+                "webpage": {
+                    "type": "object",
+                    "description": "Page fetch and extraction settings.",
+                    "properties": {
+                        "render_js": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Render fetched pages with the bundled headless Chromium (Playwright) before extraction. This is the default path because static fetches increasingly fail on JavaScript-heavy or bot-hostile sites; set false only to downgrade on systems that cannot afford the browser (faster, but such pages will fail)."
+                        }
+                    }
+                }
+            }
+        },
         "document_index": {
             "type": "object",
             "description": "Local document indexing (LangChain vector store over watched directories).",
