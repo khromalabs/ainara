@@ -459,11 +459,15 @@ Regressions stay bisectable.
   only PTT key — hidden it summons, visible it is hold-to-talk; the
   separate `shortcuts.trigger` config key and its wizard field are
   removed (legacy config values inert). **Layered Esc** (follow-up,
-  agreed 2026-12-27): Esc peels one layer at a time and never destroys
-  work by accident — composer → surface → app hide; with a real draft
-  (>3 chars) a tap puts it away and a 2s hold (white→red glow fade,
+  agreed 2026-12-27, retuned 2026-12-28): Esc peels one layer at a time
+  and never destroys work by accident — composer → surface → app hide.
+  Final contract: with a real draft (>12 chars, tunable in the wiring)
+  a tap does NOTHING — the bar stays open, the arming glow recedes;
+  only the completed 1s hold (white→red glow fade,
   `framework/esc-guard.js`, shared by both composer surfaces) discards;
-  trivial drafts keep the old instant-discard muscle memory. Shipped:
+  trivial drafts keep the old instant-discard muscle memory. Putting
+  the bar away with content is the blur/switch-away path (the draft
+  lands in the input history there anyway). Shipped:
   `stt-phrase` dictation channel appends into the draft via
   the shared join rules (`framework/dictation-join.js`: spacing,
   capitalize-after-sentence; both composer surfaces — floating bar and
