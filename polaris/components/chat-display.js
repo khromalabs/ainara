@@ -99,8 +99,21 @@ class ChatDisplay extends BaseComponent {
         // an active session is a no-op, anything else re-attaches.
         if (this.keydownHandler) return;
 
-        // Set state in window first
-        await this.ipcRenderer.invoke('set-typing-mode-state', true);
+        // Set-state-before-await: mark the session BEFORE the invoke gap.
+        // Concurrent entries (summon + keystroke injection landing in the
+        // same tick) all passed the null check while the first call was
+        // still awaiting this invoke, and each attached its own keydown
+        // listener closure — one Tab press then fired the view switch N
+        // times (2026-12-28 triple-fire trace: 3 relays, 3 piled-up
+        // choreographies, typing mode killed mid-switch). The placeholder
+        // is replaced by the real handler below, before the attach.
+        this.keydownHandler = true;
+        try {
+            await this.ipcRenderer.invoke('set-typing-mode-state', true);
+        } catch (err) {
+            this.keydownHandler = null;
+            throw err;
+        }
 
         // Then update UI
         this.typingArea.style.opacity = '1';
@@ -146,7 +159,7 @@ class ChatDisplay extends BaseComponent {
                 // destroys work by accident anymore.
                 e.preventDefault();
                 this.escGuard.down(this.textInput.value);
-            } else if (e.key === 'Tab') {
+            } else if (e.key === 'Tab' && !e.repeat) {
                 console.log('[ViewTrace] float Tab keydown -> composer-tab-switch');
                 // Surface switch (layered model, A3b follow-up): the float
                 // holds keyboard focus while typing, so the com-ring

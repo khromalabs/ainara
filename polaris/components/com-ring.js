@@ -1029,7 +1029,7 @@ class ComRing extends BaseComponent {
                 const isTypingMode = this.isTypingMode ||
                     await ipcRenderer.invoke('get-typing-mode-state');
 
-                if (event.key === 'Tab') {
+                if (event.key === 'Tab' && !event.repeat) {
                     console.log('[ViewTrace] keydown Tab in com-ring');
                     // Tab ALWAYS switches surfaces now (A3b follow-up):
                     // typing mode no longer swallows it, and the live
