@@ -535,16 +535,20 @@ class ComRingWindow extends BaseWindow {
         }
         await geometryFn(chatDisplay);
         if (wasVisible || this.isTypingMode) {
+            // setFocusable(true) FIRST: onHide marks the float
+            // non-focusable, and the WindowManager's onShow restore runs
+            // on the (asynchronous) 'show' event — which on X11 lands
+            // AFTER the focus() below, making a bare show()+focus() a
+            // silent no-op and leaving the revealed bar keyboard-dead.
+            chatDisplay.window.setFocusable(true);
             chatDisplay.window.show();
+            chatDisplay.window.moveTop();
             chatDisplay.window.webContents.send('float-fade', true);
-            if (this.isTypingMode) {
-                chatDisplay.window.focus();
-                // The caret must land in the textarea too: OS window
-                // focus alone doesn't restore DOM-level input focus after
-                // a hide/show cycle — without this the visible bar can't
-                // be typed into or Tab-switched right away.
-                chatDisplay.window.webContents.send('focus-float-input');
-            }
+            // The bar was on screen when the switch started (or a typing
+            // session is live): it takes focus back, whichever view it
+            // landed in — the user continues typing immediately.
+            chatDisplay.window.focus();
+            chatDisplay.window.webContents.send('focus-float-input');
         }
     }
 
