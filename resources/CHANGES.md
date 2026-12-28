@@ -52,6 +52,41 @@ Releases before 0.11.0 predate this file — the git history and the
 - Com-ring progress labels carry the executed skill plus its intent (#35)
   [53617b2c](https://github.com/khromalabs/ainara/commit/53617b2c).
 
+### Voice: the dictation loop reworked
+
+- **The show key (F1 by default) is now the voice trigger too**: tap it
+  to summon the input as always, HOLD it to talk — push-to-talk
+  dictation lives on the same key. Space is retired as a voice trigger.
+  [329084ef](https://github.com/khromalabs/ainara/commit/329084ef), [e9e210f1](https://github.com/khromalabs/ainara/commit/e9e210f1).
+- **The input fills while you talk**: server-side voice detection closes
+  phrases as soon as you breathe and each one lands in the input
+  immediately — no more waiting for the full recording to come back
+  [030aac26](https://github.com/khromalabs/ainara/commit/030aac26), [6068f0d1](https://github.com/khromalabs/ainara/commit/6068f0d1), [81a2a20f](https://github.com/khromalabs/ainara/commit/81a2a20f).
+- **The turn self-corrects**: after you release the key, an LLM
+  correction pass fixes homophones, casing/punctuation and stutters and
+  swaps into the input. It never invents content and never overwrites
+  your edits — if you touched the text or already sent it, the raw
+  version stays [5adfcb55](https://github.com/khromalabs/ainara/commit/5adfcb55), [7baadf80](https://github.com/khromalabs/ainara/commit/7baadf80).
+- **Layered Esc**: with a real draft on the input, tapping Esc does
+  nothing (the bar stays open, text intact); holding Esc ~1 second —
+  the frame flashes white→red while arming — discards it. Short drafts
+  still discard instantly on tap. The ✕ button clears too.
+  [83577882](https://github.com/khromalabs/ainara/commit/83577882), [0fa78f78](https://github.com/khromalabs/ainara/commit/0fa78f78), [73efa72a](https://github.com/khromalabs/ainara/commit/73efa72a).
+- **One input control everywhere**: the floating composer bar is the
+  only input in every view — the document view no longer has its own
+  composer, and your draft stays put when you switch views. With the
+  composer focused, hold-to-talk dictates INTO what you are writing
+  [3175f3ce](https://github.com/khromalabs/ainara/commit/3175f3ce), [24318910](https://github.com/khromalabs/ainara/commit/24318910), [b0ce8fc8](https://github.com/khromalabs/ainara/commit/b0ce8fc8).
+- **Voice state machine**: a single authority now gates capture and
+  playback — recordings no longer get wedged after an answer plays, and
+  fast PTT events are no longer dropped
+  [329084ef](https://github.com/khromalabs/ainara/commit/329084ef), [4eb5284c](https://github.com/khromalabs/ainara/commit/4eb5284c).
+- **Tab no longer switches views while typing** (temporarily, until the
+  two windows merge — Tab keeps its composer-internal uses)
+  [95545e2d](https://github.com/khromalabs/ainara/commit/95545e2d).
+- The wake word is unchanged this cycle; its reliability work is the
+  next phase [39f89568](https://github.com/khromalabs/ainara/commit/39f89568).
+
 ### Routing reliability (Orakle)
 
 - Intent-first `<orakle>` tag contract: the action intent is a short,
