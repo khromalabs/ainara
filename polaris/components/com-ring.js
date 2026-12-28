@@ -1855,8 +1855,14 @@ class ComRing extends BaseComponent {
     async startRecording(source = null, opts = {}) {
         // VoiceFSM admission (A3a): one authority decides whether a
         // capture can start. isRecording below stays as a derived mirror
-        // for the not-yet-refactored orchestration code.
-        if (!this.fsm.canListen()) return;
+        // for the not-yet-refactored orchestration code. Rejections are
+        // logged, never silent — a wedged machine must be visible in the
+        // trace (the 2026-12-28 post-answer PROCESSING wedge showed up
+        // as "F1 does nothing" with zero evidence).
+        if (!this.fsm.canListen()) {
+            console.log(`ComRing: capture rejected by FSM (state=${this.fsm.state})`);
+            return;
+        }
         if (this.state.isRecording) return;
 
         // Implicit playback barge-in (#19 item 3): the user starting to
@@ -3316,6 +3322,19 @@ Visit our project site at: https://ainara.app
                 setTimeout(() => this.processMessageQueue(), 10);
             } else {
                 console.log(`No more messages to process or playback muted. Queue length: ${this.messageQueue.length}, muted: ${this.playbackMuted}`);
+                // VoiceFSM settle (2026-12-28 post-answer wedge): the TTS
+                // queue drained — playback is over (ended, timed out or
+                // aborted) and with it the speaking chain. The last
+                // onended settled SPEAKING -> PROCESSING ("the LLM stream
+                // may still be generating"), but when the exchange already
+                // unwound (its tail ran toIdle BEFORE playback started,
+                // the idle->speaking replay path) NOTHING would ever come
+                // back to IDLE — the machine sat wedged in PROCESSING and
+                // canListen() silently rejected every F1. Same shape as
+                // the exchange tail: never touch a barge-in LISTENING.
+                if (!this.fsm.isIdle() && !this.fsm.is('listening')) {
+                    this.fsm.toIdle();
+                }
                 // #19 items 3/4: the TTS queue drained after the answer
                 // finished streaming — dispatch user turns that were queued
                 // while playback was still running.
