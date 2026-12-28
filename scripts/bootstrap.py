@@ -18,7 +18,11 @@ Idempotent: safe to re-run at any time. It will:
 
   1. Create the Python virtualenv (default: .venv) if it does not exist.
   2. Install Python dependencies (requirements.txt + editable ainara package).
-  3. Install Node dependencies via `npm ci` (skipped if already present).
+  3. Install Node dependencies via `npm ci`. Skipped when node_modules is
+     already in sync with package-lock.json (a digest of the lockfile is
+     recorded after each install); re-run automatically when the lockfile
+     changes (e.g. after pulling dependency updates) or when node_modules
+     predates this digest scheme.
   4. Download the Kokoro TTS model files (~354 MB, skipped when already
      present; see scripts/fetch_models.py).
   5. Print how to start the application (the first-boot setup Wizard
@@ -40,6 +44,7 @@ Requirements: Python >= 3.11 (3.12 recommended), Node.js >= 18 and npm.
 """
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -144,8 +149,6 @@ def install_python_deps(venv_dir: str) -> None:
     # Record the requirements digest so the startup requirements guard
     # (ainara/framework/requirements_guard.py) does not re-install on
     # first service start. Keep the file name in sync with DIGEST_FILE.
-    import hashlib
-
     digest = hashlib.sha256(
         open(os.path.join(REPO_ROOT, "requirements.txt"), "rb").read()
     ).hexdigest()
@@ -157,21 +160,66 @@ def install_python_deps(venv_dir: str) -> None:
         fh.write(digest + "\n")
 
 
+def _sha256_file(path: str) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+# Digest of package-lock.json recorded after a successful `npm ci`. Lives
+# inside node_modules so `npm ci` (which wipes the directory) cleans it up
+# with the tree it describes. Keep the name in sync with install_node_deps.
+NODE_DEPS_DIGEST_FILE = os.path.join(
+    REPO_ROOT, "node_modules", ".ainara-node-deps.sha256"
+)
+
+
 def install_node_deps(force: bool) -> None:
-    if not shutil.which("node") or not shutil.which("npm"):
+    npm_cmd = shutil.which("npm")
+    if not shutil.which("node") or not npm_cmd:
         fatal(
             "Node.js and npm are required but were not found in PATH",
             hint="install Node.js (>= 18) from https://nodejs.org or via "
                  "your package manager, then re-run the bootstrap.",
         )
+    lock_path = os.path.join(REPO_ROOT, "package-lock.json")
     marker = os.path.join(REPO_ROOT, "node_modules", "electron", "dist")
-    if os.path.isdir(marker) and not force:
+    populated = os.path.isdir(marker)
+
+    stale_reason = None
+    if populated and not force:
+        if not os.path.isfile(NODE_DEPS_DIGEST_FILE):
+            # Legacy node_modules from before this digest scheme: its
+            # contents cannot be trusted against the current lockfile
+            # (the missing-koffi stuck-PTT failure class).
+            stale_reason = (
+                "node_modules predates the lockfile digest scheme"
+            )
+        elif not os.path.isfile(lock_path):
+            fatal("package-lock.json is missing from the repository")
+        else:
+            recorded = open(NODE_DEPS_DIGEST_FILE, encoding="utf-8").read().strip()
+            if recorded != _sha256_file(lock_path):
+                stale_reason = (
+                    "package-lock.json changed since the last npm ci "
+                    "(e.g. dependency updates were pulled)"
+                )
+
+    if populated and not force and stale_reason is None:
         log(
-            "node_modules already present — skipping npm ci "
-            "(use --reinstall-npm to force a clean install)"
+            "node_modules is in sync with package-lock.json — skipping "
+            "npm ci (use --reinstall-npm to force a clean install)"
         )
         return
-    run_step(["npm", "ci"], "Installing Node dependencies (npm ci)")
+    if stale_reason:
+        log(f"Stale Node dependencies detected: {stale_reason}")
+    # npm must be invoked via its resolved full path: on Windows it is a
+    # .CMD shim and CreateProcess (list-form, no shell) cannot resolve it
+    # from bare 'npm'.
+    run_step([npm_cmd, "ci"], "Installing Node dependencies (npm ci)")
+    # Record the digest AFTER the install succeeds so a failed npm ci
+    # leaves no marker and the next bootstrap run retries.
+    with open(NODE_DEPS_DIGEST_FILE, "w", encoding="utf-8") as fh:
+        fh.write(_sha256_file(lock_path) + "\n")
 
 
 def main() -> None:
