@@ -7,9 +7,9 @@ hosts long-running agentic work (ephemeral agents spawned per task) and the
 Orakle by Polaris or `scripts/scheduler.py`.
 
 This page records the facts learned while integrating the conversational
-plan-trigger skill (`orakle/skills/system/conductor.py`, 2026-12-24); the
-open gaps it exposed are tracked in
-`docs/proposals/conductor-jobs-surface.md`.
+plan-trigger skill (`orakle/skills/system/conductor.py`, 2026-12-24) and the
+contracts added since: the completion watch (§ Outcome surfaces) and the
+plan-cancel protocol (§ Cancelling a run).
 
 ## Components
 
@@ -58,25 +58,74 @@ open gaps it exposed are tracked in
    `bureau.plan_runner.allowed_plans` (declared in
    `resources/config.schema.json`); with an empty allowlist the skill is
    advertised as observe-only (`list` / `status`).
+4. **Cancellation**: `POST /v1/conductor/plans/<name>/cancel` (see below).
+
+## Cancelling a run
+
+Cancellation is **cooperative and run-scoped**. `cancel_plan` aims a flag
+(`plan_name -> run_id`) at the CURRENT run; the executor consumes it between
+poll cycles (latency ~seconds) and — same machinery as a plan-failure abort —
+stops launching new steps, terminates the ones in flight and marks the plan
+`stopped` with failure reason `"Cancelled by user request"`. Two guarantees
+fall out of the run-scoping:
+
+- a cancel racing a natural completion is dropped at finalize; it can never
+  leak into the NEXT run of the same plan;
+- a cancel landing in the trigger-to-executor window aborts the run before
+  any step launches.
+
+The skill exposes this as `action='cancel'` behind the **same allowlist as
+`run`** (cancelling is at least as sensitive as triggering). The stop itself
+is confirmed mechanically by the completion watch (below) as a `stopped`
+terminal event through the notification pipeline — the trigger receipt only
+says the cancel was requested. The endpoint returns 404 (unknown plan) / 409
+(nothing running); cancel latency is accepted over synchronous termination
+because it keeps the endpoint race-safe against step harvesting.
+
+`GET /v1/conductor/status` additionally publishes `running_steps` (sorted
+step names) while a plan is executing, so surfaces can show what a running
+plan is doing right now.
 
 ## Outcome surfaces (today)
 
 - **Status**: `GET /v1/conductor/status` — per-plan `state`
-  (`idle|running|failed|stopped`), last run, last result, last failure.
-  Exposed conversationally by the skill's `status` action.
+  (`idle|running|failed|stopped`), last run, last result, last failure, and
+  `running_steps` while running. Exposed conversationally by the skill's
+  `status` action.
 - **Forensic reports**: written per run to
   `<logging.directory>/bureau/reports/plan_<name>-<ts>-<run_id>.md`
   (honours the local logging directory like every other log; suppressible on
-  success via `avoid_report_if`).
+  success via `avoid_report_if`; cancelled runs are recorded with the
+  cancellation as failure reason).
 - **Failure notification**: on failure (when `on_failure: notify`) a message
   is routed to the connector target `conductor_notifications` — which is not
-  configured by default, so in practice the report file is the only reliable
-  surface.
+  configured by default.
+- **Completion watch (the reliable surface)**: the `system_conductor` skill
+  schedules itself (`default_schedule`, one-minute interval, overridable via
+  `scheduler.overrides.conductor`) and polls `/v1/conductor/status`. Bureau's
+  per-plan `last_run` timestamp only changes when a NEW run starts and
+  survives the run's transition back to `idle`, so diffing it against a map
+  persisted in the skill's data dir (`conductor_plan_watch.json`) yields
+  exactly one event per completed run — even for runs that start and finish
+  entirely between two polls, or finish while Orakle is down (reported once
+  on the first poll after restart). Events carry mechanical facts only
+  (plan, run start, state, failure detail, synthetic id `plan:last_run`) and
+  flow through the scheduler push channel → NotificationManager →
+  consolidation. Idle/error polls return an empty result, discarded by the
+  notification manager's emptiness filter — silence by construction. Noise
+  gate: `bureau.plan_runner.notify` = `always` (default) | `failure` |
+  `never`; suppressed events are still tracked, so toggling never replays
+  old runs. The `poll` action is deliberately absent from the skill's
+  advertised `Literal` — it is a framework-facing surface consumed by the
+  scheduler, which never reads annotations.
 
 ## Known gaps
 
-Outcome **push delivery into the conversation**, plan-level **cancel from a
-conversation**, and a uniform job record across plan runs and agent runs do
-not exist yet — see `docs/proposals/conductor-jobs-surface.md` for the staged
-design (job registry in Bureau → poll-on-turn trail delivery → cancel/jobs
-skill actions → Polaris panel).
+A **uniform job record** across plan runs and agent runs (Bureau-owned
+registry with list/get/cancel), a `jobs` listing skill action, the #18
+posture migration for the allowlist gate, and a Polaris jobs panel do not
+exist yet. Provenance for the completion watch is carried by
+`plan_status`/`current_run_id` for now; the registry becomes necessary the
+same day agent runs join the watch (background agent missions), since the
+conductor skill cannot watch Bureau's whole agent registry without spamming
+itself with conductor-step agents.

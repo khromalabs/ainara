@@ -44,14 +44,17 @@ itself stays deterministic.
 
 `run` is asynchronous and fast: Bureau accepts the trigger and the DAG runs in
 Bureau's own process, outside every Orakle skill timebox. The skill returns a
-receipt (`run_id`) — **nothing is delivered back into the conversation when
-the plan finishes.** Closure today is pull-only:
+receipt (`run_id`) — the turn ends there, and closure arrives later:
 
-- `action='status'` for per-plan state,
+- `action='status'` for per-plan state (including what a running plan is
+  executing right now);
+- `action='cancel'` to stop a running plan (same allowlist as `run`);
+- a scheduled completion watch polls Bureau's status and reports terminal
+  plan states through the notification pipeline, so finished runs reach the
+  user without anyone asking (`bureau.plan_runner.notify` gate);
 - Bureau's forensic report files under `<logging.directory>/bureau/reports/`.
 
-(Push delivery of job outcomes is a known framework gap — see
-`docs/proposals/conductor-jobs-surface.md`.)
+See `docs/architecture/bureau.md` for the full contracts.
 
 ## Enabling it
 
