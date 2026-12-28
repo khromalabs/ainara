@@ -44,8 +44,13 @@ body {
     left: 0;
     padding: 40px;
     box-sizing: border-box;
-    /* Add transitions for smooth changes */
-    transition: justify-content 0.6s ease-in-out, padding 0.6s ease-in-out;
+    /* Add transitions for smooth changes. Background is included: the
+     * ring (rgba 0.7) and document (rgba 0.15) backgrounds crossfade
+     * during the view morph instead of snapping — with the switch
+     * choreography's float-fade phase running before the window morph,
+     * a background snap against the still-static window read as an
+     * abrupt opacity jump. */
+    transition: justify-content 0.6s ease-in-out, padding 0.6s ease-in-out, background 0.6s ease-in-out;
     overflow: hidden; /* Hide overflowing content during animation */
 }
 
