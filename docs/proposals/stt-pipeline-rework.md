@@ -543,6 +543,16 @@ Regressions stay bisectable.
     plausible, 20 content-changing fixes, 0 inventions (8/8 clean
     controls content-preserved), 0 guard trips, 0 language swaps.
     Semantic pairs reviewed by hand. Next: socket wiring.
+  - **Socket wiring SHIPPED** (2026-12-28): turn_end spawns the pass in
+    a daemon thread (standalone completion — never ChatManager, which
+    would answer the user); LiteLLM with bounded request_timeout and
+    optional model override; corrector cached per connection; guard +
+    identity skip; new `{type:"corrected", text, turn}` frame keyed by
+    a monotonic turn id. Client: VoiceSession emits `corrected`; com-ring
+    relays on turn match; the composer swaps the corrected text in place
+    only while the draft still holds the raw turn verbatim (edits,
+    clears and sends are never overwritten). E2E verified: real
+    homophone fix delivered live (Ajo→Ojo).
 
 ### Phase D — Reliable wake word
 
