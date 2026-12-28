@@ -1531,6 +1531,30 @@ class ComRing extends BaseComponent {
         }
 
         if (text && text.trim()) {
+            if (this.turnPhrasesStreamed) {
+                // Phase B: the phrases already live in the draft —
+                // re-routing result.text here would duplicate them. Only
+                // the turn-level send decision remains (review modes).
+                this.turnPhrasesStreamed = false;
+                const streamedSetting = this.config.get('stt.review', 'on');
+                const autoSend =
+                    streamedSetting === 'off' ||
+                    (streamedSetting === 'auto' &&
+                     !this.turnDraftOccupiedAtStart &&
+                     !this.shouldReview(text, confidence));
+                if (autoSend) {
+                    await this.queueOrProcessUserMessage(text);
+                    // The draft WAS the accumulator: the turn went out,
+                    // so clear it (the same discard the ✕ performs). The
+                    // review paths ('on', occupied-draft 'auto') leave it
+                    // in the input untouched.
+                    ipcRenderer.send('exit-typing-mode');
+                }
+                this.state.isAwaitingResponse = false;
+                if (!this.fsm.isIdle()) this.fsm.toIdle();
+                this.circle.classList.remove('awaiting');
+                return;
+            }
             // A3b accumulator routing (stt-pipeline-rework §5.3): dictation
             // reaches the composer through its own channel and APPENDS into
             // the draft — typing-key-pressed keeps serving only actual
@@ -1559,6 +1583,23 @@ class ComRing extends BaseComponent {
             this.state.isAwaitingResponse = false;
             this.circle.classList.remove('awaiting');
         }
+    }
+
+    /**
+     * Phase B (stt-pipeline-rework §5.2): a phrase closed by the
+     * server-side Silero endpointing lands in the draft IMMEDIATELY —
+     * the input visibly fills while the user keeps talking. The FSM
+     * stays in LISTENING (the turn is still open, PTT held); only the
+     * turn summary (transcription frame) settles it and runs the
+     * review/send decision.
+     */
+    _handleLivePhrase(msg) {
+        if (this.ignoreIncomingEvents) return;
+        const text = ((msg && msg.text) || '').trim();
+        if (!text) return;
+        this.turnPhrasesStreamed = true;
+        ipcRenderer.send('stt-phrase', text);
+        ipcRenderer.send('focus-chat-display');
     }
 
     /**
@@ -1696,6 +1737,8 @@ class ComRing extends BaseComponent {
                     `fsm=${this.fsm.state} typing=${this.fsm.typingMode} wizard=${this.wizardActive}`);
             }
         });
+
+        vs.on('phrase', (msg) => this._handleLivePhrase(msg));
 
         vs.on('transcription', (result) => this._handleTranscriptionResult(result));
 
@@ -1851,6 +1894,12 @@ class ComRing extends BaseComponent {
                     || await this.voiceSession.waitReady(700);
                 if (ready) {
                     console.log('Recording via voice transport (/audio)');
+                    // Phase B per-turn state: whether phrases stream live
+                    // into the draft, and whether the draft was occupied
+                    // BEFORE the turn (the 'auto' review decision needs
+                    // the pre-turn answer, not the end-state).
+                    this.turnPhrasesStreamed = false;
+                    this.turnDraftOccupiedAtStart = await this._draftOccupied();
                     this.voiceSession.setMode('dictation');
                     this.voiceSession.turnStart();
                 } else {

@@ -196,6 +196,8 @@ class VoiceSession {
             }
             if (msg.type === 'wakeword') {
                 this.emit('wakeword', msg);
+            } else if (msg.type === 'phrase') {
+                this.emit('phrase', msg);
             } else if (msg.type === 'transcription') {
                 this.emit('transcription', msg);
             } else if (msg.type === 'error') {
