@@ -146,6 +146,10 @@ def install_python_deps(venv_dir: str) -> None:
         [python, "-m", "pip", "install", "-e", "."],
         "Installing the ainara package in editable mode",
     )
+    run_step(
+        [python, "-m", "playwright", "install", "chromium"],
+        "Downloading the Playwright Chromium browser (~170 MB)",
+    )
     # Record the requirements digest so the startup requirements guard
     # (ainara/framework/requirements_guard.py) does not re-install on
     # first service start. Keep the file name in sync with DIGEST_FILE.

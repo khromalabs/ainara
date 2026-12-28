@@ -24,9 +24,11 @@ not transfer across clones). This module closes the gap at the only
 point every startup path shares: service startup.
 
 ``ensure_requirements()`` compares a digest of the checkout's
-``requirements.txt`` against one stored in the running virtualenv; on
+``requirements.txt`` against one stored in the virtualenv; on
 mismatch (first start after a dependency bump) it runs
-``pip install -r requirements.txt`` once, records the digest, and only
+``pip install -r requirements.txt`` once, ensures the Playwright
+Chromium browser binaries are downloaded (the browser is a separate
+artifact pip knows nothing about), records the digest, and only
 then lets startup continue. When the digests match the whole check
 costs one stat and one small-file hash.
 
@@ -55,6 +57,7 @@ screen for many minutes.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -183,7 +186,19 @@ def _wait_for_new_digest(
     _log("timed out waiting for a concurrent dependency install")
 
 
-def _install(requirements: Path) -> None:
+def _install_timeout_seconds() -> int:
+    try:
+        return int(
+            os.environ.get(
+                "AINARA_REQUIREMENTS_INSTALL_TIMEOUT",
+                PIP_INSTALL_TIMEOUT_SECONDS,
+            )
+        )
+    except ValueError:
+        return PIP_INSTALL_TIMEOUT_SECONDS
+
+
+def _install(requirements: Path, install_timeout: int) -> None:
     _log(
         "requirements.txt changed since the last install; running"
         " pip install (this may take a while on the first start after a"
@@ -191,16 +206,6 @@ def _install(requirements: Path) -> None:
     )
     result = None
     timed_out = False
-    install_timeout = PIP_INSTALL_TIMEOUT_SECONDS
-    try:
-        install_timeout = int(
-            os.environ.get(
-                "AINARA_REQUIREMENTS_INSTALL_TIMEOUT",
-                PIP_INSTALL_TIMEOUT_SECONDS,
-            )
-        )
-    except ValueError:
-        pass
     try:
         with _ProgressHeartbeat(
             "installing updated Python dependencies"
@@ -228,6 +233,54 @@ def _install(requirements: Path) -> None:
             "pip install FAILED; starting anyway (a missing-module error"
             " below names the real gap), the next start will retry"
         )
+
+
+def _install_playwright_browser(install_timeout: int) -> bool:
+    """Ensure the Playwright Chromium browser binaries are downloaded.
+
+    The playwright *package* is pinned in requirements.txt and handled
+    by ``_install()``, but the browser binaries are a separate, larger
+    download that pip knows nothing about (fresh installs get it from
+    bootstrap; existing installs from here, on the digest-mismatch
+    start that pulls the package). Idempotent: playwright itself is a
+    fast no-op when the browser is already present.
+
+    Returns True when the browser is available (or when the playwright
+    package is absent, because pip failed and the real ImportError will
+    name it). False means fail-open: the digest is not recorded so the
+    next start retries, and the webpage skill surfaces an actionable
+    error until the browser lands.
+    """
+    if importlib.util.find_spec("playwright") is None:
+        return True
+    _log("ensuring the Playwright Chromium browser is downloaded")
+    try:
+        with _ProgressHeartbeat(
+            "downloading the Playwright Chromium browser"
+        ):
+            result = subprocess.run(
+                [
+                    sys.executable, "-m", "playwright", "install",
+                    "chromium",
+                ],
+                check=False,
+                timeout=install_timeout,
+            )
+    except subprocess.TimeoutExpired:
+        _log(
+            f"playwright browser download timed out after"
+            f" {install_timeout}s; continuing anyway (fail-open), the"
+            " next start will retry"
+        )
+        return False
+    if result.returncode != 0:
+        _log(
+            "playwright browser download FAILED; starting anyway"
+            " (fail-open, the webpage skill reports the gap), the next"
+            " start will retry"
+        )
+        return False
+    return True
 
 
 def ensure_requirements() -> None:
@@ -271,7 +324,16 @@ def _ensure_requirements_inner() -> None:
         return
 
     try:
-        _install(requirements)
-        _write_digest(digest_path, current)
+        install_timeout = _install_timeout_seconds()
+        _install(requirements, install_timeout)
+        if _install_playwright_browser(install_timeout):
+            _write_digest(digest_path, current)
+        else:
+            # Fail-open, but do not record the digest: the next start
+            # re-runs the (idempotent) sync until the browser lands.
+            _log(
+                "digest not recorded so the browser download is retried"
+                " on the next start"
+            )
     finally:
         lock_path.unlink(missing_ok=True)

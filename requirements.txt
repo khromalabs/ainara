@@ -459,6 +459,8 @@ pillow==11.3.0
     # via
     #   fastembed
     #   matplotlib
+playwright==1.66.1
+    # via -r requirements.in
 pluggy==1.6.0
     # via pytest
 posthog==7.9.12

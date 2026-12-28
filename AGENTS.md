@@ -266,7 +266,7 @@ orakle: vertical search types are engine-exclusive
 
 ## Installing Python+Node Dependencies
 
-One-shot, idempotent bootstrap (creates `.venv`, installs Python + Node deps, downloads the Kokoro TTS model files into `resources/tts/models/` (~354 MB; see `scripts/fetch_models.py`), installs `ainara` in editable mode; safe to re-run):
+One-shot, idempotent bootstrap (creates `.venv`, installs Python + Node deps, downloads the Kokoro TTS model files into `resources/tts/models/` (~354 MB; see `scripts/fetch_models.py`) and the Playwright Chromium browser (~170 MB, used by the webpage skill for JS rendering), installs `ainara` in editable mode; safe to re-run):
 
 ```bash
 npm run setup                 # cross-platform (Linux/macOS/Windows)
@@ -291,12 +291,16 @@ automatically on the next service start: the requirements guard
 (`ainara/framework/requirements_guard.py`, invoked from
 `ainara/framework/__init__.py`) compares a digest of
 `requirements.txt` against one recorded in the venv and runs
-`pip install -r requirements.txt` once on mismatch, serialized by a
+`pip install -r requirements.txt` once on mismatch, followed by a
+Playwright Chromium browser download (the browser binaries are a
+separate artifact pip does not manage), serialized by a
 venv-level lock file (Polaris spawns orakle/pybridge/bureau in
 parallel). Bootstrap records the digest at install time. Escape
 hatch: `AINARA_SKIP_REQUIREMENTS_GUARD=1`. Fail-open: if pip fails,
 startup continues and the real ImportError names the missing
-package; the next start retries.
+package; the next start retries. If the browser download fails the
+digest is not recorded either, so it retries on the next start and
+the webpage skill surfaces an actionable error meanwhile.
 
 ## Running the Frontend (Polaris)
 

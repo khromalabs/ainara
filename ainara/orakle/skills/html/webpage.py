@@ -17,21 +17,16 @@
 # Lesser General Public License for more details.
 
 
+import asyncio
 import logging
 from typing import Annotated, Any, Dict, Literal
 
 import trafilatura
 import validators
 from ainara.framework.skill import Skill
+from playwright.async_api import async_playwright
 
 logger = logging.getLogger(__name__)
-
-try:
-    from playwright.async_api import async_playwright
-
-    PLAYWRIGHT_AVAILABLE = True
-except ImportError:
-    PLAYWRIGHT_AVAILABLE = False
 
 
 class HtmlWebpage(Skill):
@@ -59,11 +54,13 @@ class HtmlWebpage(Skill):
         ] = "html",
         render_js: Annotated[
             bool,
-            "Whether to use a headless browser to render JavaScript. Set to"
-            " True for Single Page Applications (SPAs), sites with dynamically"
-            " loaded content, or when the default extraction returns"
-            " insufficient content. Default False uses fast static HTML"
-            " extraction. True is slower but handles JS-heavy sites.",
+            "Whether to render the page with the bundled headless Chromium"
+            " (Playwright). Set to True for Single Page Applications (SPAs),"
+            " sites with dynamically loaded content, or pages that block"
+            " static fetches (bot walls, consent screens). True is slower"
+            " (tens of seconds) but handles JavaScript-heavy sites; False"
+            " uses fast static HTML extraction, which fails on pages that"
+            " require JavaScript or refuse non-browser clients.",
         ] = False,
     ) -> Dict[str, Any]:
         """Downloads the text of a website or webpage represented by a URL"""
@@ -88,10 +85,25 @@ class HtmlWebpage(Skill):
 
         # Download and extract content
         try:
-            if render_js and PLAYWRIGHT_AVAILABLE:
-                # Use playwright for JS-rendered content
+            if render_js:
+                # Use the bundled headless Chromium for JS-rendered content
                 async with async_playwright() as p:
-                    browser = await p.chromium.launch(headless=True)
+                    try:
+                        browser = await p.chromium.launch(headless=True)
+                    except Exception as e:
+                        # Missing browser binaries surface as a launch-time
+                        # error; give the caller an actionable hint instead
+                        # of a bare traceback
+                        if "Executable doesn't exist" in str(e):
+                            return {
+                                "error": (
+                                    "The bundled Chromium browser is not"
+                                    " installed; JavaScript rendering is"
+                                    " unavailable. Run 'playwright install"
+                                    " chromium' to enable it."
+                                )
+                            }
+                        raise
                     page = await browser.new_page()
                     await page.goto(
                         url, wait_until="networkidle", timeout=20000
@@ -104,20 +116,20 @@ class HtmlWebpage(Skill):
 
                     await browser.close()
             else:
-                if render_js:
-                    logger.warning(
-                        "render_js required but no PLAYWRIGHT_AVAILABLE"
-                    )
-                # Use trafilatura for fast static extraction
-                downloaded = trafilatura.fetch_url(url)
+                # Fast static extraction (trafilatura); both calls block, so
+                # keep them out of the event loop
+                downloaded = await asyncio.to_thread(trafilatura.fetch_url, url)
                 if not downloaded:
                     return {"error": f"Failed to download content from {url}"}
 
                 if format == "html":
                     output = downloaded
                 else:
-                    output = trafilatura.extract(
-                        downloaded, include_comments=False, include_tables=True
+                    output = await asyncio.to_thread(
+                        trafilatura.extract,
+                        downloaded,
+                        include_comments=False,
+                        include_tables=True,
                     )
                     if not output:
                         return {

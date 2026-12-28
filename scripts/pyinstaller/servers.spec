@@ -256,6 +256,14 @@ common_imports = [
     'newsapi_python',
     'tweepy',
     'trafilatura',
+    # TODO(playwright-bundling): playwright is a pinned dependency
+    # (webpage skill JS rendering) but PyInstaller cannot bundle it as-is:
+    # it needs its Node.js driver directory (playwright/driver/) shipped
+    # as package data plus the Chromium binaries downloaded at install
+    # time (`playwright install chromium`). Packaged builds degrade to
+    # static extraction and render_js=True returns the structured
+    # "browser not installed" error until this is wired up. Resume when
+    # bundle releases are planned.
 
     # Text processing
     'lxml_html_clean',
