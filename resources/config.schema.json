@@ -815,6 +815,14 @@
             "type": "object",
             "properties": {
                 "language": {"type": "string"},
+                "streaming": {
+                    "type": "object",
+                    "description": "Phrase-streaming endpointing over the unified audio socket (stt-pipeline-rework Phase B).",
+                    "properties": {
+                        "min_silence_ms": {"type": "integer", "minimum": 200, "maximum": 2000, "description": "Silence window that closes a dictation phrase (proposal recommends 500-700ms)."},
+                        "max_turn_seconds": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "Duration cap for a dictation turn (resource guard)."}
+                    }
+                },
                 "selected_module": {"type": "string", "enum": ["faster_whisper", "whisper"]},
                 "modules": {
                     "type": "object",

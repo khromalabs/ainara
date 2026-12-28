@@ -74,6 +74,7 @@ from ainara.framework.vault import (
 from ainara.framework.vault.keystore import KeystoreProvider
 from ainara.framework.vault.wallet import WalletKeyDerivation
 from ainara.framework.stt.faster_whisper import FasterWhisperSTT
+from ainara.framework.stt.silero_stream import PhraseSegmenter, SileroStreamVAD
 from ainara.framework.stt.whisper import WhisperSTT
 from ainara.framework.tts import create_tts_backend
 from ainara.framework.utils import check_embedding_model, setup_embedding_model
@@ -1194,8 +1195,18 @@ def create_app():
     # ------------------------------------------------------------------
 
     # Duration cap for dictation turns transported over the socket:
-    # resource guard, mirrors the client-side and legacy-path caps
-    AUDIO_TURN_MAX_SECONDS = 600
+    # resource guard, mirrors the client-side and legacy-path caps.
+    # Phrase endpointing constants (stt-pipeline-rework §5.2/§7, Phase B):
+    # Silero threshold 0.4, silence window 500-700ms (user-tunable),
+    # minimum speech 250ms so breath noises never close a phrase, 40ms
+    # trailing pad, and a 30s phrase ceiling so constant noise can never
+    # grow an unbounded transcription.
+    AUDIO_TURN_MAX_SECONDS = config.get("stt.streaming.max_turn_seconds", 600)
+    VAD_SPEECH_THRESHOLD = 0.4
+    VAD_MIN_SILENCE_MS = config.get("stt.streaming.min_silence_ms", 600)
+    VAD_MIN_SPEECH_MS = 250
+    VAD_SPEECH_PAD_MS = 40
+    VAD_MAX_PHRASE_S = 30
 
     def _make_ww_probe():
         """[WakeWordProbe] opt-in diagnostics for the unified audio socket
@@ -1261,10 +1272,12 @@ def create_app():
           {"type": "error", "message"}
 
         Wake word frames stream continuously; dictation frames are only
-        meaningful between turn_start/turn_end. Streaming per-phrase
-        transcription (Silero endpointing) is Phase B — A2 transcribes
-        once per turn via transcribe_pcm(), which replaces the webm →
-        ffmpeg → wav file chain end to end.
+        meaningful between turn_start/turn_end. Phase B (§5.2): Silero
+        endpointing closes phrases WHILE the user talks — each closed
+        phrase is transcribed greedily (beam_size=1) immediately and sent
+        back as a {"type": "phrase"} frame; the turn summary (weakest-link
+        confidence) still arrives as {"type": "transcription"} on turn_end
+        so the client's review modes keep their turn-level meaning.
         """
         logger.info("Unified audio socket connected")
 
@@ -1272,10 +1285,12 @@ def create_app():
             "capture_rate": None,
             "resampler": None,
             "mode": "off",
-            "turn_buf": [],
-            "turn_samples": 0,
             "turn_started": 0.0,
             "cooldown_until": 0.0,
+            # Phrase streaming (dictation branch, Phase B)
+            "vad": None,
+            "segmenter": None,
+            "phrases": [],  # (text, confidence) turn summary
         }
         ww_probe_note, ww_probe_dump = _make_ww_probe()
 
@@ -1295,6 +1310,16 @@ def create_app():
             if resampler is None:
                 return pcm
             return resampler.resample_chunk(pcm)
+
+        def shared_vad():
+            """Process-wide Silero sessions (the expensive, stateless
+            part); per-connection streams clone them via from_shared().
+            onnxruntime sessions support concurrent run() calls, so
+            simultaneous connections sharing them is safe."""
+            if not hasattr(app, "silero_vad_base"):
+                app.silero_vad_base = SileroStreamVAD()
+                logger.info("Silero streaming VAD loaded (Phase B endpointing)")
+            return app.silero_vad_base
 
         def process_wakeword(pcm_16k: "np.ndarray"):
             """Feed the wake word detector and send a detection frame on
@@ -1344,57 +1369,71 @@ def create_app():
                     break
 
         def finish_turn():
-            """Close the dictation turn: concatenate buffered PCM and
-            transcribe via the single inference entry point."""
-            pcm_16k = (
-                np.concatenate(state["turn_buf"])
-                if state["turn_buf"] else np.zeros(0, dtype=np.float32)
-            )
-            state["turn_buf"] = []
-            state["turn_samples"] = 0
-            duration = len(pcm_16k) / 16000.0
-            logger.info(
-                f"Audio socket turn closed: {duration:.1f}s of speech"
-            )
-            if duration < 0.05:
-                # Nothing captured (e.g. released during audio init)
+            """Close the dictation turn: flush the phrase in progress,
+            then send the turn summary (concatenated text, weakest-link
+            confidence) so the client's review modes keep their
+            turn-level meaning."""
+            if state["segmenter"]:
+                state["segmenter"].close()
+            state["turn_started"] = 0.0
+            phrases, state["phrases"] = state["phrases"], []
+            text = " ".join(t for t, _ in phrases)
+            confidence = min(c for _, c in phrases) if phrases else 0.0
+            try:
                 ws.send(json.dumps({
                     "type": "transcription",
-                    "text": "", "confidence": 0.0, "language": None,
+                    "text": text, "confidence": confidence,
+                    "language": None,
                 }))
-                return
-            if not isinstance(stt, FasterWhisperSTT):
-                # Streaming is faster_whisper-only initially (proposal §9.4):
-                # the remote module keeps the legacy batch path; the client
-                # degrades to its frozen MediaRecorder fallback
-                ws.send(json.dumps({
-                    "type": "error",
-                    "message": (
-                        "stt.selected_module is not faster_whisper: the "
-                        "streaming transport only supports it for now"
-                    ),
-                }))
-                return
+            except Exception:
+                pass
+
+        def transcribe_phrase(pcm: "np.ndarray") -> None:
+            """Greedy per-phrase transcription (§5.2: beam_size=1 on CPU
+            is cheap enough to keep up conversationally). Runs
+            synchronously in the receive loop: frames arriving during a
+            decode are buffered by the socket and processed right after,
+            order preserved."""
+            duration = pcm.size / 16000.0
             try:
                 t0 = time.time()
-                result = stt.transcribe_pcm(pcm_16k)
+                result = stt.transcribe_pcm(pcm, beam_size=1)
+                text = (result.get("text") or "").strip()
+                confidence = float(result.get("confidence") or 0.0)
                 logger.info(
-                    f"Audio socket transcription in {time.time() - t0:.2f}s"
+                    f"Audio socket phrase: {duration:.1f}s -> "
+                    f"{time.time() - t0:.2f}s conf={confidence:.2f} "
+                    f"text={text[:60]!r}"
                 )
-                ws.send(json.dumps({
-                    "type": "transcription",
-                    "text": result.get("text", ""),
-                    "confidence": result.get("confidence", 0.0),
-                    "language": result.get("language"),
-                }))
             except Exception as e:
-                logger.error(f"Audio socket transcription failed: {e}")
-                try:
-                    ws.send(json.dumps({
-                        "type": "error", "message": str(e),
-                    }))
-                except Exception:
-                    pass
+                logger.error(f"Audio socket phrase transcription failed: {e}")
+                return
+            if not text:
+                return
+            state["phrases"].append((text, confidence))
+            try:
+                ws.send(json.dumps({
+                    "type": "phrase",
+                    "text": text, "confidence": confidence,
+                }))
+            except Exception:
+                pass
+
+        def arm_segmenter():
+            """Fresh VAD state + phrase machine per turn: stale speech
+            dynamics from a previous turn must never bleed into
+            endpointing here."""
+            if state["vad"] is None:
+                state["vad"] = SileroStreamVAD.from_shared(shared_vad())
+            state["vad"].reset()
+            state["segmenter"] = PhraseSegmenter(
+                state["vad"], transcribe_phrase,
+                threshold=VAD_SPEECH_THRESHOLD,
+                min_silence_ms=VAD_MIN_SILENCE_MS,
+                min_speech_ms=VAD_MIN_SPEECH_MS,
+                speech_pad_ms=VAD_SPEECH_PAD_MS,
+                max_phrase_s=VAD_MAX_PHRASE_S,
+            )
 
         def handle_control(frame: str):
             try:
@@ -1419,9 +1458,26 @@ def create_app():
                         f"Audio socket: unknown mode {value!r} ignored"
                     )
             elif mtype == "turn_start":
-                state["turn_buf"] = []
-                state["turn_samples"] = 0
+                if not isinstance(stt, FasterWhisperSTT):
+                    # Streaming is faster_whisper-only initially (§9.4):
+                    # the remote module keeps the legacy batch path; the
+                    # client degrades to its frozen MediaRecorder fallback
+                    try:
+                        ws.send(json.dumps({
+                            "type": "error",
+                            "message": (
+                                "stt.selected_module is not faster_whisper: "
+                                "the streaming transport only supports it "
+                                "for now"
+                            ),
+                        }))
+                    except Exception:
+                        pass
+                    return
                 state["turn_started"] = time.time()
+                state["phrases"] = []
+                arm_segmenter()
+                logger.info("Audio socket dictation turn started")
             elif mtype == "turn_end":
                 finish_turn()
             else:
@@ -1449,10 +1505,9 @@ def create_app():
                 ):
                     return  # duration cap: keep the connection, drop audio
                 if pcm_16k.size:
-                    state["turn_buf"].append(
-                        np.asarray(pcm_16k, dtype=np.float32)
-                    )
-                    state["turn_samples"] += pcm_16k.size
+                    if state["segmenter"] is None:
+                        arm_segmenter()
+                    state["segmenter"].feed_audio(pcm_16k)
             # mode 'off': discard (client should not be sending)
 
         try:

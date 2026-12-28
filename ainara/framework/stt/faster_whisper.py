@@ -487,14 +487,18 @@ class FasterWhisperSTT(STTBackend):
     # PCM stream) decodes to float32 mono @16kHz and lands here.
     SAMPLE_RATE = 16000
 
-    def transcribe_pcm(self, pcm: np.ndarray) -> Dict[str, Any]:
+    def transcribe_pcm(self, pcm: np.ndarray, beam_size: int = None) -> Dict[str, Any]:
         """Transcribe raw PCM audio (numpy, float32 mono @16kHz).
 
         The single inference entry point of the module (stt-pipeline-rework
         A1): the batch path decodes files to PCM server-side and funnels
-        here; the streaming path (Phase A2+) will post PCM directly.
+        here; the streaming path posts PCM directly.
         faster-whisper accepts numpy float32 @16k natively, so no
         intermediate file is ever needed.
+
+        `beam_size` overrides the configured beam for one call — the
+        phrase-streaming path passes 1 (greedy per phrase, proposal §5.2:
+        cheap enough to keep up conversationally).
 
         Returns the standard structured result:
         {"text", "confidence", "language"}.
@@ -527,7 +531,7 @@ class FasterWhisperSTT(STTBackend):
             # Transcribe the PCM array with the optimized parameters
             segments, info = self.model.transcribe(
                 pcm,
-                beam_size=self.beam_size,
+                beam_size=beam_size if beam_size else self.beam_size,
                 best_of=self.best_of,
                 patience=self.patience,
                 length_penalty=self.length_penalty,
