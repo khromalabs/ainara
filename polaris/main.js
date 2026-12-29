@@ -868,7 +868,72 @@ async function appCreateTray() {
         Logger.info('appCreateTray: Context menu set.');
 
         // A 'click' event now reliably corresponds to a left-click on all platforms.
+        // Pointer hold-to-talk (ring-press-pointer-grammar.md): holding the
+        // tray icon is the pointer twin of F1's dual role — summon when
+        // hidden AND talk, in one beat. Click keeps toggling. Press/hold
+        // disambiguation is temporal (TRAY_HOLD_THRESHOLD_MS); after a
+        // recognized hold the click the shell delivers on release is
+        // swallowed. Release edge: the OS mouse watch polls 'MouseLeft'
+        // (ptt-start arms it via trigger-key-press -> startRecording),
+        // the same path F1 uses. Platform note: mouse-down/mouse-up only
+        // fire on Windows/macOS — on Linux tray protocols (AppIndicator)
+        // expose no press events and the gesture is inert by design.
+        const TRAY_HOLD_THRESHOLD_MS = 300;
+        const TrayKeyState = require('./framework/key-state');
+        let trayHoldCandidate = null; // { timer } while below threshold
+        let suppressTrayClick = false;
+
+        tray.on('mouse-down', () => {
+            if (wizardActive) return;
+            if (trayHoldCandidate) return; // already pending
+            trayHoldCandidate = {
+                timer: setTimeout(() => {
+                    if (!trayHoldCandidate) return;
+                    trayHoldCandidate = null;
+                    // Button disambiguation: 'mouse-down' carries no
+                    // button info and the hold is a LEFT-button gesture
+                    // (click = left toggle). If the left button is not
+                    // physically down now, the press was the right one
+                    // (context menu) — release the candidate. No OS
+                    // backend -> no hold, degrades to click-only.
+                    if (TrayKeyState.isDown('MouseLeft') !== true) return;
+                    suppressTrayClick = true;
+                    Logger.info('Tray hold recognized: summon + push-to-talk');
+                    const comRing = windowManager.getWindow('comRing');
+                    if (comRing && !comRing.isVisible()) {
+                        // Summon is inherent in listening: bring the UI
+                        // up first, then start the capture (the ring
+                        // fades in while the accumulator buffers).
+                        windowManager.showAll(true);
+                    }
+                    if (comRing) {
+                        // Same relay F1 uses: the renderer handles
+                        // typing-mode (dictate into draft) and the FSM
+                        // admission uniformly.
+                        comRing.window.webContents.send(
+                            'trigger-key-press', 'MouseLeft'
+                        );
+                    }
+                }, TRAY_HOLD_THRESHOLD_MS),
+            };
+        });
+
+        tray.on('mouse-up', () => {
+            // Release below threshold: let the native click toggle happen.
+            // Above threshold: the recording's release edge belongs to the
+            // OS mouse watch — nothing to do here.
+            if (trayHoldCandidate) {
+                clearTimeout(trayHoldCandidate.timer);
+                trayHoldCandidate = null;
+            }
+        });
+
         tray.on('click', () => {
+            if (suppressTrayClick) {
+                suppressTrayClick = false;
+                Logger.info('Tray click suppressed (hold-to-talk release).');
+                return;
+            }
             Logger.info('Tray clicked.');
             if (wizardActive) {
                 Logger.info('Wizard active, skipping visibility toggle');

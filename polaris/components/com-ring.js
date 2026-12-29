@@ -137,6 +137,14 @@ class ComRing extends BaseComponent {
             // #19 item 3: hold-Esc silence gesture — stops TTS playback
             // and karaoke display for the rest of the exchange.
             this.escapeHoldTimer = null;
+            // Ring pointer grammar (ring-press-pointer-grammar.md):
+            // hold-to-talk / click-to-type on the ring graphic. ringPress
+            // tracks an in-flight pointer press { downAt }; the discard
+            // flag swallows the transcription of a mic blip that turns
+            // out to be a click (input summon). Release edge: the OS
+            // mouse watch polls 'MouseLeft' via ptt-start, same as F1.
+            this.ringPress = null;
+            this.ringClickDiscard = false;
             // #19 item 3: gate closed while the exchange is silenced —
             // streamed chunks are ignored until 'completed' resets it.
             this.exchangeSilenced = false;
@@ -1152,6 +1160,130 @@ class ComRing extends BaseComponent {
             }
         });
 
+        // ------------------------------------------------------------------
+        // Ring pointer grammar (ring-press-pointer-grammar.md)
+        // ------------------------------------------------------------------
+        // One verb — press the ring to talk — plus its companions:
+        //   hold          talk (PTT, capture starts NOW)
+        //   click         summon the typing input
+        //   right-click   the Escape twin (in-flight: mute/stop; idle: leave)
+        //   corner toggle history (the Tab twin, separate element below)
+        // All DOM-level, all platforms; the release edge rides the OS
+        // mouse watch (startPTTKeyWatch polls 'MouseLeft' once ptt-start
+        // carries it) exactly as F1's does.
+        const RING_CLICK_MAX_MS = 150; // release below = click (summon input)
+
+        this.ringTipEl = this.shadowRoot.querySelector('.ring-tip');
+        const showRingTip = (text) => {
+            if (!this.ringTipEl || this.state.isRecording) return;
+            this.ringTipEl.textContent = text;
+            this.ringTipEl.classList.add('visible');
+        };
+        const hideRingTip = () => {
+            if (this.ringTipEl) this.ringTipEl.classList.remove('visible');
+        };
+
+        this.circle.addEventListener('mouseenter', () => {
+            showRingTip('Hold to talk · click or press any key to type');
+            // Soft hover glow: the ring answers the hand before the
+            // press. Gated to idle — the inner circle's inline opacity
+            // IS the volume visualizer while recording, and the loop
+            // must own it then.
+            if (!this.state.isRecording) {
+                this.innerCircle.style.opacity = '0.18';
+            }
+        });
+        this.circle.addEventListener('mouseleave', () => {
+            hideRingTip();
+            if (!this.state.isRecording) {
+                this.innerCircle.style.opacity = '0';
+            }
+        });
+
+        // Left press: capture starts immediately (the instant visual wake
+        // IS the feedback — an accidental press is self-evident and its
+        // fast release discards silently). setPointerCapture keeps the
+        // release edge ours even if the pointer leaves the element.
+        // Synchronous before any await: startRecording sets isRecording
+        // and sends ptt-start before its first await (set-state-before-
+        // await), so a fast release cannot slip through the gap.
+        this.circle.addEventListener('pointerdown', (event) => {
+            if (event.button === 2) {
+                this._onRingRightPress(event);
+                return;
+            }
+            if (event.button !== 0) return;
+            if (this.state.isRecording ||
+                this.ringContainer.classList.contains('composer-active')) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            try {
+                this.circle.setPointerCapture(event.pointerId);
+            } catch { /* capture is best-effort; the watch covers release */ }
+            hideRingTip();
+            this.ringPress = { downAt: Date.now() };
+            this.startRecording('ptt', { key: 'MouseLeft' });
+        });
+
+        this.circle.addEventListener('pointerup', async (event) => {
+            if (event.button === 2) {
+                // Right release cancels a pending Escape-hold (the exact
+                // mirror of the Escape keyup path).
+                this.clearEscapeHold();
+                return;
+            }
+            if (!this.ringPress) return;
+            const heldMs = Date.now() - this.ringPress.downAt;
+            this.ringPress = null;
+            if (heldMs < RING_CLICK_MAX_MS) {
+                // Click: summon the typing input; the mic blip is
+                // discarded deterministically (ringClickDiscard in the
+                // transcription handler) — never an accidental send.
+                console.log('Ring pointer: click - summoning typing input');
+                this.ringClickDiscard = true;
+                if (this.state.isRecording) this.stopRecording();
+                this.state.isAwaitingResponse = false;
+                this.circle.classList.remove('awaiting');
+                this.clearTranscribingHint();
+                await this.openComposerWithText('');
+            } else if (this.state.isRecording) {
+                this.stopRecording();
+            }
+        });
+
+        this.circle.addEventListener('pointercancel', () => {
+            // Drag interference or capture loss: release-without-click —
+            // end any capture the press started, never summon.
+            this.ringPress = null;
+            if (this.state.isRecording) this.stopRecording();
+        });
+
+        // The default context menu would fight the right-click verb.
+        this.circle.addEventListener('contextmenu', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+        });
+
+        // Corner toggle: the Tab twin, pointer edition. handleTabSwitch is
+        // the exact surface-switch contract Tab uses (ring -> history,
+        // history -> ring); the toggle only intercepts in ring/history
+        // view (CSS hides it everywhere else).
+        const historyToggle = this.shadowRoot.querySelector('.ring-history-toggle');
+        if (historyToggle) {
+            historyToggle.addEventListener('mouseenter', () => {
+                showRingTip('Chat history (Tab)');
+            });
+            historyToggle.addEventListener('mouseleave', hideRingTip);
+            historyToggle.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                hideRingTip();
+                await this.handleTabSwitch();
+            });
+        }
+
         console.log('ComRing: Event listeners initialized');
         console.log('ComRing: Sending ready confirmation to main process');
         ipcRenderer.send('com-ring-ready');
@@ -1394,6 +1526,47 @@ class ComRing extends BaseComponent {
         }
     }
 
+    /**
+     * Ring pointer grammar: right-press on the ring is the Escape twin —
+     * identical semantics, pointer edition. Press carries the same
+     * branches as the Escape keydown (consent dismiss / filter clear /
+     * view switch in document view; mute/stop during an exchange; leave
+     * when idle); release mirrors the Escape keyup (clearEscapeHold).
+     * Pointer events have no auto-repeat, so the event.repeat guards are
+     * naturally satisfied.
+     */
+    _onRingRightPress(event) {
+        if (this.currentView === 'document') {
+            if (
+                this.state.isProcessingLLM ||
+                this.isProcessingMessage ||
+                this.messageQueue.length > 0
+            ) {
+                this.onEscapeDuringExchange(event);
+                return;
+            }
+            // A pending consent offer (#26) dies first, then the file
+            // browser two-staged Esc — the exact keydown branch order.
+            if (this.documentView.dismissPendingConsent()) return;
+            if (this.documentView.clearBrowserFilters()) return;
+            console.log('Ring right-press: switching back to ring view (Escape twin)');
+            this.switchToRingView();
+            return;
+        }
+        if (
+            this.state.isProcessingLLM ||
+            this.isProcessingMessage ||
+            this.messageQueue.length > 0
+        ) {
+            this.onEscapeDuringExchange(event);
+            ipcRenderer.send('com-ring-focus');
+            return;
+        }
+        console.log('Ring right-press: hide-window-all (Escape twin)');
+        this.ignoreIncomingEvents = true;
+        ipcRenderer.send('hide-window-all');
+    }
+
     // #19 item 3: hold-Esc action — silence the exchange. TTS playback
     // and karaoke display stop for the rest of the answer; generation
     // continues and the complete, unmarked answer lands in the record at
@@ -1522,6 +1695,17 @@ class ComRing extends BaseComponent {
     // Shared result routing for every STT path (voice transport event,
     // frozen MediaRecorder fallback, whisper remote module callback)
     async _handleTranscriptionResult(result) {
+        // Ring click discard (pointer grammar): the press was a click
+        // (input summon), not a dictation — its mic blip must never
+        // reach the send paths. Deterministic discard, then reset.
+        if (this.ringClickDiscard) {
+            this.ringClickDiscard = false;
+            console.log('Ring press was a click (input summon): discarding mic blip');
+            if (!this.fsm.isIdle()) this.fsm.toIdle();
+            this.state.isAwaitingResponse = false;
+            this.circle.classList.remove('awaiting');
+            return;
+        }
         this.clearTranscribingHint();
 
         // Handle both object (new) and string (legacy) formats
@@ -1898,6 +2082,10 @@ class ComRing extends BaseComponent {
             return;
         }
         if (this.state.isRecording) return;
+        // A new user-initiated capture invalidates any pending click-
+        // discard (pointer grammar): if the discarded blip's transcription
+        // never arrived, a stale flag must not swallow this turn's result.
+        this.ringClickDiscard = false;
 
         // Implicit playback barge-in (#19 item 3): the user starting to
         // speak while the assistant is talking means "stop talking" — mute
@@ -1925,6 +2113,13 @@ class ComRing extends BaseComponent {
             triggerKey: opts.key || null,
         });
         if (source === 'ptt') {
+            // Press-and-hold semantics (F1 dual-role and the pointer
+            // holds): the VAD auto-stop gate stays closed — the release
+            // edge is owned by the OS watch polling the held key/button,
+            // not by trailing silence. Set only after admission passed:
+            // a rejected capture must not leak the flag into a later
+            // wake-word recording (whose endpointing NEEDS the gate open).
+            this.state.keyPressed = true;
             ipcRenderer.send('ptt-start', opts.key || null);
         }
 
@@ -2853,6 +3048,9 @@ Visit our project site at: https://ainara.app
         }
         ipcRenderer.send('set-view-mode', { view: 'document' });
         this.ringContainer.classList.add('document-view');
+        // Corner toggle gating: only the history surface keeps it visible
+        // (bidirectional Tab twin there); other surfaces belong to reading.
+        this.ringContainer.classList.toggle('history-view', format === 'chat-history');
         this.documentView.show();
     }
 
@@ -2895,6 +3093,7 @@ Visit our project site at: https://ainara.app
         // view is a pure surface switch.
         this.currentView = 'ring';
         this.ringContainer.classList.remove('document-view');
+        this.ringContainer.classList.remove('history-view');
         ipcRenderer.send('set-view-mode', { view: 'ring', fixMouse: false });
         this.documentView.hide();
         })();

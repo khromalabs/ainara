@@ -31,11 +31,31 @@
  *     see the arming pattern in ComRingWindow.startPTTKeyWatch)
  *   - macOS: CoreGraphics CGEventSourceKeyState
  *
+ * Mouse buttons are supported too ('MouseLeft', 'MouseRight') for the
+ * pointer press-to-talk paths (ring hold, tray hold): their release edge
+ * rides the same PTT watch. X11 reads the button mask from XQueryPointer
+ * (XQueryKeymap is keyboard-only); macOS uses CGEventSourceButtonState.
+ *
  * All failures degrade gracefully: isDown() returns null when the platform
  * backend is unavailable or the key is not mapped, never throws.
  */
 
 const Logger = require('./logger');
+
+// Mouse button names -> per-platform codes (see module docstring)
+const WIN32_MOUSE_VK = {
+    MouseLeft: 0x01,  // VK_LBUTTON
+    MouseRight: 0x02, // VK_RBUTTON
+};
+const DARWIN_MOUSE_BTN = {
+    MouseLeft: 0,  // kCGMouseButtonLeft
+    MouseRight: 1, // kCGMouseButtonRight
+};
+// X11 button masks (Button1Mask .. Button5Mask = 1<<8 .. 1<<12)
+const X11_MOUSE_MASK = {
+    MouseLeft: 1 << 8,   // Button1Mask
+    MouseRight: 1 << 10, // Button3Mask
+};
 
 // Electron KeyboardEvent.code style names -> per-platform codes
 const WIN32_VK = {
@@ -124,6 +144,9 @@ class KeyState {
                 // MSB set = key currently held down
                 isDown: (vk) => (GetAsyncKeyState(vk) & 0x8000) !== 0,
                 toCode: win32VirtualKeyCode,
+                // GetAsyncKeyState covers mouse VKs too (VK_LBUTTON..)
+                isButtonDown: (vk) => (GetAsyncKeyState(vk) & 0x8000) !== 0,
+                toButton: (name) => WIN32_MOUSE_VK[name] ?? null,
             };
         } else if (this.platform === 'darwin') {
             const cg = koffi.load(
@@ -132,10 +155,15 @@ class KeyState {
             const CGEventSourceKeyState = cg.func(
                 'bool CGEventSourceKeyState(int stateID, unsigned short keyCode)'
             );
+            const CGEventSourceButtonState = cg.func(
+                'bool CGEventSourceButtonState(int stateID, unsigned int button)'
+            );
             // kCGEventSourceStateCombinedSessionState = 0
             this.backend = {
                 isDown: (vk) => CGEventSourceKeyState(0, vk),
                 toCode: darwinKeyCode,
+                isButtonDown: (btn) => CGEventSourceButtonState(0, btn),
+                toButton: (name) => DARWIN_MOUSE_BTN[name] ?? null,
             };
         } else if (this.platform === 'linux') {
             const libNames = ['libX11.so.6', 'libX11.so'];
@@ -153,9 +181,27 @@ class KeyState {
                 'unsigned int XKeysymToKeycode(void*, unsigned long)'
             );
             const XQueryKeymap = lib.func('int XQueryKeymap(void*, char *keys)');
+            const XDefaultRootWindow = lib.func(
+                'unsigned long XDefaultRootWindow(void*)'
+            );
+            const XQueryPointer = lib.func(
+                'int XQueryPointer(void*, unsigned long, _Out_ void*, '
+                + '_Out_ void*, _Out_ int*, _Out_ int*, _Out_ int*, '
+                + '_Out_ int*, _Out_ unsigned int*)'
+            );
             const dpy = XOpenDisplay(null);
             if (!dpy) throw new Error('XOpenDisplay failed');
             const keymap = Buffer.alloc(32);
+            const rootWindow = XDefaultRootWindow(dpy);
+            // XQueryPointer scratch buffers (root/child Window ids, coords,
+            // modifier+button mask)
+            const ptrRoot = Buffer.alloc(8);
+            const ptrChild = Buffer.alloc(8);
+            const ptrRX = Buffer.alloc(4);
+            const ptrRY = Buffer.alloc(4);
+            const ptrWX = Buffer.alloc(4);
+            const ptrWY = Buffer.alloc(4);
+            const ptrMask = Buffer.alloc(4);
             this.backend = {
                 isDown: (keycode) => {
                     // XQueryKeymap writes directly into the shared Buffer
@@ -170,6 +216,14 @@ class KeyState {
                     );
                     return keycode > 0 ? keycode : null;
                 },
+                isButtonDown: (mask) => {
+                    if (XQueryPointer(dpy, rootWindow, ptrRoot, ptrChild,
+                        ptrRX, ptrRY, ptrWX, ptrWY, ptrMask) !== 1) {
+                        return null;
+                    }
+                    return (ptrMask.readUInt32LE(0) & mask) !== 0;
+                },
+                toButton: (name) => X11_MOUSE_MASK[name] ?? null,
                 destroy: () => { try { XCloseDisplay(dpy); } catch { /* noop */ } },
             };
         } else {
@@ -179,12 +233,23 @@ class KeyState {
 
     /**
      * Query the physical state of a key by Electron KeyboardEvent.code name
-     * (e.g. 'Space', 'KeyA', 'Digit1').
+     * (e.g. 'Space', 'KeyA', 'Digit1') or of a mouse button ('MouseLeft',
+     * 'MouseRight').
      * Returns true/false, or null when the backend is unavailable or the
-     * key name has no mapping on this platform.
+     * name has no mapping on this platform.
      */
     isDown(codeName) {
         if (!this.isAvailable()) return null;
+        if (typeof codeName === 'string' && codeName.startsWith('Mouse')) {
+            const mask = this.backend.toButton(codeName);
+            if (mask === null || mask === undefined) return null;
+            try {
+                return this.backend.isButtonDown(mask);
+            } catch (err) {
+                Logger.warn(`KeyState: query failed for ${codeName}: ${err.message}`);
+                return null;
+            }
+        }
         const code = this.backend.toCode(codeName);
         if (code === null || code === undefined) return null;
         try {

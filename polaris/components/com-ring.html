@@ -26,10 +26,16 @@
     <template id="com-ring-template">
         <div class="ring-container">
             <div class="llm-provider-display"></div>
+            <!-- Pointer grammar (ring-press-pointer-grammar.md): the
+                 corner bracket is the Tab twin — toggles history while in
+                 ring/history view. Faint at rest, lights on hover. -->
+            <div class="ring-history-toggle"></div>
             <div class="ring-circle">
                 <div class="inner-circle"></div>
             </div>
             <div class="stt-status"></div>
+            <!-- Hover tip for the now-clickable ring elements -->
+            <div class="ring-tip"></div>
         </div>
     </template>
 

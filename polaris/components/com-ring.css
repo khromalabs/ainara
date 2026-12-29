@@ -113,6 +113,8 @@ body {
     margin: 0;
     padding: 0;
     position: relative;
+    /* Pointer grammar: the ring is a pressable object now */
+    cursor: pointer;
     /* Enhance the base glow */
     /* box-shadow: 0 0 25px rgba(255, 255, 255, 0.6), */
     /*             inset 0 0 25px rgba(255, 255, 255, 0.6); */
@@ -166,6 +168,93 @@ body {
     box-shadow: 0 0 15px rgba(255, 255, 255, 0.8);
     opacity: 0;
     transition: opacity 0.1s ease-out;
+}
+
+/* Corner history toggle (the Tab twin, pointer edition): a solid,
+   thick curved corner band — the mock's "corner cap". The crook stays
+   open (the band is an L, not a wedge): solid where the corner is,
+   inner space inside. Rest state is a quiet grey lift (white ~12%),
+   matching the panel's radii language; hover brightens the band and
+   adds a soft glow that follows its silhouette (drop-shadow, not
+   box-shadow). The drawn band is the visual; the hit region below is
+   the generous, invisible target. */
+.ring-history-toggle {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 40px;
+    height: 40px;
+    cursor: pointer;
+    pointer-events: auto;
+    opacity: 0.12;
+    transition: opacity 0.25s ease, filter 0.25s ease;
+}
+
+.ring-history-toggle::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 26px;
+    height: 26px;
+    box-sizing: content-box;
+    border-top: 15px solid rgba(255, 255, 255, 0.6);
+    border-right: 15px solid rgba(255, 255, 255, 0.6);
+    border-top-right-radius: 24px;
+}
+
+/* Ring view: nothing else lives in the corner, so the hit area grows
+   to an easy, whole-section target ("everything should feel easy").
+   The visual stays the band — no section tint; the button has volume
+   of its own now. */
+.ring-container:not(.document-view) .ring-history-toggle {
+    width: 84px;
+    height: 84px;
+}
+
+.ring-history-toggle:hover {
+    opacity: 1;
+    /* filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.3)); */
+}
+
+/* The embedded composer owns the bottom strip while active: the toggle
+   retreats with the rest of the ring chrome. */
+.ring-container.composer-active .ring-history-toggle {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+/* Document view: only the chat-history surface keeps the toggle (the
+   bracket is the bidirectional Tab twin there — history -> ring). The
+   other document surfaces belong to reading: no interceptors. */
+.ring-container.document-view:not(.history-view) .ring-history-toggle {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Hover tip for the clickable ring elements (mechanical UI surface —
+   labels, not speech). Sits under the ring, above the status line. */
+.ring-tip {
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255, 255, 255, 0.75);
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 3px 10px;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    pointer-events: none;
+    z-index: 10;
+}
+
+.ring-tip.visible {
+    opacity: 1;
 }
 
 .llm-provider-display {
