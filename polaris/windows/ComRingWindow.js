@@ -420,10 +420,14 @@ class ComRingWindow extends BaseWindow {
         const { screen } = require('electron');
         console.log(`[ViewTrace] applyViewMode: ${args.view} (isDocumentView=${this.isDocumentView}, pending=${!!this.pendingViewMode})`);
         if (args.view === 'document' && !this.isDocumentView) {
-            const { width: screenWidth, height: screenHeight } = screen.getPrimaryDisplay().size;
+            const display = screen.getPrimaryDisplay();
+            const workArea = display.workArea;
+            const { width: screenWidth, height: screenHeight } = workArea;
 
-            const docHeight = screenHeight * .95
-            const docWidth = screenWidth * .95
+            // Near-full use of the screen: work area (excludes system
+            // taskbars/docks) minus a slim 1% breathing border per edge.
+            const docHeight = Math.round(screenHeight * .98);
+            const docWidth = Math.round(screenWidth * .98);
 
             // Switch choreography (composer unification): every window
             // moves while nothing is visible. Phase 1+2 — fade the float
@@ -436,8 +440,8 @@ class ComRingWindow extends BaseWindow {
                 this.originalPosition = [currentX, currentY];
             }
 
-            const targetX = Math.round((screenWidth - docWidth) / 2);
-            const targetY = Math.round((screenHeight - docHeight) / 2);
+            const targetX = Math.round(workArea.x + (screenWidth - docWidth) / 2);
+            const targetY = Math.round(workArea.y + (screenHeight - docHeight) / 2);
 
             this.window.setResizable(true);
             this.window.setMinimumSize(400, 300);

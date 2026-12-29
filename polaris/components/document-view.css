@@ -18,12 +18,14 @@
 }
 
 :host {
-    /* Position absolutely to fit inside the com-ring frame */
+    /* Position absolutely to fit inside the com-ring frame. Slim insets:
+       the document surface is for reading — margins are kept to a
+       minimum (top leaves room for the provider display strip). */
     position: absolute;
-    top: 40px;
-    left: 40px;
-    right: 40px;
-    bottom: 165px; /* Leave space for the ring at the bottom */
+    top: 22px;
+    left: 12px;
+    right: 12px;
+    bottom: 150px; /* Leave space for the ring strip at the bottom */
     /* background-color: rgba(30, 30, 30, 0.9); */
     color: #d4d4d4;
     font-family: 'Menlo', 'Consolas', monospace;
@@ -63,12 +65,13 @@ a:hover {
        grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 16px; */
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    height: 99%;
+    height: 100%;
     /* Scroller of the surface: keeps the rounded clipping the host used
        to provide before its overflow was dropped (composer grows below
        the frame and must not be clipped by the host). */
     border-radius: 12px;
     overflow: auto;
+    margin: 0 10px;
 }
 
 .document-container > .document-item {
@@ -433,7 +436,7 @@ code {
     flex-grow: 1;
     overflow: auto;
     /* padding: 16px; */
-    margin: 20px;
+    margin: 8px;
     flex-wrap: wrap;
 }
 

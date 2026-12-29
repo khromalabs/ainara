@@ -54,15 +54,17 @@ body {
     overflow: hidden; /* Hide overflowing content during animation */
 }
 
-/* This pseudo-element will be the frame for the document view */
+/* This pseudo-element will be the frame for the document view.
+   Mirrors the document-view :host insets so the outline and the
+   actual surface always agree. */
 .ring-container::after {
     content: '';
     position: absolute;
-    top: 40px;
-    left: 40px;
-    right: 40px;
+    top: 22px;
+    left: 12px;
+    right: 12px;
     /* Height is calculated to leave space for the ring at the bottom */
-    bottom: 170px;
+    bottom: 130px;
     /* border: 1px solid rgba(255, 255, 255, 0.2); */
     border-radius: 16px; /* Slightly less rounded */
     /* background: rgba(0, 0, 0, 0.2); */
@@ -74,7 +76,7 @@ body {
 
 .ring-container.document-view {
     justify-content: flex-end;
-    padding-bottom: 50px; /* Give some space for the ring at the bottom */
+    padding-bottom: 45px; /* Ring strip at the bottom (ring is 60px here) */
     /* border: 5px solid rgba(0, 0, 0, 0.2); */
     background: rgba(0, 0, 0, 0.15);
 }
@@ -426,9 +428,10 @@ body {
 }
 
 .document-content {
-    margin: 10px;
+    /* Dead rule kept out: .document-content lives inside the
+       document-view shadow root, page-level CSS cannot style it
+       (its real margins are in document-view.css). */
     overflow: auto;
-    /* border: 10px solid red; */
 }
 
 /* No-Memory "Incognito" Mode Styles */
