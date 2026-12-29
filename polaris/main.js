@@ -634,7 +634,7 @@ function checkFirstRunTasks() {
     if (config.get('setup.firstLaunch', true)) {
         const notification2 = new Notification({
             title: 'Ainara AI',
-            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it. Hold ${shortcutKey} while the UI is up to push-to-talk.`,
+            body: `Press ${shortcutKey} to show Ainara Polaris, ${hideKey} to hide it. Keep holding ${shortcutKey} while the UI is up to push-to-talk.`,
             icon: path.join(__dirname, 'assets/icon.png')  // Use your app icon
         });
         notification2.on('click', () => windowManager.showAll());  // Click notification to show UI
