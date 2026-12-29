@@ -1184,7 +1184,7 @@ class ComRing extends BaseComponent {
         };
 
         this.circle.addEventListener('mouseenter', () => {
-            showRingTip('Hold to talk · click or press any key to type');
+            showRingTip(`Push to talk (${this.showKey}) · Click or press any key to type`);
             // Soft hover glow: the ring answers the hand before the
             // press. Gated to idle — the inner circle's inline opacity
             // IS the volume visualizer while recording, and the loop

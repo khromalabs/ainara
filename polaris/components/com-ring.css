@@ -243,9 +243,10 @@ body {
     transform: translateX(-50%);
     color: rgba(255, 255, 255, 0.75);
     font-family: system-ui, -apple-system, sans-serif;
-    font-size: 11px;
-    background: rgba(0, 0, 0, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 13px;
+    font-style: italic;
+    /* background: rgba(0, 0, 0, 0.30); */
+    /* border: 1px solid rgba(255, 255, 255, 0.12); */
     border-radius: 8px;
     padding: 3px 10px;
     white-space: nowrap;
