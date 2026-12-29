@@ -52,6 +52,38 @@ flag set.
    float=visible` on the next F1 press — a renderer-side event path
    emptied the UI while the window stayed up.
 
+## Note (2026-12-29, DevTools-freeze work): the blur layering is
+## duplicated, one half dead
+
+While adding a DevTools freeze (suspend yield-on-blur while a
+window's own DevTools are open, pairs with `AINARA_DEVTOOLS=1`), the
+layering turned out to be:
+
+- **Alive**: the WindowManager global blur sweep — every window's
+  `blur` schedules a 300ms check; no Polaris window focused →
+  `hideAll(true)`. ALL blur policy lives here (typing-mode and pin
+  branches are implemented *in the sweep*, not delegated).
+- **Dead**: the per-window `onBlur` handlers (`ComRingWindow`
+et al) — the delegation call in the sweep is commented out
+  (`WindowManager.js`). They still read as load-bearing (the pin
+  logic exists in both copies) but nothing invokes them. A first
+  freeze patch landed there and did nothing — the failure class of
+  duplicated stale logic that looks authoritative (the AGENTS.md
+  warning, instance found in the wild).
+
+Consolidation is pending decision: either delete the dead handlers
+(the sweep is the single authority) or restore delegation (the sweep
+keeps only the global focus check). Either way, ONE copy.
+
+Relevance to THIS proposal: candidate trigger #1 above IS the sweep —
+its blanket "any external focus loss ⇒ hide everything" is exactly
+the behavior a transient focus steal trips, and any root-cause work
+here should fold the consolidation in: the sweep is also where a
+more forgiving policy would live (e.g. distinguish focus lost to the
+devtools/IME/our own notification popups from focus lost to another
+application), and where the F1 self-repair hooks (planned work
+below) would make the sweep recoverable instead of merely blunt.
+
 ## Planned work (after reproduction)
 
 - **Root cause** from the captured `/tmp/electron.log` trace

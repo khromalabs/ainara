@@ -100,6 +100,22 @@ class WindowManager extends EventEmitter {
                 }
                 // Add delay to allow focus to settle on another window
                 setTimeout(() => {
+                    // DevTools freeze (UI-tweaking workflow): while any
+                    // surface's own DevTools are open, the global
+                    // focus-lost sweep is suspended — the detached
+                    // inspector steals focus on every click, and the
+                    // surface being inspected would hide itself
+                    // mid-tweak. Self-disabling: no DevTools, no freeze
+                    // (production unaffected). Pairs with
+                    // AINARA_DEVTOOLS=1.
+                    const devtoolsOpen = this.getWindows().some(
+                        (w) => !w.window.isDestroyed()
+                            && w.window.webContents.isDevToolsOpened()
+                    );
+                    if (devtoolsOpen) {
+                        Logger.log('WindowManager: blur ignored - DevTools open (freeze)');
+                        return;
+                    }
                     if (!this.isAnyApplicationWindowFocused()) {
                         // Document view yield-on-blur (#19 item 1) is now
                         // opt-in: only a PINNED document surface stays up on

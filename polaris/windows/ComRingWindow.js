@@ -50,6 +50,22 @@ class ComRingWindow extends BaseWindow {
                     !window.isVisible() || chatDisplay.isTypingMode) {
                     return;
                 }
+                // DevTools freeze (UI-tweaking workflow): while the ring's
+                // own DevTools are open, yield-on-blur is suspended — the
+                // detached inspector steals focus on every click, and the
+                // surface being inspected would hide itself mid-tweak.
+                // Self-disabling: no DevTools, no freeze (production
+                // unaffected). Pairs with AINARA_DEVTOOLS=1.
+                // NOTE (2026-12-29): this handler is currently DEAD CODE —
+                // WindowManager never delegates blur to per-window
+                // handlers (the call is commented out in its blur
+                // listener); ALL blur policy lives in the WindowManager
+                // sweep, which carries its own copy of the DevTools
+                // freeze. Kept in sync until the layering is consolidated
+                // (see docs/proposals/com-ring-ui-disappearance.md).
+                if (window.window.webContents.isDevToolsOpened()) {
+                    return;
+                }
                 // Yield-on-blur stays a ring-mode default. In document
                 // view the window only stays up when the user PINNED it
                 // (pin button next to the document close button):
