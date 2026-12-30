@@ -258,7 +258,146 @@ The general shape: **owning service exposes the artifact API; skills are
 thin relays; heavy generation is agent-tier and background; enforcement is
 code-resident.**
 
-## 5. Phasing
+## 5. Production findings and open problems (2026-12-30 live session)
+
+The first end-to-end production attempt ("create a morning-briefing
+routine") surfaced three failure classes. §5.1 is fixed and landed;
+§5.2 and §5.3 are OPEN design problems needing decision before further
+phases.
+
+### 5.1 Routing collision with skillbuilder (fixed)
+
+The request routed to the skillbuilder antipattern instead of
+`system_routines`. Two compounding causes: the disabled-state
+`matcher_info` rewrite dropped every authoring claim (the selection
+layer had no authoring intent to match — it could only fall back to the
+lexically closer "create a skill" card), and skillbuilder was
+explicitly enabled in the operator config. Fixes landed: the trigger
+policy moved to per-routine registry metadata (see the Phase 2 phasing
+note above), and the card claims authoring unconditionally — there is
+no disabled state left to mute it. After the fix the routing worked
+(log evidence: `system_routines run(plan_authoring, ...)` fired with a
+complete goal). skillbuilder retirement itself remains §4's project.
+
+### 5.2 OPEN — the assistant's role boundary
+
+Once the routine spawned correctly, the assistant (conversation tier)
+did not stand down: it probed `messaging_inbox` to "help gather data"
+(17:57:41), and later in the session hand-composed and saved a test
+plan with guessed capability ids (18:03:29). Two invisible boundaries
+produced this:
+
+- **Skill results are interpreted surfaces.** What reaches the
+  conversation is synthesized/interpreted (and via Nexus components,
+  rendered), never raw data — so probing skills to "gather data for the
+  plan" is structurally useless. Nothing tells the model that.
+- **The ability menu is ID-free by design** (§3.6's own rule). The
+  conversation literally cannot know real capability ids, so any YAML it
+  writes is broken by construction. Conversation-tier composition is not
+  a behavior to discourage — it is IMPOSSIBLE, and the assistant-facing
+  surfaces should state it as a fact of construction, not a rule to
+  obey. This is the paradigm's own logic turned explicit: Orakle strips
+  ids/schemas from the assistant on purpose; authoring requires them;
+  therefore authoring is agent-tier by construction.
+
+The observable shape of the failure is also notable: the assistant's
+"First, I check the plans format contract to generate the routine
+correctly" was RATIONAL given its knowledge — its card said the schema
+is "required grounding before composing". The cards invited the exact
+behavior they should forbid.
+
+Proposed fix channels — each reaches the assistant VERBATIM by design;
+awaiting decision before implementation:
+
+1. **`ORAKLE POLICY` item in `templates/framework.chat_manager.system_prompt.mu`:**
+   when the user wants a NEW automation, never compose plan YAML — your
+   capability view has no ids or calling schemas by design, so anything
+   you write is broken by construction. Trigger the `plan_authoring`
+   routine via one `system_routines` command: intent in the query
+   attribute, the complete goal (purpose, steps, constraints, trigger
+   phrase) as content. Don't call other skills to "help" while it runs —
+   it reads real data at run time. This extends policy rule 4's own
+   principle (compound creation = one command routed to an autonomous
+   process).
+2. **Hard prohibition in the `system_plans` semantic contract (class
+   docstring).** `build_capability_digest` preserves hard limits and
+   prohibitions from the contract VERBATIM into the summarized card
+   (capability_digest.py: "Preserve any hard limit, cap, prohibition or
+   fails-closed rule ... VERBATIM"). This is the sanctioned verbatim
+   channel into the card. CAUTION recorded the hard way: `matcher_info`
+   is the WRONG slot — it feeds candidate matching and never reaches the
+   assistant verbatim (an edit there was reverted on 2026-12-30 for
+   exactly this reason).
+3. **Spawn-receipt contract.** Receipts reach the assistant unprocessed.
+   The trigger receipt should carry the stand-down contract as mechanical
+   fields: composition is entirely the routine's job; no probing skills
+   (conversation-visible results are interpreted surfaces, not raw data);
+   no composing/saving YAML; the completion report will arrive.
+
+Deliberately DEFERRED: mechanically blocking conversation-tier
+`system_plans save` (caller-tier detection needs execution-context
+propagation) — belongs with issue #18's authorization design, not a
+local hack. The roster check already rejects guessed ids at save time;
+the observed hand-save was caught by it.
+
+Related gap observed the same session: **a detached agent killed by a
+service restart dies in silence.** The completion pipeline reports
+success but never failure; the operator restart that killed the
+authoring agent mid-run produced no report at all. Failure reporting
+for dead agents (shutdown hooks or persisted agent state) is an open
+item on the notification-pipeline path.
+
+### 5.3 OPEN — the authoring agent's capability knowledge
+
+The question that exposed the hole: how WOULD the authoring agent learn
+what capabilities exist and how to call them? Answer today: the ID-full
+roster (§3.6) is injected at spawn — exact ids, description gloss,
+required/optional param NAMES, complete closed enumerations. That is
+name-level knowledge, not contract-level. Missing: param types,
+defaults, descriptions, per-action semantics; and there is no on-demand
+detail surface the agent could query mid-composition (it only speaks
+orakle intents).
+
+Why the gap matters more than composition errors: the Conductor
+executes skill steps MECHANICALLY (`call_skill(skill_id, params)` — no
+selection layer, no correction; correct for a deterministic pill), and
+`check`'s roster layer validates IDS ONLY. So a step with a wrong param
+name passes every gate we built, ships to runtime, and the skill
+silently ignores it or errors — "valid" by every mechanical check yet
+wrong in fact. The anti-fabrication contract has a param-shaped gap.
+
+Proposed fix shape (defense in depth, not implemented):
+
+- **A. Deepen the authoring roster projection** to full param depth
+  (types, defaults, descriptions, complete enums). Zero new data
+  sources — the payload already carries all of it (it is exactly what
+  `format_skill_block` shows selection LLMs); pure projection change.
+  Cost: a larger one-shot system message, trivial for an agent context.
+- **B. Param-layer validation in `check`/`save`** (Bureau-side,
+  code-resident — the stronger half): for each skill step, validate
+  declared params against the real payload — unknown names rejected
+  with closest-match hints (the roster layer's own precedent for ids),
+  required params present, enum values legal. Template expressions
+  (`{{ ... }}`) are skipped — they resolve at runtime. With B, a wrong
+  param can never reach a saved plan; the agent's check-loop converges
+  with hints exactly as it does for invented ids, and A degrades
+  gracefully to an error-RATE reducer rather than a correctness
+  dependency — the model words the draft, the validator owns the truth.
+
+Side benefit: B retroactively protects production plans — the first
+re-check would surface silent param drift in existing Sentinel plans.
+
+### 5.4 Process note: routine-trigger tests must be hermetic
+
+A test invoking `system_routines run` against the live Bureau SPAWNED a
+real detached agent (twice, 2026-12-30 18:14). Any test that can reach
+a live routine/plan trigger must pin an unreachable base URL — now
+done in scripts/test_plan_authoring.py. Useful accident: the spawn log
+confirmed the agent's middleware registered ONLY `system_plans`, so
+`allowed_skills` execution restriction is mechanically enforced, not
+prompt-level.
+
+## 6. Phasing
 
 1. **Phase 1 — the authority and the loop:** landed 2026-12-30: schema
    contract + endpoint, `system_plans` `schema` action, `Plan.from_yaml_text()`
@@ -271,17 +410,46 @@ code-resident.**
    consistent) and the `system_plans` `save` (validate → refuse-if-exists →
    atomic write → reload → receipt with allowlist status), `list` and
    `read` actions. **Phase 1 is complete.**
-2. **Phase 2 — the authoring routine:** the seed authoring routine (agent
-   tier, §3.6) + the ID-full roster projection flag; trigger → detached
-   execution → completion notification. This is where full plans get
-   authored; the conversation never blocks.
+2. **Phase 2 — the authoring routine:** landed 2026-12-30: the four
+   mechanisms §3.6 commits to. (a) The ID-full capability roster
+   (`framework/capability_roster.py`): a pure mechanical projection of
+   the capability payload — id + gloss + required params + closed
+   enumerations, hidden params excluded; no LLM pass, no cache, no drift.
+   (b) The blueprint flag: `capability_view: authoring` in
+   `run_agent_in_process` (extracted as `build_agent_menu`) swaps the
+   ID-free digest for the ID-full roster over the FULL payload —
+   vocabulary ≠ permission: executable skills stay restricted to
+   `allowed_skills`. (c) The verbatim parameter pipeline: a payload-level
+   `Annotated` flag (`"verbatim"`, e.g. `system_plans`' `yaml_text`)
+   advertised mechanically by `format_skill_block` and enforced by
+   `OrakleMiddleware._apply_verbatim_params` — the value is extracted
+   byte-exact from a fenced block in the tag content (tagged block >
+   single block > last block), never re-typed by the selection LLM
+   (chat AND agent paths; fail-open to the selection copy, which the
+   artifact gates catch downstream). (d) The seed routine + trigger:
+   `bureau/routines.py` holds the code-owned `plan_authoring` blueprint
+   (fetch schema → list/read existing → compose from the roster → check
+   until valid → save → mechanical receipt report), spawned detached via
+   `POST /v1/routines/<name>/run` (`GET /v1/routines` lists them;
+   `/v1/agents` now shares the same spawn helper); the conversation
+   triggers it through the thin `system_routines` skill. Trigger policy
+   is per-routine registry metadata, decided in the session's first
+   production drill (§5.1): `triggerable_by_default` in
+   `bureau/routines.py` — `plan_authoring` is OPEN by default (authoring
+   must work dynamically from the conversation; a config gate on it was
+   reverted as incoherent: the direct `system_plans` path the
+   conversation already has is ungated). `bureau.routines.allowed_routines`
+   only ungates routines that declared themselves gated; missing flag =
+   gated, so a future routine's openness is a code-review decision, not a
+   runtime config edit. Verification: scripts/test_plan_authoring.py
+   (22 tests over the real production code paths).
 3. **Phase 3 — ergonomics:** diff-style patch receipts (what changed, step
    names before/after), annotation grounding polish in validate responses,
    test-run iteration, letting generated plans declare `variables` for
    re-runnable routines (conductor's `variables` override already supports
    this end-to-end).
 
-## 6. Non-goals
+## 7. Non-goals
 
 - No runtime composition (§2). The builder authors artifacts; the Conductor
   executes artifacts.
@@ -293,7 +461,7 @@ code-resident.**
   artifacts; scheduler wiring for generated plans can follow).
 - No Nexus app plans (plans stay local, user-owned config files).
 
-## 7. Open questions
+## 8. Open questions
 
 1. **`@include` exposure:** let the builder reference Nexus app plans, or
    keep generated plans self-contained first? (Note: generated plans may
@@ -320,3 +488,13 @@ code-resident.**
    example; composers fetch it, nothing else carries it. (An earlier
    resolution — docstring-as-manual for selection-layer drafting — was
    superseded when drafting moved to agent-tier, §3.6.)
+6. **Assistant role-boundary channels (§5.2):** which of the three
+   verbatim channels to implement (policy item, docstring prohibition via
+   digest verbatim preservation, spawn-receipt contract), wording, and
+   whether the "interpreted surfaces" fact belongs in the prompt for all
+   skill use or only plan authoring. Decision gates Phase 3.
+7. **Param validation layer (§5.3):** implement A (deep roster) / B
+   (param-layer check+save validation) before relying on the authoring
+   routine for production plans — leaning yes on B especially; it closes
+   the silent-wrong-param class mechanically and protects existing plans
+   on first re-check.
