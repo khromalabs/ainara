@@ -33,10 +33,11 @@ import time
 import wave
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 import requests
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_sock import Sock
 from jsonschema import Draft7Validator
@@ -193,7 +194,18 @@ def _validate_skill_config(config_data, properties):
 
 
 app = Flask(__name__)
-CORS(app)
+# Cross-origin access is restricted to the app's own surfaces: Polaris
+# renderer windows load local files (Origin: "null") and the docs portal
+# runs on PyBridge's own origin. Unrestricted CORS would let any website
+# the user visits read PyBridge responses (and exploit reflected endpoints)
+# cross-origin.
+_api_url = urlparse(config.get("pybridge.api_url", "http://127.0.0.1:8101"))
+_api_port = _api_url.port or 8101
+CORS(app, resources={r"/*": {"origins": [
+    "null",
+    f"http://127.0.0.1:{_api_port}",
+    f"http://localhost:{_api_port}",
+]}})
 sock = Sock(app)
 
 
@@ -1629,13 +1641,13 @@ def create_app():
         vendor = vendor.strip().lower()
         application = application.strip().lower()
         if not sep or not vendor or not application:
-            return "Missing app parameter (expected vendor/app)", 400
+            return jsonify({"error": "Missing app parameter (expected vendor/app)"}), 400
         found = _find_nexus_bundle(vendor, application)
         if found:
             v, a, payload_dir, manifest = found
             protection = manifest.get("protection") or {}
             if protection.get("mode") != "nft-license":
-                return f"Nexus app '{app_id}' is not license-gated", 400
+                return jsonify({"error": f"Nexus app '{app_id}' is not license-gated"}), 400
             version = manifest.get("version") or ""
         else:
             # Not installed: subscribe pre-install using doc-provided
@@ -1643,15 +1655,15 @@ def create_app():
             collection = request.args.get("collection", "").strip()
             creator = request.args.get("creator", "").strip()
             if not collection and not creator:
-                return f"Nexus app '{app_id}' not found", 404
+                return jsonify({"error": f"Nexus app '{app_id}' not found"}), 404
             v, a = vendor, application
             version = request.args.get("version", "")
         if not subscription_manager.available:
-            return "Licensing backend unavailable (closed core not loaded). For source runs set AINARA_NEXUS_LICENSING_PATH to the closed licensing checkout; packaged builds ship the compiled nexuslicensing package.", 503
+            return jsonify({"error": "Licensing backend unavailable (closed core not loaded). For source runs set AINARA_NEXUS_LICENSING_PATH to the closed licensing checkout; packaged builds ship the compiled nexuslicensing package."}), 503
         try:
             message = subscription_manager.subscription_message(v, a)
         except ValueError as e:
-            return str(e), 400
+            return jsonify({"error": str(e)}), 400
         bundle_label = request.args.get("label") or (
             f"{v}/{a}" + (f" v{version}" if version else "")
         )
@@ -2012,9 +2024,7 @@ def create_app():
         # Check buffer size and" cleanup if needed
         cleanup_audio_buffer(audio_dir, AUDIO_BUFFER_SIZE_MB)
 
-        return send_file(
-            os.path.join(audio_dir, filename), mimetype="audio/wav"
-        )
+        return send_from_directory(audio_dir, filename, mimetype="audio/wav")
 
     @app.route("/docs/list", methods=["GET"])
     def docs_list():
