@@ -23,9 +23,9 @@
                     "properties": {
                         "fusion_strategy": {
                             "type": "string",
-                            "enum": ["llm", "simple"],
-                            "default": "llm",
-                            "description": "How results from multiple engines are fused: 'llm' re-ranks with the configured LLM when one is available (falling back to 'simple' otherwise); 'simple' always uses the deterministic weighting only."
+                            "enum": ["weighted", "simple"],
+                            "default": "weighted",
+                            "description": "How results from multiple engines are fused: 'weighted' scores results deterministically by position and per-engine weight; 'simple' interleaves them round-robin per engine."
                         }
                     }
                 }

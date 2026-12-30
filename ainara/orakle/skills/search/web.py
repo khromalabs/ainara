@@ -18,14 +18,12 @@
 
 
 import asyncio
-import datetime
 import logging
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from ainara.framework.config import config
 from ainara.framework.skill import Skill
-# from ainara.framework.llm import create_llm_backend
 
 from .web_engines import discover_engines
 from .web_engines.base import SearchEngineBase, SearchResult
@@ -70,7 +68,6 @@ class SearchWeb(Skill):
         self._initialize_engines()
         self._update_search_type_contract()
         self._update_engine_contract()
-        self.llm = None
 
         # Wizard-facing configuration feedback lives here (rendered by the
         # setup wizard from the 'full' capabilities view); the LLM-facing
@@ -397,9 +394,6 @@ class SearchWeb(Skill):
                 "results": [],
             }
 
-        # TODO disabled llm weights by now
-        # self.llm = create_llm_backend(config.get("llm", {}))
-
         # Validate search type against the dynamic set derived from the
         # engine pool (core types + engine-declared specialties)
         if search_type not in self.valid_search_types:
@@ -590,18 +584,12 @@ class SearchWeb(Skill):
             normalized_results, weights, search_type
         )
 
-        # Determine fusion strategy based on config and LLM availability
-        fusion_strategy = config.get("search.meta.fusion_strategy", "llm")
-
-        # Apply fusion strategy
-        if fusion_strategy == "llm" and self.llm:
-            final_results = await self._llm_fusion(
-                weighted_initial_results, query, search_type, recency, weights
-            )
-        elif fusion_strategy == "simple":
+        # Apply fusion strategy ('simple' = round-robin interleave;
+        # anything else = deterministic weighted fusion)
+        fusion_strategy = config.get("search.meta.fusion_strategy", "weighted")
+        if fusion_strategy == "simple":
             final_results = self._simple_fusion(weighted_initial_results)
         else:
-            # Default to weighted fusion
             final_results = self._weighted_fusion(
                 weighted_initial_results, weights
             )
@@ -708,48 +696,6 @@ class SearchWeb(Skill):
         # Return just the results, without scores
         return [item[0] for item in scored_results]
 
-    def _select_results_for_llm(
-        self,
-        results: List[SearchResult],
-        weights: Dict[str, float],
-        max_results: int = 30,
-    ) -> List[SearchResult]:
-        """Select a balanced set of results for LLM consideration based on engine weights"""
-        if not weights or not results:
-            return results[:max_results]
-
-        # Group results by engine
-        engine_results = {}
-        for result in results:
-            engine = result.source_engine
-            if engine not in engine_results:
-                engine_results[engine] = []
-            engine_results[engine].append(result)
-
-        # Calculate how many results to take from each engine based on weights
-        total_weight = sum(weights.values())
-        engine_allocations = {}
-        for engine, weight in weights.items():
-            if engine in engine_results:
-                # Allocate slots proportionally to weight, with a minimum of 1
-                allocation = max(1, int((weight / total_weight) * max_results))
-                engine_allocations[engine] = min(
-                    allocation, len(engine_results[engine])
-                )
-
-        # Adjust allocations to fit within max_results
-        while sum(engine_allocations.values()) > max_results:
-            # Find engine with most allocations and reduce by 1
-            max_engine = max(engine_allocations.items(), key=lambda x: x[1])[0]
-            engine_allocations[max_engine] -= 1
-
-        # Select results from each engine
-        selected_results = []
-        for engine, allocation in engine_allocations.items():
-            selected_results.extend(engine_results[engine][:allocation])
-
-        return selected_results
-
     def _weighted_fusion(
         self, results: List[SearchResult], weights: Dict[str, float]
     ) -> List[SearchResult]:
@@ -799,144 +745,10 @@ class SearchWeb(Skill):
         # Return just the results, without scores
         return [item[0] for item in scored_results]
 
-    async def _llm_fusion(
-        self,
-        results: List[SearchResult],
-        original_query: str,
-        search_type: str,
-        recency: str = None,
-        engine_weights: Dict[str, float] = None,
-    ) -> List[SearchResult]:
-        """Use LLM to rerank and combine results based on relevance to query"""
-        if not self.llm:
-            # Fallback to weighted fusion if LLM not available
-            logger.warning(
-                "LLM fusion requested but no LLM available, falling back to"
-                " weighted fusion"
-            )
-            return self._weighted_fusion(
-                results,
-                self._collect_engine_weights(
-                    "comprehensive", list(self.engines.keys())
-                ),
-            )
-
-        # Select a balanced set of results for LLM consideration based on engine weights
-        results_for_llm = self._select_results_for_llm(
-            results, engine_weights, max_results=30
-        )
-
-        # Prepare context for LLM
-        context = f"Query: {original_query}\n\nResults:\n"
-
-        for i, result in enumerate(results_for_llm):
-            context += f"{i+1}. Title: {result.title}\n"
-            context += f"   URL: {result.link}\n"
-            context += f"   Snippet: {result.snippet[:200]}...\n"
-            context += f"   Source: {result.source_engine}\n\n"
-
-        # Add engine weights to context
-        if engine_weights:
-            context += "Engine weights for this search type:\n"
-            for engine, weight in engine_weights.items():
-                context += f"- {engine}: {weight}\n"
-            context += "\n"
-
-        recency_prompt = ""
-        if recency:
-            recency_prompt = (
-                "Don't return any result older than this recency filter:"
-                f" {recency} or newer than the current date which is"
-                f" {datetime.datetime.now().date()}"
-            )
-
-        # Find engine with highest weight for this search type
-        preferred_engine = ""
-        if engine_weights:
-            preferred_engine = max(engine_weights.items(), key=lambda x: x[1])[
-                0
-            ]
-
-        # Ask LLM to rerank
-        prompt = f"""
-        {context}
-        {recency_prompt}
-
-        Based on the query and the search results above, rerank the results in order of relevance to the query.
-        Prioritize these factors:
-        - Compatibility with the search type intention: {search_type}
-        - Direct relevance to the query
-        - Source engine weight (higher weight engines like {preferred_engine} should be preferred for {search_type} searches)
-        - Recency expressed in any field of the results (if applicable)
-        - Information quality and comprehensiveness
-        - Source credibility
-
-        Return a JSON array with the reranked result indices, like: [3, 1, 5, 2, 4]
-        Only return the JSON array, nothing else.
-        """
-
-        try:
-            # Get response from LLM
-            response = await self.llm.chat(
-                [{"role": "user", "content": prompt}], stream=False
-            )
-
-            # Extract JSON array from response
-            if isinstance(response, dict) and "content" in response:
-                response_text = response["content"]
-            else:
-                response_text = str(response)
-
-            # Log the LLM response for debugging
-            logger.debug(f"LLM fusion response: {response_text}")
-
-            # Find JSON array in response
-            import json
-            import re
-
-            match = re.search(r"\[.*\]", response_text)
-            if match:
-                reranked_indices = json.loads(match.group(0))
-
-                # Reorder results based on LLM ranking
-                reranked_results = []
-                for idx in reranked_indices:
-                    if 0 <= idx - 1 < len(results_for_llm):
-                        reranked_results.append(results_for_llm[idx - 1])
-
-                # Add any results not included in the reranking
-                included_indices = set(
-                    idx - 1
-                    for idx in reranked_indices
-                    if 0 <= idx - 1 < len(results_for_llm)
-                )
-                for i, result in enumerate(results):
-                    if i not in included_indices and i >= len(results_for_llm):
-                        reranked_results.append(result)
-
-                return reranked_results
-            else:
-                logger.warning(
-                    "Could not extract JSON array from LLM response. Full"
-                    f" response: {response_text}"
-                )
-        except Exception as e:
-            logger.error(
-                f"Error in LLM fusion: {str(e)}", exc_info=True
-            )  # Include stack trace
-
-        # Fallback to weighted fusion
-        return self._weighted_fusion(
-            results,
-            self._collect_engine_weights(
-                "comprehensive", list(self.engines.keys())
-            ),
-        )
-
     def _remove_duplicates(
         self, results: List[SearchResult]
     ) -> List[SearchResult]:
-        """Remove duplicate  + fusion_strategyresults based on URL"""
+        """Remove duplicate results based on URL"""
         unique_results = []
         seen_urls = set()
 
