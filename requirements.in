@@ -35,7 +35,6 @@ pyflakes==3.4.0
 # their pygame imports lazy instead.
 pygame==2.6.1
 pyinstaller==6.22.2
-pynvim==0.5.2
 pyperclip==1.9.0
 pathspec>=0.12.1
 pystache==0.6.7
@@ -50,9 +49,6 @@ soundfile==0.13.0
 soxr==1.2.0
 spacy==3.8.7
 sympy==1.13.1
-tree-sitter-javascript==0.23.1
-tree-sitter-python==0.23.6
-tree-sitter==0.25.1
 tweepy==4.15.0
 validators==0.34.0
 ccxt==4.5.35
