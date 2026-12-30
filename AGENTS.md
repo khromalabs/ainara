@@ -427,7 +427,6 @@ pyinstaller scripts/pyinstaller/servers.spec
 - `ainara/orakle/` – Backend server:
   - `server.py` – Flask app entry point; exposes `GET /health` and `PUT /config`
   - `skills/` – Skill plugins organized by category:
-    - `finance/` – Stocks; `nexus/` – Crypto/Solana integrations
     - `search/` – Meta-search (see `docs/meta-search.md`): `SearchWeb`
       fans queries out to a pluggable engine pool (`search/web_engines/`,
       one `SearchEngineBase` subclass per module, auto-discovered).

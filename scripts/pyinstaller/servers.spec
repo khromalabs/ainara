@@ -324,7 +324,6 @@ orakle_datas = [
 
 orakle_imports = [
     'ainara.orakle.skills',
-    'ainara.orakle.skills.finance',
     'ainara.orakle.skills.html',
     'ainara.orakle.skills.inference',
     'ainara.orakle.skills.messaging',

@@ -441,16 +441,16 @@ def test_orakle_arm_silent_memory_answer():
     case = QueryCase(
         id="route_no_trigger",
         category="route",
-        query="What is the current price of AAPL?",
-        expected_skill_id="finance_stocks",
-        expected_params={"symbol": "AAPL"},
+        query="What is 25 * 13 + 7?",
+        expected_skill_id="tools_calculator",
+        expected_params={"expression": "25 * 13 + 7"},
     )
     registry = _small_registry()
     matcher = StubMatcher()
     for cap_id, cap in registry.items():
         matcher.register_skill(cap_id, cap.description)
     assistant = StubLLM(
-        default="AAPL is around 150 dollars, I believe.",
+        default="Around 300, I believe.",
         model_tag="stub-assistant",
     )
     selector = StubLLM(default=json.dumps({"skill_id": None}))

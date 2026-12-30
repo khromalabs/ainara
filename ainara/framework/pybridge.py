@@ -372,28 +372,6 @@ def _validate_skill_key(service: str, keys: dict):
             response.raise_for_status()
             return True, "Key is valid."
 
-        elif service == "finance":
-            api_key = keys.get("alphavantage_api_key")
-            if not api_key:
-                return False, "API key is missing"
-            params = {
-                "function": "SYMBOL_SEARCH",
-                "keywords": "BA",
-                "apikey": api_key,
-            }
-            response = requests.get(
-                "https://www.alphavantage.co/query",
-                params=params,
-                timeout=10,
-            )
-            response.raise_for_status()
-            data = response.json()
-            if "Error Message" in data or "Information" in data:
-                return False, data.get("Error Message") or data.get(
-                    "Information"
-                )
-            return True, "Key is valid."
-
         elif service == "weather":
             api_key = keys.get("openweathermap_api_key")
             if not api_key:

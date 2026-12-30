@@ -120,11 +120,6 @@
                         "required": ["api_key", "secret"]
                     }
                 },
-                "finance": {
-                    "type": "object",
-                    "properties": {"alphavantage_api_key": {"type": "string"}},
-                    "required": ["alphavantage_api_key"]
-                },
                 "search": {
                     "type": "object",
                     "properties": {
