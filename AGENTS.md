@@ -427,7 +427,6 @@ pyinstaller scripts/pyinstaller/servers.spec
 - `ainara/orakle/` – Backend server:
   - `server.py` – Flask app entry point; exposes `GET /health` and `PUT /config`
   - `skills/` – Skill plugins organized by category:
-    - `code/` – Code intelligence, Neovim integration, parsing
     - `finance/` – Stocks; `nexus/` – Crypto/Solana integrations
     - `search/` – Meta-search (see `docs/meta-search.md`): `SearchWeb`
       fans queries out to a pluggable engine pool (`search/web_engines/`,
@@ -439,11 +438,16 @@ pyinstaller scripts/pyinstaller/servers.spec
       are engine-exclusive. Per-engine settings under
       `apis.search.<name>`; search.web settings declared in
       `resources/config.schema.json`.
-    - `system/` – File ops, app launcher, clipboard, URL opener
+    - `system/` – File ops, clipboard, command runner, URL opener
     - `tools/` – Calculator, report generation
     - `messaging/` – Inbox/email
     - `html/` – Web page fetching
     - `time/` – Weather
+
+  - `parked_skills/` – Non-operative holding area for core skills awaiting
+    review/refactor (LLM-loop violations parked with their debt notes; see
+    `parked_skills/README.md`). Outside the Python package: not discovered,
+    not shipped, not importable.
 
 - `polaris/` – Electron frontend (JS/HTML/CSS)
   - `main.js` – Electron entry point
