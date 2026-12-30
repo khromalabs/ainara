@@ -17,6 +17,7 @@
 # Lesser General Public License for more details.
 
 
+import base64
 import hmac
 import hashlib
 import json
@@ -863,6 +864,17 @@ class OrakleMiddleware:
         # accept the degradation).
         self.effective_window_cap = self.config_manager.get(
             "orakle.context.effective_window_cap", 128_000
+        )
+        # Command echo (docs/proposals/orakle-command-echo.md): when
+        # enabled, the trace record gains a trailing base64 `src=` field
+        # with the reconstructed original command, which the per-turn
+        # RECENT ORAKLE COMMANDS hint block (chat_manager) compiles back
+        # into the model's view. Counters long-context Orakle amnesia on
+        # instruction-weak models (prose-precedent drift). Off by
+        # default: observed only on specific models so far
+        # (glm-5.3-flashx).
+        self.command_echo_enabled = self.config_manager.get(
+            "orakle.context.command_echo", False
         )
         # Ledger-driven interpretation window (issue #26 §6.10): the
         # interpreter's conversation context scales with the resolved
@@ -2449,7 +2461,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             # bounded observation IS the right unit for a loop (the
             # paging contract exists to give loops exactly this).
             yield self._command_trace_chunk(
-                selected_skill_id, query, result
+                selected_skill_id, query, result, orakle_data
             )
             # In agentic_mode don't interpret data, don't generate nexus NDJSON object
             # just yield result_data and return
@@ -2479,16 +2491,22 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             # collapsed to one line, plus the mechanical scalar facts
             # of the result — e.g. success, total_lines, next_offset).
             # Emitted after execution/assembly so the facts describe
-            # the real payload. History-bound — the model reads it in
-            # later turns (so its own history demonstrates the
-            # executed-command format AND carries the mechanical facts
-            # needed to fill follow-up parameters, like continuing a
-            # paged read from next_offset), Polaris renders it as the
-            # skill pill, it is never spoken. The loading signal above
-            # stays live-only and is stripped at persistence
-            # (chat_manager). A model-authored imitation of this
-            # marker is killed by the forbidden-signals guardrail.
-            yield self._command_trace_chunk(selected_skill_id, query, result)
+            # the real payload. Persistence/UI-bound only: stripped from
+            # every prompt at build time (framework.utils), Polaris
+            # renders it as the skill pill, it is never spoken — the
+            # ORAKLE REMINDER hint is the teaching surface (2026-12-05:
+            # model-visible records were reproduced verbatim by
+            # glm-5.3-flashx and leaked into TTS). Exception: with
+            # orakle.context.command_echo, the record's base64 `src=`
+            # field feeds the per-turn RECENT ORAKLE COMMANDS block —
+            # the decoded command form becomes model-visible, the
+            # record marker never does. The loading signal above stays
+            # live-only and is stripped at persistence (chat_manager).
+            # A model-authored imitation of this marker is killed by
+            # the forbidden-signals guardrail.
+            yield self._command_trace_chunk(
+                selected_skill_id, query, result, orakle_data
+            )
 
             # Skill-side digest (issue #26, ladder tier 1): a skill may
             # attach a reserved 'analysis' field — its own distilled
@@ -3051,17 +3069,61 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         return "|".join(facts)
 
     def _command_trace_chunk(
-        self, skill_id: str, query: str, result: str
+        self, skill_id: str, query: str, result: str,
+        orakle_data: Optional[str] = None,
     ) -> str:
         """The one persisted trace line of an execution: skill id,
         intent query and (when the result is JSON with scalar fields)
         its mechanical facts, e.g. ``success=true|total_lines=949|
-        next_offset=240|truncated=true``."""
+        next_offset=240|truncated=true``.
+
+        With orakle.context.command_echo, a trailing ``|src=<base64>``
+        field carries the reconstructed original command so the
+        per-turn RECENT ORAKLE COMMANDS hint block (chat_manager) can
+        rebuild it into the model's view (docs/proposals/orakle-
+        command-echo.md). Bodies above _COMMAND_ECHO_MAX_BODY_CHARS
+        are elided with a mechanical annotation — the marker is taught
+        in the hint block itself, never left for the model to infer.
+        The field is always appended last, so existing consumers
+        (skill, query extraction) are unaffected."""
         chunk = f"\n_orakle_command_trace_|{skill_id}|{_one_line(query)}"
         facts = self._trace_result_facts(result)
         if facts:
             chunk += f"|{facts}"
+        src = self._command_echo_source(query, orakle_data)
+        if src:
+            chunk += f"|src={src}"
         return chunk + "\n"
+
+    _COMMAND_ECHO_MAX_BODY_CHARS = 100
+
+    def _command_echo_source(
+        self, query: str, orakle_data: Optional[str] = None
+    ) -> Optional[str]:
+        """Base64 of the reconstructed original command, or None.
+
+        The reconstruction is faithful in substance: the tag body is
+        the verbatim data the model emitted; the intent is the
+        whitespace-collapsed query (the same value the matcher saw).
+        The attribute uses the parsed intent re-quoted — quote chars
+        cannot survive attribute parsing, so ``&quot;`` is safe here.
+        """
+        if not self.command_echo_enabled:
+            return None
+        data = orakle_data or ""
+        if len(data) > self._COMMAND_ECHO_MAX_BODY_CHARS:
+            data = (
+                data[: self._COMMAND_ECHO_MAX_BODY_CHARS]
+                + f"\n…[body elided: was {len(orakle_data)} chars]…"
+            )
+        command = (
+            '<orakle query="'
+            + query.replace('"', "&quot;")
+            + '">'
+            + data
+            + "</orakle>"
+        )
+        return base64.b64encode(command.encode("utf-8")).decode("ascii")
 
     def _digestion_capacity_bytes(self) -> Optional[int]:
         """Digestion input capacity in bytes: the C2 bound (share ×

@@ -16,6 +16,8 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 # Lesser General Public License for more details.
 
+import base64
+import binascii
 import json
 import logging
 import os
@@ -62,6 +64,48 @@ def strip_command_trace_records(text):
     if not isinstance(text, str) or "_orakle_command_trace_" not in text:
         return text
     return COMMAND_TRACE_RECORD_RE.sub("", text)
+
+
+def parse_command_trace_sources(text):
+    """Decode the `src=` field of command-trace record lines.
+
+    Counterpart of strip_command_trace_records for the command-echo
+    feature (see docs/proposals/orakle-command-echo.md): when enabled,
+    the middleware appends a trailing `|src=<base64>` field to the
+    record carrying the reconstructed original command. The record
+    itself stays non-model-visible; the decoded commands are compiled
+    into the per-turn RECENT ORAKLE COMMANDS hint block instead.
+
+    Fail to silence: a field that fails base64/UTF-8 decoding, or
+    decodes to something that is not a well-formed command envelope
+    (starts with `<orakle`, ends with `</orakle>`), is skipped. The
+    validation also absorbs key collisions — a facts entry whose JSON
+    key happens to be `src` decodes to a skill result fragment and is
+    dropped, while the real `src` field (always appended last) wins.
+
+    Returns the decoded commands in document order."""
+    if not isinstance(text, str) or "_orakle_command_trace_" not in text:
+        return []
+    commands = []
+    for match in COMMAND_TRACE_RECORD_RE.finditer(text):
+        fields = match.group(0).strip().split("|")
+        payload = None
+        for field in fields[3:]:  # skip marker, skill_id, query
+            if field.startswith("src="):
+                payload = field[4:]
+        if not payload:
+            continue
+        try:
+            command = base64.b64decode(payload, validate=True).decode(
+                "utf-8"
+            )
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+        if command.startswith("<orakle") and command.endswith(
+            "</orakle>"
+        ):
+            commands.append(command)
+    return commands
 
 
 # Wire-format marker of a Reflex Recall profile artifact (see

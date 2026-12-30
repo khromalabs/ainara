@@ -56,6 +56,7 @@ from ainara.framework.utils import (
     load_spacy_model,
     format_relative_time,
     strip_command_trace_records,
+    parse_command_trace_sources,
 )
 
 # import pprint
@@ -90,6 +91,11 @@ def ndjson(event_type: str, event_name: str, content: Any = None) -> str:
 
 class ChatManager:
     """Manages chat interactions, command processing, and TTS functionality"""
+
+    # Command echo (docs/proposals/orakle-command-echo.md): max decoded
+    # commands in the per-turn RECENT ORAKLE COMMANDS hint block. Small
+    # on purpose — the block rides the reserved hint budget every turn.
+    _COMMAND_ECHO_MAX_COMMANDS = 3
 
     def __init__(
         self,
@@ -214,6 +220,19 @@ class ChatManager:
         # and the history trace records alone.
         self.orakle_syntax_hint_enabled = config.get(
             "orakle.context.syntax_hint", True
+        )
+        # Command echo (docs/proposals/orakle-command-echo.md): compile
+        # the session's executed Orakle commands (decoded from the trace
+        # records' base64 `src=` field by the middleware when its own
+        # flag is on) into a per-turn RECENT ORAKLE COMMANDS hint block.
+        # Gives instruction-weak models in-context evidence of their own
+        # tag usage — the executed commands are stripped from history
+        # (imitable-token doctrine), so a grown window otherwise shows
+        # nothing but prose precedent. Trim-immune: rides the hint,
+        # injected post-trim. Off by default (observed only on
+        # glm-5.3-flashx so far).
+        self.orakle_command_echo_enabled = config.get(
+            "orakle.context.command_echo", False
         )
         # --- Memory Decay Tracking (persisted between sessions) ---
         self.memory_decay_interval = config.get(
@@ -2745,6 +2764,39 @@ class ChatManager:
                     " only) and put the data/details the intent acts on in the"
                     " tag content."
                 )
+
+            # --- Recent executed commands (command echo) ---
+            # Behavioral evidence, not a third repetition of the rules:
+            # the window the model sees is otherwise all prose (records
+            # stripped), so few-shot self-grounding is the one signal
+            # the instructions can't provide. Sits adjacent to the
+            # REMINDER: prose contract captioning real examples. The
+            # elision convention is taught here — only records whose
+            # middleware emitted a valid `src=` field enter the block
+            # (fail to silence on anything undecodable/malformed).
+            if self.orakle_command_echo_enabled:
+                echo_commands = []
+                for msg in self.chat_history:
+                    if (
+                        isinstance(msg, dict)
+                        and msg.get("role") == "assistant"
+                    ):
+                        echo_commands.extend(
+                            parse_command_trace_sources(
+                                msg.get("content", "")
+                            )
+                        )
+                if echo_commands:
+                    recent = echo_commands[
+                        -self._COMMAND_ECHO_MAX_COMMANDS:
+                    ]
+                    system_hint_content += (
+                        "\n\nRECENT ORAKLE COMMANDS — executed by you this"
+                        " session (oldest to newest), shown as a usage"
+                        " reference. Oversized bodies appear with an elision"
+                        " marker: never emit that marker, always pass the"
+                        " full actual data.\n" + "\n".join(recent)
+                    )
 
             # --- Pending consent card (#26 P2 conversational close) ---
             # The last unanswered consent marker in history + a live

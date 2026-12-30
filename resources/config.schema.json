@@ -784,6 +784,11 @@
                             "type": "boolean",
                             "default": true,
                             "description": "Emit the per-turn ORAKLE form hint that counters intent-without-tag drift on instruction-weak models. Disable to rely on the system prompt and the history trace records alone."
+                        },
+                        "command_echo": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Echo the session's executed Orakle commands back to the model as a per-turn usage reference (RECENT ORAKLE COMMANDS block in the system hint, adjacent to the syntax hint): counters long-context Orakle amnesia on instruction-weak models — executed commands are stripped from history (imitable-token doctrine), so a grown window otherwise shows only prose precedent and the model drifts away from tag emission (observed on glm-5.3-flashx; /compact restores it). Extends the persisted trace record with a trailing base64 src field carrying the reconstructed command; bodies above 100 chars are elided with a taught marker; only records with a valid src enter the block. See docs/proposals/orakle-command-echo.md."
                         }
                     }
                 }
