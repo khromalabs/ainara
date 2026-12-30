@@ -256,6 +256,17 @@
                             "description": "Scheduled completion watch: which terminal plan states are reported as notifications by the conductor skill's one-minute poll. 'always' reports every completed run, 'failure' only failed/stopped ones (completions still tracked so re-enabling never replays old runs), 'never' disables reporting."
                         }
                     }
+                },
+                "routines": {
+                    "type": "object",
+                    "properties": {
+                        "allowed_routines": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "default": [],
+                            "description": "Extra opt-in for Bureau routines that declare themselves gated (triggerable_by_default false in the code registry); routines open by default — like plan_authoring — need no config."
+                        }
+                    }
                 }
             }
         },

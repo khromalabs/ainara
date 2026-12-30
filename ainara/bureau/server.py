@@ -33,7 +33,11 @@ from flask import Flask, jsonify, request
 
 from ainara.bureau.conductor import Conductor
 from ainara.bureau.plan import Plan, PlanValidationError, parse_plan_source
-from ainara.bureau.plan_schema import get_plan_schema, validate_structure
+from ainara.bureau.routines import ROUTINES, get_routine
+from ainara.bureau.plan_schema import (
+    get_plan_schema,
+    validate_structure,
+)
 from ainara.framework.config import ConfigManager
 from ainara.framework.connectors.manager import ConnectorManager
 from ainara.framework.connectors.router import ConnectorRouter
@@ -695,6 +699,156 @@ def run_agent_in_process(
 # (All termination now goes through ``_terminate_agent``.)
 
 
+def _spawn_detached_agent(
+    goal: str,
+    blueprint: dict,
+    user_context: dict,
+    max_turns: Any,
+    execution_timeout: Any,
+) -> str:
+    """Spawn a detached agent process (shared by POST /v1/agents and the
+    named-routine runner). Returns the agent_id; raises on spawn failure.
+    The step_registry entry starts PENDING and flips to RUNNING once the
+    process is live.
+    """
+    agent_id = str(uuid.uuid4())
+
+    # Initialize task record
+    step_registry[agent_id] = {
+        "id": agent_id,
+        "status": "PENDING",
+        "goal": goal,
+        "response": None,
+        "turns_used": 0,
+        "skills_executed": [],
+        "failure_reason": None,
+        "error": None,
+        "execution_timeout": execution_timeout,
+        "future": None,
+    }
+
+    # Create a Queue for the agent result
+    result_queue = multiprocessing.Queue()
+    # Queue mirroring the agent's run journal (issue #26)
+    journal_queue = multiprocessing.Queue()
+
+    # Launch a separate process for the agent.
+    # journal_queue rides as a KEYWORD: it sits after conductor_agent
+    # in run_agent_in_process's signature, and a positional pass put
+    # it in conductor_agent instead — the agent never journaled (the
+    # queue is truthy, so the conductor-variant hint applied too) and
+    # every run-journal relay since #26 has been polling an empty
+    # journal (issue #35).
+    process = multiprocessing.Process(
+        target=run_agent_in_process,
+        args=(
+            config_manager.config.get("llm", {}),
+            config_manager.config.get(
+                "orakle.servers", ["http://127.0.0.1:8100"]
+            ),
+            blueprint,
+            user_context,
+            goal,
+            max_turns,
+            result_queue,
+        ),
+        kwargs={
+            "blacklisted_providers": None,
+            "global_capabilities": global_capabilities,
+            "journal_queue": journal_queue,
+        },
+    )
+    process.start()
+
+    # Store process information for monitoring and result retrieval
+    step_registry[agent_id]["process"] = process
+    step_registry[agent_id]["result_queue"] = result_queue
+    step_registry[agent_id]["journal_queue"] = journal_queue
+    step_registry[agent_id]["journal"] = []
+    step_registry[agent_id]["pid"] = process.pid
+    step_registry[agent_id]["status"] = "RUNNING"
+    step_registry[agent_id]["start_time"] = time.time()
+    return agent_id
+
+
+@app.route("/v1/routines", methods=["GET"])
+def list_routines():
+    """Named framework routines spawnable by the conversation.
+
+    Routines are code-owned blueprints (see routines.py) — the caller
+    supplies only a goal; the process lives in the blueprint.
+    """
+    return jsonify(
+        {
+            "routines": [
+                {"name": name, "description": entry["description"],
+                 "triggerable_by_default": bool(
+                     entry.get("triggerable_by_default")
+                 )}
+                for name, entry in ROUTINES.items()
+            ]
+        }
+    ), 200
+
+
+@app.route("/v1/routines/<routine_name>/run", methods=["POST"])
+def run_routine(routine_name: str):
+    """Trigger a named routine as a detached Bureau agent.
+
+    Payload: goal (required — the routine's task, e.g. the routine the
+    user wants authored), user_context (optional), max_turns (optional),
+    execution_timeout (optional). The blueprint is code-owned; callers
+    cannot override it. Returns 202 with the agent_id; the completion
+    report arrives through the agent-completion pipeline.
+    """
+    entry = get_routine(routine_name)
+    if entry is None:
+        known = ", ".join(ROUTINES) or "none"
+        return jsonify(
+            {
+                "error": f"Unknown routine '{routine_name}'."
+                f" Available: {known}."
+            }
+        ), 404
+
+    data = request.json or {}
+    goal = data.get("goal")
+    if not goal or not isinstance(goal, str):
+        return jsonify(
+            {
+                "error": "Missing 'goal' in request body (what the"
+                " routine should do)."
+            }
+        ), 400
+
+    try:
+        agent_id = _spawn_detached_agent(
+            goal=goal,
+            blueprint=entry["blueprint"],
+            user_context=data.get("user_context", {}),
+            max_turns=data.get("max_turns"),
+            execution_timeout=data.get(
+                "execution_timeout",
+                config_manager.get("bureau.agent_timeout", 600),
+            ),
+        )
+        return jsonify(
+            {
+                "agent_id": agent_id,
+                "routine": routine_name,
+                "status": "RUNNING",
+                "execution_timeout": step_registry[agent_id][
+                    "execution_timeout"
+                ],
+            }
+        ), 202
+    except Exception as e:
+        logger.error(
+            f"Failed to spawn routine '{routine_name}': {e}", exc_info=True
+        )
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/v1/agents", methods=["POST"])
 def create_agent():
     """
@@ -723,69 +877,14 @@ def create_agent():
         "execution_timeout", config_manager.get("bureau.agent_timeout", 600)
     )
 
-    # Generate a unique ID for this run
-    agent_id = str(uuid.uuid4())
-
     try:
-        # Get configuration needed for the process
-        llm_config = config_manager.config.get("llm", {})
-        orakle_servers = config_manager.config.get(
-            "orakle.servers", ["http://127.0.0.1:8100"]
+        agent_id = _spawn_detached_agent(
+            goal=goal,
+            blueprint=blueprint,
+            user_context=user_context,
+            max_turns=max_turns,
+            execution_timeout=execution_timeout,
         )
-
-        # Initialize task record
-        step_registry[agent_id] = {
-            "id": agent_id,
-            "status": "PENDING",
-            "goal": goal,
-            "response": None,
-            "turns_used": 0,
-            "skills_executed": [],
-            "failure_reason": None,
-            "error": None,
-            "execution_timeout": execution_timeout,
-            "future": None,
-        }
-
-        # Create a Queue for the agent result
-        result_queue = multiprocessing.Queue()
-        # Queue mirroring the agent's run journal (issue #26)
-        journal_queue = multiprocessing.Queue()
-
-        # Launch a separate process for the agent.
-        # journal_queue rides as a KEYWORD: it sits after conductor_agent
-        # in run_agent_in_process's signature, and a positional pass put
-        # it in conductor_agent instead — the agent never journaled (the
-        # queue is truthy, so the conductor-variant hint applied too) and
-        # every run-journal relay since #26 has been polling an empty
-        # journal (issue #35).
-        process = multiprocessing.Process(
-            target=run_agent_in_process,
-            args=(
-                llm_config,
-                orakle_servers,
-                blueprint,
-                user_context,
-                goal,
-                max_turns,
-                result_queue,
-            ),
-            kwargs={
-                "blacklisted_providers": None,
-                "global_capabilities": global_capabilities,
-                "journal_queue": journal_queue,
-            },
-        )
-        process.start()
-
-        # Store process information for monitoring and result retrieval
-        step_registry[agent_id]["process"] = process
-        step_registry[agent_id]["result_queue"] = result_queue
-        step_registry[agent_id]["journal_queue"] = journal_queue
-        step_registry[agent_id]["journal"] = []
-        step_registry[agent_id]["pid"] = process.pid
-        step_registry[agent_id]["status"] = "RUNNING"
-        step_registry[agent_id]["start_time"] = time.time()
 
         return (
             jsonify(
