@@ -270,6 +270,105 @@ class Conductor:
     # Plan triggering
     # ------------------------------------------------------------------
 
+    def reload_plans(self) -> Dict[str, Any]:
+        """Re-scan the plans directory. SURGICAL by design:
+
+        - In-flight runs are never disturbed: executor threads hold their
+          own captured Plan reference (see _execute_plan), so plan objects
+          are swapped in place; LOCKS and per-plan STATUS are preserved
+          (a fresh lock would let a second run of a running plan overlap;
+          a status reset would orphan cancel and the completion watch).
+        - A plan whose file BROKE stays loaded (previous valid version in
+          service) and is reported under 'kept' + 'errors' — a typo must
+          never make a plan vanish, and an in-flight run keeps cancellation.
+        - A plan whose file is GONE is removed with its lock/status/cancel
+          flag — but only when idle; a running plan is kept and reported
+          (its executor holds its own reference; cancellation keeps working).
+        - New valid files are added with fresh lock/idle status.
+        - Files that fail to parse are reported under 'errors'; a
+          previously loaded (still valid) version stays in service.
+
+        Reload never validates drafts against the plan format contract:
+        this is the load gate, exactly as permissive as startup.
+        """
+        receipt: Dict[str, Any] = {
+            "added": [],
+            "updated": [],
+            "kept": [],
+            "removed": [],
+            "errors": {},
+        }
+        scanned: Dict[str, Plan] = {}
+        broken_files = set()
+        present_files = set()
+        if self.plans_dir.exists():
+            for filepath in sorted(self.plans_dir.glob("*.yaml")):
+                present_files.add(filepath.stem)
+                try:
+                    plan = Plan(filepath)
+                    scanned[plan.name] = plan
+                except PlanValidationError as e:
+                    broken_files.add(filepath.stem)
+                    receipt["errors"][filepath.name] = str(e)
+                except Exception as e:
+                    broken_files.add(filepath.stem)
+                    logger.error(
+                        "Unexpected error reloading plan '%s': %s",
+                        filepath.name,
+                        e,
+                        exc_info=True,
+                    )
+                    receipt["errors"][filepath.name] = f"unexpected: {e}"
+
+        for name, plan in scanned.items():
+            if name in self.plans:
+                self.plans[name] = plan
+                receipt["updated"].append(name)
+            else:
+                self.plans[name] = plan
+                self._locks[name] = threading.Lock()
+                self.plan_status[name] = {
+                    "state": "idle",
+                    "last_run": None,
+                    "last_result": None,
+                    "last_failure": None,
+                }
+                receipt["added"].append(name)
+
+        for name in list(self.plans):
+            if name in scanned:
+                continue
+            if name in broken_files:
+                # File exists but no longer parses: keep the previous valid
+                # version in service (reported in 'errors' too).
+                receipt["kept"].append(name)
+                continue
+            running = (
+                self.plan_status.get(name, {}).get("current_run_id")
+                is not None
+            )
+            if running:
+                # File deleted while the plan runs: keep serving the
+                # in-memory version so cancel/notify keep working.
+                receipt["kept"].append(name)
+            else:
+                self.plans.pop(name, None)
+                self._locks.pop(name, None)
+                self.plan_status.pop(name, None)
+                self._cancel_requested.pop(name, None)
+                receipt["removed"].append(name)
+
+        logger.info(
+            "Plans reloaded: %d added, %d updated, %d kept (in-flight),"
+            " %d removed, %d error(s)",
+            len(receipt["added"]),
+            len(receipt["updated"]),
+            len(receipt["kept"]),
+            len(receipt["removed"]),
+            len(receipt["errors"]),
+        )
+        return receipt
+
     def trigger_plan(
         self, plan_name: str, avoid_if: Optional[Any] = None,
         variables: Optional[Dict[str, Any]] = None,
@@ -522,6 +621,7 @@ class Conductor:
                             goal=resolved_goal,
                             blacklisted_providers=blacklisted_providers,
                             scratchpad=scratchpad,
+                            language=plan.raw.get("language", "en"),
                         )
                     elif step_node.type == "skill":
                         step_id = self._spawn_skill(
@@ -1322,6 +1422,7 @@ class Conductor:
         goal: str,
         blacklisted_providers: Any = None,
         scratchpad: Optional[Scratchpad] = None,
+        language: str = "en",
     ) -> str:
         """Spawn an agent process, reusing the Bureau infrastructure."""
         from ainara.bureau.server import run_agent_in_process
@@ -1341,8 +1442,11 @@ class Conductor:
                 rendered if isinstance(rendered, str) else str(rendered)
             )
 
-        plan = self.plans[plan_name]
-        user_context = {"language": plan.raw.get("language", "en")}
+        # user_context comes from the CALLER's captured plan (passed as
+        # 'language'), NOT from self.plans[plan_name] — a mid-run reload
+        # swaps plan objects and the executor must see one consistent
+        # snapshot for the whole run.
+        user_context = {"language": language}
 
         process = multiprocessing.Process(
             target=run_agent_in_process,

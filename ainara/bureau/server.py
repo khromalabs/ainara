@@ -32,6 +32,8 @@ from typing import Any, Dict, Optional
 from flask import Flask, jsonify, request
 
 from ainara.bureau.conductor import Conductor
+from ainara.bureau.plan import Plan, PlanValidationError, parse_plan_source
+from ainara.bureau.plan_schema import get_plan_schema, validate_structure
 from ainara.framework.config import ConfigManager
 from ainara.framework.connectors.manager import ConnectorManager
 from ainara.framework.connectors.router import ConnectorRouter
@@ -972,6 +974,143 @@ def list_conductor_plans():
     if conductor is None:
         return jsonify({"error": "Conductor not initialized"}), 503
     return jsonify(conductor.get_plans()), 200
+
+
+@app.route("/v1/conductor/plans/schema", methods=["GET"])
+def conductor_plan_schema():
+    """The authoritative plan format contract (see plan_schema.py).
+
+    Static payload — served whether or not the Conductor is initialized,
+    so plan-authoring agents can ground themselves before anything runs.
+    """
+    return jsonify(get_plan_schema()), 200
+
+
+@app.route("/v1/conductor/plans/validate", methods=["POST"])
+def validate_conductor_plan():
+    """Validate a plan draft: contract structure + semantic battery + roster.
+
+    Layer 1 (source 'contract'): structural checks derived from the plan
+    format contract — unknown keys, field types, required fields. Fail-closed
+    for authored drafts; the file load path stays permissive (legacy plans
+    keep loading).
+
+    Layer 2 (source 'plan'): the real Plan battery via
+    Plan.from_yaml_text() — references, dependency chains, cycles — run in
+    this process with this config ('validate where you load').
+
+    Layer 3 (source 'roster'): every skill step's capability id is checked
+    against the same global capability payload the agent workers receive;
+    unknown ids come back with the closest known matches. Skipped when the
+    roster is not loaded yet (response carries roster_checked: false).
+
+    All layers report into one errors list so a drafting agent gets the full
+    correction surface per roundtrip. A completed validation is HTTP 200
+    even when invalid — 'valid' carries the verdict.
+    """
+    body = request.get_json(force=True, silent=True) or {}
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return jsonify(
+            {
+                "valid": False,
+                "errors": [
+                    {
+                        "source": "request",
+                        "message": "Missing 'text' (the plan YAML string)"
+                        " in the request body.",
+                    }
+                ],
+            }
+        ), 400
+    name = str(body.get("name") or "<draft>")
+    base_dir = None
+    if config_manager and config_manager.config_file_path:
+        base_dir = Path(config_manager.config_file_path).parent / "bureau"
+
+    errors = []
+
+    # Layer 1: contract structure (needs the parsed raw mapping)
+    raw = None
+    try:
+        raw = parse_plan_source(text, name=name, include_base=base_dir)
+    except PlanValidationError as e:
+        errors.append({"source": "contract", "message": str(e)})
+    if raw is not None:
+        errors.extend(
+            {"source": "contract", "message": m}
+            for m in validate_structure(raw)
+        )
+
+    # Layer 2: the real semantic battery (exact load pipeline)
+    try:
+        Plan.from_yaml_text(text, name=name, base_dir=base_dir)
+    except PlanValidationError as e:
+        errors.append({"source": "plan", "message": str(e)})
+    except Exception as e:  # never let a draft crash the endpoint
+        logger.exception("Unexpected error validating plan draft '%s'", name)
+        errors.append(
+            {"source": "plan", "message": f"Unexpected validation error: {e}"}
+        )
+
+    # Layer 3: capability roster existence + closest matches
+    roster_checked = False
+    if raw is not None and global_capabilities:
+        roster_checked = True
+        import difflib
+
+        known = [
+            c.get("name")
+            for c in global_capabilities
+            if isinstance(c, dict) and c.get("name")
+        ]
+        known_set = set(known)
+        for step_name, step in raw.get("steps", {}).items():
+            if not isinstance(step, dict) or step.get("type") != "skill":
+                continue
+            skill_id = step.get("skill")
+            if skill_id in known_set:
+                continue
+            close = difflib.get_close_matches(
+                str(skill_id), known, n=3, cutoff=0.4
+            )
+            hint = (
+                f" Closest known capabilities: {', '.join(close)}."
+                if close
+                else " No similar capability is loaded."
+            )
+            errors.append(
+                {
+                    "source": "roster",
+                    "message": (
+                        f"step '{step_name}' references unknown capability"
+                        f" '{skill_id}'.{hint}"
+                    ),
+                }
+            )
+
+    return jsonify(
+        {
+            "valid": not errors,
+            "plan_name": name,
+            "roster_checked": roster_checked,
+            "errors": errors,
+        }
+    ), 200
+
+
+@app.route("/v1/conductor/reload-plans", methods=["POST"])
+def reload_conductor_plans():
+    """Re-scan the plans directory without disturbing in-flight runs.
+
+    Surgical (see Conductor.reload_plans): locks and status are preserved,
+    in-flight plans keep their in-memory version even if their file broke
+    or vanished. Never cancels executions. The receipt reports what was
+    added/updated/kept/removed plus per-file parse errors.
+    """
+    if conductor is None:
+        return jsonify({"error": "Conductor not initialized"}), 503
+    return jsonify(conductor.reload_plans()), 200
 
 
 @app.route("/v1/conductor/plans/<plan_name>/run", methods=["POST"])
