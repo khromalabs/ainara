@@ -485,6 +485,38 @@ def initialize_components():
         )
 
 
+def build_agent_menu(
+    blueprint: dict,
+    agent_capabilities: list,
+    global_capabilities: list,
+    llm_backend: Any,
+) -> str:
+    """Build the Agent-specific system-message capability menu.
+
+    Default projection: the ID-free capability digest compiled from the
+    blueprint's allowed_skills subset — the same ability menu the chat
+    model sees (docs/architecture/orakle-routing.md), derived from the
+    capability payload so parameter facts can never drift from
+    hand-written text. Hash-cached per skill combination; falls back to
+    the mechanical projection; never raises.
+
+    ARTIFACT-AUTHOR VIEW: a blueprint may declare
+    'capability_view: authoring' — the agent composes artifacts that
+    must name capabilities by id (e.g. Conductor plan drafts), so it
+    gets the ID-full roster over the FULL payload. Vocabulary is not
+    permission: the roster teaches the whole capability vocabulary,
+    while executable skills (the middleware's capabilities) stay
+    restricted to allowed_skills. The roster is a pure mechanical
+    projection — no LLM pass, no cache.
+    """
+    capability_view = blueprint.get("capability_view")
+    if capability_view == "authoring":
+        from ainara.framework.capability_roster import build_capability_roster
+
+        return build_capability_roster(global_capabilities or [])
+    return build_capability_digest(agent_capabilities, llm_backend)
+
+
 def run_agent_in_process(
     llm_config: dict,
     orakle_servers: list,
@@ -546,16 +578,10 @@ def run_agent_in_process(
             s for s in global_capabilities or [] if s["name"] in allowed_skills
         ]
 
-    # Build the Agent-specific system message. The agent plans multi-step
-    # goals from this prompt, so it gets the capability digest compiled
-    # from its blueprint's allowed_skills subset — the same ID-free ability
-    # menu the chat model sees (docs/architecture/orakle-routing.md),
-    # derived from the capability payload so parameter facts can never
-    # drift from hand-written text. Compilation is hash-cached per skill
-    # combination and falls back to the mechanical projection; it never
-    # raises.
-    capabilities_menu = build_capability_digest(
-        agent_capabilities, llm_backend
+    # Build the Agent-specific system message from the blueprint's view
+    # (see build_agent_menu for the digest-vs-authoring-roster contract).
+    capabilities_menu = build_agent_menu(
+        blueprint, agent_capabilities, global_capabilities, llm_backend
     )
     from ainara.framework.template_manager import TemplateManager
 
