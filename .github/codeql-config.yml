@@ -1,0 +1,13 @@
+name: "Ainara CodeQL config"
+
+# Paths excluded from extraction (not just from triggering).
+# Keeps the venv, build artifacts and vendored/legacy trees out of
+# the database so results stay relevant to first-party code.
+paths-ignore:
+  - venv
+  - build
+  - dist
+  - resources-old
+  - ainara.egg-info
+  - node_modules
+  - polaris/node_modules

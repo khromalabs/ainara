@@ -1,0 +1,49 @@
+name: CodeQL Analysis
+
+on:
+  push:
+    branches:
+      - dev012
+  pull_request:
+    branches:
+      - dev012
+  workflow_dispatch:
+  schedule:
+    # Weekly scan (Mondays 04:23 UTC); scheduled runs execute against
+    # the default branch (dev012).
+    - cron: '23 4 * * 1'
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      # Required to upload results to the Code Scanning tab
+      security-events: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: python
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql-config.yml
+
+      # No explicit build step needed: Python is interpreted and the
+      # Polaris frontend is plain source-analyzed JavaScript.
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
