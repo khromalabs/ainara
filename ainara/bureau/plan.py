@@ -54,6 +54,44 @@ DYNAMIC_PLACEHOLDER_RE = re.compile(
 BUILTIN_STATIC_ROOTS = frozenset(default_template_context())
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys.
+
+    PyYAML's default silently merges duplicates (last-wins): a rename to an
+    existing step name would swallow a step with no error at all. Every plan
+    parse goes through this loader so both the file load path and in-memory
+    draft validation share the same strictness (single validator, every
+    entry point).
+    """
+
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                hash(key)
+            except TypeError:
+                raise PlanValidationError(
+                    f"Unhashable mapping key in plan YAML: {key_node.value!r}"
+                )
+            if key in mapping:
+                raise PlanValidationError(
+                    f"Duplicate mapping key '{key}' in plan YAML. The parser"
+                    " refuses duplicates because last-wins merging would"
+                    " silently swallow a step or binding (e.g. a step renamed"
+                    " to an existing name)."
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _UniqueKeyLoader.construct_mapping,
+)
+
+
 class PlanValidationError(Exception):
     """Raised when a plan YAML is invalid."""
 
@@ -155,6 +193,123 @@ def iter_dynamic_refs(steps: Dict[str, StepNode]) -> List[Tuple[str, str]]:
     return found
 
 
+def resolve_app_include(target: str) -> Path:
+    """Resolve ``'@vendor.bundle/relative/path'`` against Nexus app roots.
+
+    Scans dev roots (``nexus.dev_apps``) and installed apps
+    (``<data>/nexus/.apps/``) via ``get_nexus_base_paths()`` and matches
+    each root's manifest identity (``provider.name``), never directory
+    names. The returned path is the file inside that app's bundle
+    payload; escaping the bundle root via ``..`` is rejected.
+    """
+    from ainara.framework.config import ConfigManager
+    from ainara.framework.nexus_apps import resolve_app_payload
+
+    app_id, _, rel = target.partition("/")
+    if not app_id or not rel:
+        raise PlanValidationError(
+            f"Invalid app include '@{target}'; expected"
+            " '@vendor.bundle/relative/path'"
+        )
+
+    seen_apps = []
+    for root in ConfigManager().get_nexus_base_paths():
+        resolved = resolve_app_payload(root)
+        if not resolved:
+            continue
+        vendor, bundle, payload_dir = resolved
+        seen_apps.append(f"{vendor}.{bundle}")
+        if f"{vendor}.{bundle}" != app_id:
+            continue
+        candidate = (payload_dir / rel).resolve()
+        try:
+            candidate.relative_to(payload_dir.resolve())
+        except ValueError:
+            raise PlanValidationError(
+                f"App include '@{target}' escapes app '{app_id}' bundle root"
+            )
+        return candidate
+    raise PlanValidationError(
+        f"App '{app_id}' not found for include '@{target}'."
+        " Install the app (or register it under nexus.dev_apps)."
+        f" Apps visible to this plan: {sorted(set(seen_apps)) or 'none'}"
+    )
+
+
+def _resolve_includes_text(text: str, name: str, include_base) -> str:
+    """Replace !include directives with referenced file contents, in-memory
+    only.
+
+    Resolution is multi-pass (depth-capped): an included file may itself
+    contain !include directives — e.g. a user-owned wrapper plan that
+    splices in a bundle-shipped plan body whose own include pulls the
+    user's personalization file.
+
+    Relative paths ALWAYS resolve against *include_base* — the plan file's
+    directory (the plan's personalization scope: a bundle-shipped body
+    spliced into a wrapper picks up the user's own companion files, e.g. a
+    personalization ``.inc``, from the wrapper's directory, never the
+    bundle's own copies). For in-memory drafts *include_base* is the
+    directory the draft would be saved to; ``None`` rejects relative
+    includes (only '@vendor.bundle/...' targets work without a save
+    target). ``@vendor.bundle/path`` targets resolve against installed app
+    bundles instead (see resolve_app_include).
+    """
+    current = text
+    for _ in range(Plan.MAX_INCLUDE_DEPTH):
+        if not Plan.INCLUDE_RE.search(current):
+            return current
+
+        def replacer(match):
+            target = match.group(1).strip()
+            if target.startswith("@"):
+                filepath = resolve_app_include(target[1:])
+            else:
+                if include_base is None:
+                    raise PlanValidationError(
+                        f"Plan '{name}': relative include '{target}' cannot"
+                        " be resolved for an in-memory draft without a save"
+                        " target directory. Validate with the target plans"
+                        " directory, or remove the directive."
+                    )
+                filepath = include_base / target
+            try:
+                return filepath.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raise PlanValidationError(
+                    f"Include file not found: {filepath}"
+                )
+            except IsADirectoryError:
+                raise PlanValidationError(
+                    f"Include path is a directory: {filepath}"
+                )
+
+        current = Plan.INCLUDE_RE.sub(replacer, current)
+    raise PlanValidationError(
+        f"Plan '{name}': include nesting exceeds"
+        f" {Plan.MAX_INCLUDE_DEPTH} levels (include loop?)"
+    )
+
+
+def parse_plan_source(text: str, name: str = "<draft>", include_base=None):
+    """Resolve !include directives and parse plan YAML with duplicate-key
+    rejection. Raises PlanValidationError. Shared by the file load path and
+    in-memory draft validation — one parser, every entry point.
+    """
+    resolved = _resolve_includes_text(text, name, include_base)
+    try:
+        raw = yaml.load(resolved, Loader=_UniqueKeyLoader) or {}
+    except PlanValidationError:
+        raise
+    except Exception as e:
+        raise PlanValidationError(f"Failed to parse plan '{name}': {e}")
+    if not isinstance(raw, dict):
+        raise PlanValidationError(
+            f"Plan '{name}' must contain a YAML mapping"
+        )
+    return raw
+
+
 class Plan:
     """
     A conductor plan loaded from a YAML file.
@@ -172,7 +327,16 @@ class Plan:
 
     def __init__(self, filepath: Path):
         self.filepath = filepath
-        self.name = filepath.stem
+        self._include_base = filepath.parent
+        self._init_fields(filepath.stem)
+
+        self._load()
+        self._validate()
+
+    def _init_fields(self, name: str) -> None:
+        """Initialize the per-plan field set (shared by the file load path
+        and from_yaml_text)."""
+        self.name = name
         self.raw: Dict[str, Any] = {}
         self.on_failure: str = "notify"
         self.max_parallel: int = 4
@@ -181,118 +345,54 @@ class Plan:
         self.steps: Dict[str, StepNode] = {}
         self.variables: Dict[str, Any] = {}
         self.config_aliases: Dict[str, str] = {}
+        self.avoid_report_if = None
 
-        self._load()
-        self._validate()
+    @classmethod
+    def from_yaml_text(cls, text: str, name: str = "<draft>", base_dir=None):
+        """Validate a plan draft in memory through the exact load pipeline.
 
-    def _resolve_app_include(self, target: str) -> Path:
-        """Resolve ``'@vendor.bundle/relative/path'`` against Nexus app roots.
-
-        Scans dev roots (``nexus.dev_apps``) and installed apps
-        (``<data>/nexus/.apps/``) via ``get_nexus_base_paths()`` and matches
-        each root's manifest identity (``provider.name``), never directory
-        names. The returned path is the file inside that app's bundle
-        payload; escaping the bundle root via ``..`` is rejected.
+        ``name`` is the plan identity the draft would be saved under;
+        ``base_dir`` is the directory it would be saved to — relative
+        !include directives resolve against it exactly as they would at
+        load time. Without a base_dir, relative includes are rejected
+        (only '@vendor.bundle/...' targets resolve). Raises
+        PlanValidationError; duplicate mapping keys are rejected, never
+        merged.
         """
-        from ainara.framework.config import ConfigManager
-        from ainara.framework.nexus_apps import resolve_app_payload
-
-        app_id, _, rel = target.partition("/")
-        if not app_id or not rel:
-            raise PlanValidationError(
-                f"Invalid app include '@{target}'; expected"
-                " '@vendor.bundle/relative/path'"
-            )
-
-        seen_apps = []
-        for root in ConfigManager().get_nexus_base_paths():
-            resolved = resolve_app_payload(root)
-            if not resolved:
-                continue
-            vendor, bundle, payload_dir = resolved
-            seen_apps.append(f"{vendor}.{bundle}")
-            if f"{vendor}.{bundle}" != app_id:
-                continue
-            candidate = (payload_dir / rel).resolve()
-            try:
-                candidate.relative_to(payload_dir.resolve())
-            except ValueError:
-                raise PlanValidationError(
-                    f"App include '@{target}' escapes app '{app_id}' bundle root"
-                )
-            return candidate
-        raise PlanValidationError(
-            f"App '{app_id}' not found for include '@{target}'."
-            " Install the app (or register it under nexus.dev_apps)."
-            f" Apps visible to this plan: {sorted(set(seen_apps)) or 'none'}"
-        )
+        plan = cls.__new__(cls)
+        plan.filepath = None
+        plan._include_base = Path(base_dir) if base_dir else None
+        plan._init_fields(name)
+        plan._process_text(text)
+        plan._validate()
+        return plan
 
     def _resolve_includes(self, text: str) -> str:
-        """Replace !include directives with referenced file contents, in-memory
-        only.
-
-        Resolution is multi-pass (depth-capped): an included file may itself
-        contain !include directives — e.g. a user-owned wrapper plan that
-        splices in a bundle-shipped plan body whose own include pulls the
-        user's personalization file.
-
-        Relative paths ALWAYS resolve against the plan file's directory,
-        regardless of which file the directive came from. The plan file is
-        the user's personalization scope: a bundle-shipped body spliced into
-        a wrapper picks up the user's own companion files (e.g. a
-        personalization ``.inc``) from the wrapper's directory, never the
-        bundle's own copies. ``@vendor.bundle/path`` targets resolve against
-        installed app bundles instead (see _resolve_app_include).
-        """
-        current = text
-        for _ in range(self.MAX_INCLUDE_DEPTH):
-            if not self.INCLUDE_RE.search(current):
-                return current
-
-            def replacer(match):
-                target = match.group(1).strip()
-                if target.startswith("@"):
-                    filepath = self._resolve_app_include(target[1:])
-                else:
-                    filepath = self.filepath.parent / target
-                try:
-                    return filepath.read_text(encoding="utf-8")
-                except FileNotFoundError:
-                    raise PlanValidationError(
-                        f"Include file not found: {filepath}"
-                    )
-                except IsADirectoryError:
-                    raise PlanValidationError(
-                        f"Include path is a directory: {filepath}"
-                    )
-
-            current = self.INCLUDE_RE.sub(replacer, current)
-        raise PlanValidationError(
-            f"Plan '{self.name}': include nesting exceeds"
-            f" {self.MAX_INCLUDE_DEPTH} levels (include loop?)"
-        )
+        """Delegate include resolution to the shared implementation (see
+        _resolve_includes_text: multi-pass, relative paths resolve against
+        the plan file's directory — the user's personalization scope)."""
+        return _resolve_includes_text(text, self.name, self._include_base)
 
     def _load(self) -> None:
         """Load and parse the YAML file."""
         try:
-            raw_text = self._resolve_includes(
-                self.filepath.read_text(encoding="utf-8")
-            )
-            logger.debug(f"== CONDUCTOR PLAN {self.filepath} =========")
-            logger.debug(raw_text)
-            logger.debug("========================")
-            self.raw = yaml.safe_load(raw_text) or {}
+            raw_text = self.filepath.read_text(encoding="utf-8")
         except PlanValidationError:
             raise
         except Exception as e:
             raise PlanValidationError(
                 f"Failed to read plan file '{self.filepath}': {e}"
             )
+        logger.debug(f"== CONDUCTOR PLAN {self.filepath} =========")
+        logger.debug(raw_text)
+        logger.debug("========================")
+        self._process_text(raw_text)
 
-        if not isinstance(self.raw, dict):
-            raise PlanValidationError(
-                f"Plan file '{self.filepath}' must contain a YAML mapping"
-            )
+    def _process_text(self, text: str) -> None:
+        """Parse plan text (includes resolved, duplicate keys rejected) and
+        process the top-level mapping. Shared by the file load path and
+        from_yaml_text — one code path serves both, zero drift."""
+        self.raw = parse_plan_source(text, self.name, self._include_base)
 
         # Optional top-level fields
         self.on_failure = self.raw.get("on_failure", "notify")
