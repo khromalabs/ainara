@@ -106,6 +106,7 @@ class SystemPlans(Skill):
             Optional[str],
             "The complete plan YAML document ('check' and 'save'). Must"
             " follow the format from action='schema' exactly.",
+            "verbatim",
         ] = None,
         overwrite: Annotated[
             bool,

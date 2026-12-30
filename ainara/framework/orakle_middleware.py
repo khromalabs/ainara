@@ -153,6 +153,15 @@ _FUZZY_ORAKLE_RE = re.compile(
 # with the next token — keep it buffered meanwhile.
 _BARE_TRAILING_ORAKLE_RE = re.compile(r"(?:^|[^a-z0-9_-])orakle$")
 
+# Fenced code blocks in orakle tag content: the mechanical carrier for
+# VERBATIM parameters (payload-declared values that must cross from the
+# caller's content to execution without the selection LLM re-typing
+# them). Group 1: optional info string (may name the target parameter);
+# group 2: block body.
+_FENCED_BLOCK_RE = re.compile(
+    r"```([A-Za-z0-9_-]*)[^\n]*\n(.*?)```", re.DOTALL
+)
+
 # Static fallback for the C1 offload size trigger (issue #37): used only
 # when no context window can be resolved (the ratio-based derivation is
 # unavailable). Matches the pre-derivation default so the protective
@@ -662,6 +671,17 @@ def format_skill_block(
             f"- {param_name} ({param_type}, {param_required}):"
             f" {param_desc}"
         )
+        if param_info.get("verbatim", False):
+            # Payload-declared verbatim parameter: the middleware extracts
+            # this value MECHANICALLY from a fenced block in the tag
+            # content, bypassing the selection LLM's parameter filling.
+            # The instruction rides on the payload so it can never drift
+            # from the flag.
+            block += (
+                " VERBATIM: pass the complete value in ONE fenced code"
+                " block (```...```) in the tag content — do NOT copy it"
+                " into parameters; it is extracted mechanically."
+            )
         if not param_info.get("required", False):
             block += f" Default: {param_default}"
         block += "\n"
@@ -2451,6 +2471,14 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         # Get skill info to check its type
         skill_info = self._get_skill_info(selected_skill_id)
 
+        # VERBATIM parameters: payload-declared values (e.g. a full plan
+        # YAML draft) are extracted mechanically from fenced blocks in
+        # the tag content, overriding whatever the selection LLM filled —
+        # the selection layer never re-types large artifacts (the
+        # lossless channel, plan-builder proposal §3.6). Both the chat
+        # and the agent paths flow through here.
+        self._apply_verbatim_params(skill_info, parameters, orakle_data)
+
         # Execute the selected skill with parameters
         result = self.execute_orakle_command(
             selected_skill_id, parameters, chat_history
@@ -3450,6 +3478,66 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return analysis, json.dumps(parsed)
         except (TypeError, ValueError):
             return analysis, result
+
+    def _apply_verbatim_params(
+        self,
+        skill_info: dict,
+        parameters: dict,
+        orakle_data: Optional[str],
+    ) -> None:
+        """Extract VERBATIM parameter values mechanically from fenced
+        blocks in the tag content.
+
+        A payload-declared verbatim parameter (Annotated flag 'verbatim',
+        e.g. system_plans' yaml_text) carries a large mechanical payload
+        that must reach execution byte-exact. Re-typing it through the
+        selection LLM is a lossy, slow, JSON-escaping-prone hop — the
+        parser/protocol failure class in artifact form. Instead: fenced
+        code blocks in the tag content are the mechanical carrier.
+
+        Block selection, deterministic:
+        1. a block whose info string names the parameter (```yaml_text ...
+           ```) wins;
+        2. otherwise, with exactly one block and one verbatim param,
+           that block;
+        3. otherwise the LAST block (artifact-last convention).
+
+        Fail-open to the selection-filled value when no block is found:
+        the artifact gates downstream (plan validation) catch a mangled
+        copy anyway, and chat-path callers never learned the contract.
+        """
+        if not orakle_data:
+            return
+        run_info = skill_info.get("run_info", {})
+        params_meta = run_info.get("parameters") or {}
+        verbatim_names = [
+            name
+            for name, meta in params_meta.items()
+            if isinstance(meta, dict) and meta.get("verbatim")
+        ]
+        if not verbatim_names:
+            return
+        blocks = _FENCED_BLOCK_RE.findall(orakle_data)
+        if not blocks:
+            return
+        by_tag = {tag: body for tag, body in blocks if tag}
+        for name in verbatim_names:
+            if name in by_tag:
+                body = by_tag[name]
+            elif len(blocks) == 1 and len(verbatim_names) == 1:
+                body = blocks[0][1]
+            else:
+                body = blocks[-1][1]
+            # One trailing newline of the fenced block is formatting,
+            # not content.
+            parameters[name] = body.rstrip("\n")
+            logger.info(
+                "ORAKLE verbatim param '%s' extracted mechanically from"
+                " tag content (%d chars, %d block(s) available).",
+                name,
+                len(body),
+                len(blocks),
+            )
 
     def _get_skill_info(self, skill_id: str) -> dict:
         """

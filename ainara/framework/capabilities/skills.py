@@ -239,6 +239,7 @@ def _get_method_details(
             args = get_args(param_type_hint)
             actual_type = param_type_hint
             is_hidden = False
+            is_verbatim = False
 
             if origin is Annotated and len(args) >= 2:
                 actual_type = args[0]
@@ -253,6 +254,16 @@ def _get_method_details(
                 # Check for "hidden" flag in Annotated args
                 if "hidden" in args[1:]:
                     is_hidden = True
+
+                # Check for "verbatim" flag in Annotated args: the
+                # parameter carries large mechanical payloads (e.g. a
+                # full plan YAML draft) that must cross from the caller's
+                # tag content to execution WITHOUT the selection LLM
+                # re-typing them. The middleware extracts such values
+                # mechanically from a fenced block (see
+                # OrakleMiddleware._apply_verbatim_params).
+                if "verbatim" in args[1:]:
+                    is_verbatim = True
 
             # Generate JSON Schema for the type
             json_schema = _generate_json_schema(actual_type)
@@ -275,6 +286,7 @@ def _get_method_details(
                 "required": param.default is param.empty,
                 "description": param_desc,
                 "hidden": is_hidden,
+                "verbatim": is_verbatim,
                 "schema": json_schema,
             }
     except Exception as e:
