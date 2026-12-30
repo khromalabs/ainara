@@ -49,6 +49,7 @@ from ainara.framework.chat_memory import ChatMemory
 from ainara.framework.config import config
 from ainara.framework.dependency_checker import DependencyChecker
 from ainara.framework.filebrowse import browse_directory
+from ainara.framework.network_guard import register_network_guard
 from ainara.framework.green_memories import GREENMemories
 from ainara.framework.health_monitor import HealthMonitor
 from ainara.framework.llm import create_llm_backend
@@ -849,6 +850,9 @@ def _resolve_docs_site(nexus_paths, publisher: str, application: str):
 def create_app():
     llm = create_llm_backend(config.get("llm", {}))
     app.llm = llm
+
+    # Request-level source-network guard (framework-wide policy)
+    register_network_guard(app)
 
     # Initialize background event queue
     app.background_queue = []

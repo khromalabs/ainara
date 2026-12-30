@@ -35,6 +35,7 @@ from ainara.bureau.conductor import Conductor
 from ainara.framework.config import ConfigManager
 from ainara.framework.connectors.manager import ConnectorManager
 from ainara.framework.connectors.router import ConnectorRouter
+from ainara.framework.network_guard import register_network_guard
 from ainara.framework.llm import create_llm_backend
 from ainara.framework.logging_setup import logging_manager
 from ainara.framework.capability_digest import build_capability_digest
@@ -51,6 +52,8 @@ GRACE_PERIOD = 20
 logger = logging.getLogger("bureau")
 
 app = Flask(__name__)
+# Request-level source-network guard (framework-wide policy)
+register_network_guard(app)
 
 
 def _terminate_step(step_id: str, task: Dict[str, Any], reason: str) -> None:

@@ -34,6 +34,7 @@ from ainara.framework.config import config
 from ainara.framework.capabilities.manager import CapabilitiesManager
 from ainara.framework.health_monitor import HealthMonitor
 from ainara.framework.logging_setup import logging_manager
+from ainara.framework.network_guard import register_network_guard
 from ainara.orakle import __version__
 from ainara.orakle.scheduler import OrakleScheduler
 
@@ -153,6 +154,9 @@ def health_check():
 
 def create_app(internet_available: bool):
     """Create and configure the Flask application"""
+    # Request-level source-network guard (framework-wide policy)
+    register_network_guard(app)
+
     # Store internet status on the app object for access in routes like /health
     app.internet_available = internet_available
 

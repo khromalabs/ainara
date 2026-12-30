@@ -807,6 +807,14 @@
             "type": "object",
             "description": "Framework-level security and privacy guards applied mechanically to content leaving the machine.",
             "properties": {
+                "allowed_source_networks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": ["loopback", "tailscale"],
+                    "description": "Source networks allowed to reach the framework services (Orakle, PyBridge, Bureau). Entries are preset names ('loopback': the machine itself, incl. local reverse proxies and 'tailscale serve'; 'tailscale': the user's tailnet, CGNAT 100.64.0.0/10 + fd7a:115c:a1e0::/48; 'intranet': RFC 1918 private networks) or raw CIDR strings (e.g. '10.20.0.0/16'). Requests from any other source are rejected with 403 before routing. Invalid entries are logged and skipped (fail-open only for that entry, never for the guard)."
+                },
                 "redaction": {
                     "type": "object",
                     "description": "Mechanical secret redaction applied by file-analysis skills (fileread, filescanner) before content reaches any model.",
