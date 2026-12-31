@@ -255,6 +255,12 @@ function showSetupWizard(validationErrors = []) {
 }
 
 async function checkConfigAndProceed() {
+    // User quit during startup (splash ✕ / Alt+F4): performShutdown is
+    // already running — never open the wizard or surface errors on a
+    // dying app.
+    if (isShuttingDown) {
+        return false;
+    }
     const pybridgeUrl = config.get('pybridge.api_url', 'http://127.0.0.1:8101');
     try {
         // Use Electron's net module for requests to avoid external dependencies
@@ -518,6 +524,15 @@ async function appInitialization(firstInitialization = true) {
             await ServiceManager.startServices();
 
         if (!servicesStarted) {
+            // A user quit (splash ✕ / Alt+F4) during startup SIGINTs the
+            // services mid-start, which the ServiceManager reports as a
+            // bogus start failure ("exited unexpectedly before becoming
+            // healthy"). performShutdown is already running — bail
+            // silently instead of surfacing a startup error dialog.
+            if (isShuttingDown) {
+                Logger.info('Startup aborted by user quit during service start');
+                return;
+            }
             splashWindow.close();
             const options = {
                 type: 'question',
@@ -545,6 +560,10 @@ async function appInitialization(firstInitialization = true) {
         const timeout = 900000; // 900 seconds/15 min timeout
         let servicesHealthy = false;
         while (Date.now() - startTime < timeout) {
+            if (isShuttingDown) {
+                Logger.info('Startup aborted by user quit during health wait');
+                return;
+            }
             if (await ServiceManager.checkServicesHealth()) {
                 servicesHealthy = true;
                 break;
@@ -552,6 +571,11 @@ async function appInitialization(firstInitialization = true) {
             await new Promise(resolve => setTimeout(resolve, 5000));
         }
         if (!servicesHealthy) {
+            // Same user-quit-during-startup case as above: the quit path
+            // is already closing everything down.
+            if (isShuttingDown) {
+                return;
+            }
             splashWindow?.close();
             dialog.showErrorBox(
                 'Service Error',
@@ -598,10 +622,21 @@ async function appInitialization(firstInitialization = true) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         await splashWindow.close();
 
+        // The user may have quit (splash ✕ / Alt+F4) during this startup
+        // tail — clicking close exactly when 'Ready!' shows lands here.
+        // performShutdown is already running: skip tray, shortcuts and
+        // window show entirely instead of running them against a dying
+        // app (the provider fetch below would hit the already-stopped
+        // backend and crash the tooltip setup).
+        if (isShuttingDown) {
+            Logger.info('Startup aborted by user quit after splash close');
+            return;
+        }
+
         // Read the start minimized setting
         await appCreateTray();
         let llmProviders = await ConfigHelper.getLLMProviders();
-        if (llmProviders) {
+        if (llmProviders && llmProviders.selected_provider) {
             tray.setToolTip('Ainara Polaris v' + app.getVersion() + " - " + truncateMiddle(llmProviders.selected_provider, 44));
         }
 
@@ -1006,6 +1041,11 @@ function updateTrayIcon(state, notifications=null) {
 }
 
 function truncateMiddle(str, maxLength) {
+    if (!str) {
+        // Backend config fetch can fail (e.g. quit during startup, or
+        // PyBridge briefly down on a tray refresh): no string to trim.
+        return '';
+    }
     if (str.length <= maxLength) {
         return str;
     }
