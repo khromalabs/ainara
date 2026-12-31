@@ -96,7 +96,29 @@
             margin-top: 20px;
             position: absolute;
             top: 0;
-            right: 20px;
+            right: 48px;
+        }
+
+        .close-btn {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            width: 28px;
+            height: 28px;
+            border: none;
+            border-radius: 3px;
+            background: rgba(255, 255, 255, 0.08);
+            color: rgba(255, 255, 255, 0.6);
+            font-size: 14px;
+            line-height: 1;
+            padding: 0;
+            cursor: pointer;
+            z-index: 10;
+        }
+
+        .close-btn:hover {
+            background: rgba(255, 255, 255, 0.18);
+            color: #ffffff;
         }
     </style>
 </head>
@@ -111,6 +133,7 @@
             </div>
         </div>
         <div class="version" id="version">Version 0.12.0</div>
+        <button class="close-btn" id="close-btn" title="Quit Polaris">&#10005;</button>
     </div>
 
     <script>
@@ -127,6 +150,13 @@
 
             // Update progress bar
             document.getElementById('progress').style.width = `${progress}%`;
+        });
+
+        // Visible quit affordance (frameless window): routes through the
+        // same 'close' event handler SplashWindow uses for Alt+F4, so
+        // button and taskbar close share one quit path.
+        document.getElementById('close-btn').addEventListener('click', () => {
+            window.close();
         });
     </script>
 </body>
