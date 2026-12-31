@@ -279,6 +279,8 @@ Pending items (possible future work):
 ## Related
 
 - Design intent: [ui-philosophy.md](../guidelines/ui-philosophy.md)
+- Chat liveness timeouts and the Ctrl+C/Esc exchange grammar:
+  [chat-liveness-and-cancel.md](chat-liveness-and-cancel.md)
 - STT/review future (per-turn accumulator, FSM): tracked in
   [issue #20](https://github.com/khromalabs/ainara/issues/20)
 - GitHub issues: #19 (lifecycle/PTT), #20 (STT rework), #21 (stray clicks)
