@@ -1008,6 +1008,66 @@ class OrakleMiddleware:
                 },
             )
 
+    def reload_capabilities(self) -> dict:
+        """Trigger a hot reload of the Orakle capability roster and
+        refresh the local mirror.
+
+        POSTs Orakle's /capabilities/reload endpoint (in-process
+        re-discovery on the Orakle side — no service restart), then
+        re-fetches the roster so the matcher, digest cache and selection
+        layer observe the updated capability set. Used by the
+        /reloadcapabilities command for the manual edit flow: the user
+        writes or drops a skill file by hand and forces the roster to
+        catch up (same machinery the skill builder triggers via its
+        reload_capabilities result field).
+
+        Returns a summary dict: ``{"success": bool, "servers": [...],
+        "refreshed": bool}`` where servers carries each Orakle server's
+        reload outcome (generation, count, errors).
+        """
+        servers = []
+        any_ok = False
+        for server in self.orakle_servers:
+            endpoint = f"{server.rstrip('/')}/capabilities/reload"
+            try:
+                response = requests.post(endpoint, timeout=30)
+                response.raise_for_status()
+                data = response.json()
+                ok = bool(data.get("success"))
+                any_ok = any_ok or ok
+                servers.append(
+                    {
+                        "server": server,
+                        "success": ok,
+                        "generation": data.get("generation"),
+                        "count": data.get("count"),
+                        "errors": data.get("errors", []),
+                    }
+                )
+            except Exception as e:
+                logger.error(
+                    f"Capability reload failed on {endpoint}: {e}"
+                )
+                servers.append(
+                    {"server": server, "success": False, "error": str(e)}
+                )
+
+        refreshed = False
+        if any_ok:
+            try:
+                refreshed = self.refresh_capabilities()
+            except Exception:
+                logger.error(
+                    "Local capability refresh after Orakle reload failed.",
+                    exc_info=True,
+                )
+
+        return {
+            "success": any_ok,
+            "servers": servers,
+            "refreshed": refreshed,
+        }
+
     def refresh_capabilities(self) -> bool:
         """Re-fetch the Orakle capability roster and re-register it with
         the matcher, without restarting PyBridge.
