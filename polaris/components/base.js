@@ -380,6 +380,7 @@ class BaseComponent extends HTMLElement {
                     app_data_invalid: 'App returned unreadable data',
                     consent_denied: 'Analysis declined',
                     agent_cancelled: 'Agent run stopped',
+                    chat_cancelled: 'Answer stopped',
                 };
                 const label = labels[kind] || 'Notice';
                 codeBlocks.push(

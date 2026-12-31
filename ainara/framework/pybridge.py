@@ -30,6 +30,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 import wave
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -2030,13 +2031,58 @@ def create_app():
     def framework_chat():
         data = request.get_json()
 
+        # Per-turn cancellation (slow-model proposal §2): the client
+        # supplies the turn id so it can cancel by id while the
+        # keep-alive stream runs; callers that don't care (curl,
+        # unattended POSTs) get a server-side one that simply never
+        # gets cancelled.
+        turn_id = data.get("turn_id") or str(uuid.uuid4())
+
         def generate():
-            for event in app.chat_manager.chat_completion(
-                data["message"], stream="json"
-            ):
-                yield event
+            app.chat_manager.begin_chat_turn(turn_id)
+            inner = app.chat_manager.chat_completion(
+                data["message"], stream="json", turn_id=turn_id
+            )
+            try:
+                for event in inner:
+                    yield event
+            except GeneratorExit:
+                # SSE client disconnect (the com-ring reader.cancel() on
+                # Escape). This is already an implicit cancel — the turn
+                # must not keep generating nobody is reading — so mark
+                # the flag before propagating the interpreter unwind.
+                app.chat_manager.cancel_chat_turn(turn_id)
+                raise
+            finally:
+                # Deterministic close of the engine generator: delivers
+                # GeneratorExit inside chat_completion at its current
+                # yield point immediately, instead of waiting for GC
+                # finalization (previously the only, accidental and
+                # late, cancellation).
+                inner.close()
+                app.chat_manager.end_chat_turn(turn_id)
 
         return Response(generate(), mimetype="text/event-stream")
+
+    @app.route("/framework/chat/cancel", methods=["POST"])
+    def framework_chat_cancel():
+        """Cancel an in-flight chat turn (slow-model proposal §2).
+
+        Same contract as /agent/run/<run_id>/cancel (#35): the command
+        is user-authoritative — stopping work is not a grant, so no
+        one-shot token — and the registry is the validation (unknown or
+        already-finished turn ids simply report nothing to stop). The
+        explicit endpoint exists because TCP teardown timing is
+        unreliable with keep-alive connections: main-process code must
+        be able to cancel even when the stream is a connection nobody
+        is reading.
+        """
+        data = request.get_json(silent=True) or {}
+        turn_id = data.get("turn_id", "")
+        if not turn_id:
+            return jsonify({"error": "missing turn_id"}), 400
+        cancelled = app.chat_manager.cancel_chat_turn(turn_id)
+        return jsonify({"cancelled": cancelled})
 
     @app.route("/consent/<decision_id>", methods=["POST"])
     def consent_decision(decision_id):
