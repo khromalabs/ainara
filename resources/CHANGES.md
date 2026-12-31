@@ -37,6 +37,26 @@ Releases before 0.11.0 predate this file — the git history and the
 - Vector score-space contract fixed (unit normalization, startup probe,
   rebuild recipes); the injection floor fails open after sustained 100%
   prunes instead of silently blinding retrieval [9c53965f](https://github.com/khromalabs/ainara/commit/9c53965f).
+- Two-phase memory consolidation: a holistic pass reads the conversation
+  before touching the store, then each candidate memory is assimilated
+  individually — fewer merge mistakes, validated retractions, condensed
+  prompt [7d4b3c48](https://github.com/khromalabs/ainara/commit/7d4b3c48), [698f2ad0](https://github.com/khromalabs/ainara/commit/698f2ad0), [079db304](https://github.com/khromalabs/ainara/commit/079db304), [d1fb9b05](https://github.com/khromalabs/ainara/commit/d1fb9b05).
+- Supersession sweep: a periodic pass finds and resolves contradictions
+  between stored memories, so the memory store self-cleans instead of
+  accumulating stale facts [9efd67c8](https://github.com/khromalabs/ainara/commit/9efd67c8), [b82126e4](https://github.com/khromalabs/ainara/commit/b82126e4), [53486cb3](https://github.com/khromalabs/ainara/commit/53486cb3).
+- Lexical-coverage fusion on dense retrieval closes the recall gap for
+  exact names and rare terms vector search alone misses
+  [d63840c4](https://github.com/khromalabs/ainara/commit/d63840c4), [42c9dba7](https://github.com/khromalabs/ainara/commit/42c9dba7).
+- Reflex recall tuned: relevance floor and artifact cap [1b593677](https://github.com/khromalabs/ainara/commit/1b593677),
+  fires on big-picture transitions [272fb4c9](https://github.com/khromalabs/ainara/commit/272fb4c9), an ambient topic-profile
+  layer [902aea4d](https://github.com/khromalabs/ainara/commit/902aea4d), and memory relevance surfaced to the model
+  [db7a5d12](https://github.com/khromalabs/ainara/commit/db7a5d12); injection floor default raised to 0.30 [d40b6554](https://github.com/khromalabs/ainara/commit/d40b6554).
+- Proactive Deep Recall: when contextual memories fall short, the
+  assistant investigates instead of guessing; unclear shared-past
+  references trigger a clarifying recall step first
+  [3d84719c](https://github.com/khromalabs/ainara/commit/3d84719c), [9e45952f](https://github.com/khromalabs/ainara/commit/9e45952f).
+- Every fact in a Deep Recall digest now carries its date
+  [942e64e7](https://github.com/khromalabs/ainara/commit/942e64e7).
 
 ### Polaris agent loop
 
@@ -84,6 +104,13 @@ Releases before 0.11.0 predate this file — the git history and the
 - **Tab no longer switches views while typing** (temporarily, until the
   two windows merge — Tab keeps its composer-internal uses)
   [95545e2d](https://github.com/khromalabs/ainara/commit/95545e2d).
+- **Press the ring to talk**: the com-ring itself is now a push-to-talk
+  button [ed316162](https://github.com/khromalabs/ainara/commit/ed316162).
+- One-shot voice turn: the dictated turn is dispatched complete, and the
+  draft is cleared at dispatch — no double-send window
+  [8e5a7440](https://github.com/khromalabs/ainara/commit/8e5a7440).
+- Faster Esc discard arming: the red transition drops from ~1.5s to 0.5s
+  [73efa72a](https://github.com/khromalabs/ainara/commit/73efa72a).
 - The wake word is unchanged this cycle; its reliability work is the
   next phase [39f89568](https://github.com/khromalabs/ainara/commit/39f89568).
 
@@ -128,6 +155,15 @@ Releases before 0.11.0 predate this file — the git history and the
   expansion, lower read caps with paging carrying the rest [3a22a6f2](https://github.com/khromalabs/ainara/commit/3a22a6f2).
 - Secret redaction test harness (scripts) with layered leak heuristics
   [9f8a68b4](https://github.com/khromalabs/ainara/commit/9f8a68b4).
+- New `system_filewrite` skill with a refuse-if-exists guard — the
+  assistant can save files without ever silently overwriting one
+  [3abdf215](https://github.com/khromalabs/ainara/commit/3abdf215).
+- Standalone file-browse composer decoupled from any skill
+  [37b3fc4d](https://github.com/khromalabs/ainara/commit/37b3fc4d), [00c50bfe](https://github.com/khromalabs/ainara/commit/00c50bfe).
+- Security hardening: restricted CORS on PyBridge, fixed an audio path
+  traversal and a portal XSS, and added a shared source-network guard
+  across services [27a9877c](https://github.com/khromalabs/ainara/commit/27a9877c), [025aed92](https://github.com/khromalabs/ainara/commit/025aed92).
+- CodeQL static analysis runs on every push (#CI) [0805c914](https://github.com/khromalabs/ainara/commit/0805c914).
 
 ### Nexus Apps & licensing
 
@@ -143,6 +179,9 @@ Releases before 0.11.0 predate this file — the git history and the
 
 - User-contributable search engines with dynamic specialties (abdf9726,
   ba0ebaff).
+- Fetched web pages render with Chromium by default, so JavaScript-heavy
+  sites return real content instead of empty shells
+  [424179b2](https://github.com/khromalabs/ainara/commit/424179b2), [03f3399d](https://github.com/khromalabs/ainara/commit/03f3399d).
 - Vertical search types are now engine-exclusive [81d1b30a](https://github.com/khromalabs/ainara/commit/81d1b30a).
 - Generalized engine contract (init, participation policy, result metadata)
   [c9af0982](https://github.com/khromalabs/ainara/commit/c9af0982), [fd138288](https://github.com/khromalabs/ainara/commit/fd138288).
@@ -160,6 +199,16 @@ Releases before 0.11.0 predate this file — the git history and the
   recordings (#19) [51457a56](https://github.com/khromalabs/ainara/commit/51457a56).
 - ChatDisplay input fixes: focus recovery, draft preservation, shadow-DOM
   event handling (#19) [efa4ec96](https://github.com/khromalabs/ainara/commit/efa4ec96), [99243dbc](https://github.com/khromalabs/ainara/commit/99243dbc).
+- **`/browser` file browser**: browse the filesystem in the document view
+  — tree navigation, home hop, deep directory index and a compact facts
+  line [7dddbbf4](https://github.com/khromalabs/ainara/commit/7dddbbf4), [a54fce8d](https://github.com/khromalabs/ainara/commit/a54fce8d), [17ddd92e](https://github.com/khromalabs/ainara/commit/17ddd92e), [05b7102e](https://github.com/khromalabs/ainara/commit/05b7102e).
+- Document view takes advantage of the whole screen, and view switches
+  are choreographed (fade, morph, crossfade) instead of jarring
+  [f71ef9a7](https://github.com/khromalabs/ainara/commit/f71ef9a7), [680c2d09](https://github.com/khromalabs/ainara/commit/680c2d09), [4dc45fb2](https://github.com/khromalabs/ainara/commit/4dc45fb2).
+- Splash window gains a quit button so a stuck startup can be exited
+  cleanly [c0098437](https://github.com/khromalabs/ainara/commit/c0098437).
+- Loud startup error when the PTT key-state backend is missing
+  [8c6c40d4](https://github.com/khromalabs/ainara/commit/8c6c40d4).
 - Stacked document panels and the new `view`/`panel` UI surface contract
   [7d470f9a](https://github.com/khromalabs/ainara/commit/7d470f9a), [562e1bb4](https://github.com/khromalabs/ainara/commit/562e1bb4).
 - `/compact` condenses the session into a summary; `/context` shows live
@@ -169,6 +218,15 @@ Releases before 0.11.0 predate this file — the git history and the
 ### Skills framework
 
 - Capability denylist (`skills.disabled`) with wizard toggles [13a9200e](https://github.com/khromalabs/ainara/commit/13a9200e).
+- Skill enablement unified under the denylist; the wizard finish step
+  honors the effective state and renders per-skill advice
+  [d0df7ce4](https://github.com/khromalabs/ainara/commit/d0df7ce4), [1c5ff929](https://github.com/khromalabs/ainara/commit/1c5ff929), [71044e83](https://github.com/khromalabs/ainara/commit/71044e83), [d5adcec2](https://github.com/khromalabs/ainara/commit/d5adcec2).
+- `run_system_command` ships disabled by default; powerful meta-skills
+  stay behind explicit opt-in flags [20afa5ba](https://github.com/khromalabs/ainara/commit/20afa5ba), [9115a356](https://github.com/khromalabs/ainara/commit/9115a356).
+- Agent spawn enabled by default [06ae6e16](https://github.com/khromalabs/ainara/commit/06ae6e16).
+- Capabilities hot-reload for the skill-builder flow: new user skills are
+  usable without a restart [4dacf600](https://github.com/khromalabs/ainara/commit/4dacf600); `/reloadcapabilities` forces a
+  manual roster reload [03bf43c5](https://github.com/khromalabs/ainara/commit/03bf43c5).
 - Opt-in skill builder for LLM-scaffolded user skills (#12) [bbc1081c](https://github.com/khromalabs/ainara/commit/bbc1081c).
 - New core skills: habit-tracker and timezone (#11) [10f846a9](https://github.com/khromalabs/ainara/commit/10f846a9).
 - Multi-word skill class names derived in PascalCase (#5) [bd7daffb](https://github.com/khromalabs/ainara/commit/bd7daffb).
@@ -190,6 +248,14 @@ Releases before 0.11.0 predate this file — the git history and the
 - Bureau steps stop on timeout under Windows (#16) [8c5ebf02](https://github.com/khromalabs/ainara/commit/8c5ebf02).
 - Agents plan from a lean capability menu with per-step provider forensics
   [e9582278](https://github.com/khromalabs/ainara/commit/e9582278), [085f832a](https://github.com/khromalabs/ainara/commit/085f832a).
+- Orchestration plans get a formal format contract with validation and
+  reload endpoints; malformed or duplicate-key plans are rejected before
+  they run [4782a7a2](https://github.com/khromalabs/ainara/commit/4782a7a2), [4ebeb45d](https://github.com/khromalabs/ainara/commit/4ebeb45d).
+- Running plans can be canceled from the chat, and the conductor skill
+  reports plan completions on a scheduled poll
+  [9ca0473d](https://github.com/khromalabs/ainara/commit/9ca0473d), [78af6766](https://github.com/khromalabs/ainara/commit/78af6766).
+- The `conductor` plans skill relays plan artifacts into the session
+  [42f5bca8](https://github.com/khromalabs/ainara/commit/42f5bca8).
 - STT: explicit ASR gates, hotwords string and session-language prompt
   (first stage of the STT rework) [20ba9a44](https://github.com/khromalabs/ainara/commit/20ba9a44).
 - Orakle startup phase timing logs make boot stalls attributable
@@ -210,6 +276,9 @@ Releases before 0.11.0 predate this file — the git history and the
   one poll tick [35b1f582](https://github.com/khromalabs/ainara/commit/35b1f582).
 - Boot gates on vector mirror rebuilds with visible progress instead of
   silently degraded semantic search [4ea45947](https://github.com/khromalabs/ainara/commit/4ea45947).
+- **User-cancelable chat turns**: slow model responses can be stopped
+  mid-turn; liveness timeouts replace fixed wall-clock caps so a working
+  model is never abandoned mid-answer [e529aae6](https://github.com/khromalabs/ainara/commit/e529aae6), [bb7be979](https://github.com/khromalabs/ainara/commit/bb7be979).
 - Wedged pip installs during the requirements guard time out and fail open
   instead of hanging startup [69133f22](https://github.com/khromalabs/ainara/commit/69133f22).
 
