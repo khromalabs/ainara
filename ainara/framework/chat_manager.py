@@ -89,6 +89,13 @@ def ndjson(event_type: str, event_name: str, content: Any = None) -> str:
     return json.dumps(event) + "\n"
 
 
+class _ChatTurnCancelled(Exception):
+    """Internal unwind signal for a user-cancelled chat turn (slow-model
+    proposal §2). Raised at chat_completion's yield boundaries; the
+    except chain converts it into the mechanical cancelled settlement —
+    never an error surface, never speech."""
+
+
 class ChatManager:
     """Manages chat interactions, command processing, and TTS functionality"""
 
@@ -421,6 +428,17 @@ class ChatManager:
         self.buffer_lock = threading.Lock()
         self.summary_in_progress = False
         self.current_summary = "-"
+
+        # Chat-turn cancellation registry (slow-model proposal §2, the
+        # #35 agent-run seam generalized to the chat path): interactive
+        # turns are user-authoritatively cancelable. PyBridge registers
+        # each /framework/chat turn here under a client-supplied turn
+        # id; POST /framework/chat/cancel flips the flag and
+        # chat_completion checks it at every yield boundary. Unattended
+        # callers (sentinel, scheduler) pass no turn id: nothing
+        # registers, nothing cancels.
+        self._chat_turns = {}
+        self._chat_turns_lock = threading.Lock()
 
         if self.notifications_enabled:
             # Lock specifically for buffer operations
@@ -2517,8 +2535,66 @@ class ChatManager:
             if "[__AINARA_GUARDRAIL__]" not in msg.get("content", "")
         ]
 
+    # ------------------------------------------------------------------
+    # Chat-turn cancellation registry (slow-model proposal §2)
+    # ------------------------------------------------------------------
+
+    def begin_chat_turn(self, turn_id: str) -> None:
+        """Register an interactive chat turn as cancelable.
+
+        Called by PyBridge when a /framework/chat stream starts, before
+        the first event is pulled from chat_completion.
+        """
+        with self._chat_turns_lock:
+            self._chat_turns[turn_id] = {"cancelled": False}
+
+    def cancel_chat_turn(self, turn_id: str) -> bool:
+        """User-authoritative stop for an in-flight chat turn.
+
+        The registry is the validation (mirrors cancel_agent_run):
+        unknown or already-finished turn ids simply report nothing to
+        stop. Returns True when a live turn was actually cancelled.
+
+        On a successful cancel the in-flight LLM stream is dropped
+        immediately (cancel_stream closes the HTTP stream from this
+        endpoint thread, freeing a local generation slot at once);
+        chat_completion's boundary checks unwind the rest cooperatively.
+        Best-effort: the flag alone is sufficient without the drop.
+        """
+        with self._chat_turns_lock:
+            entry = self._chat_turns.get(turn_id)
+            if entry is None or entry["cancelled"]:
+                return False
+            entry["cancelled"] = True
+        try:
+            if self.llm is not None and hasattr(self.llm, "cancel_stream"):
+                self.llm.cancel_stream()
+        except Exception as e:
+            logger.warning(
+                f"cancel_chat_turn: LLM stream drop failed: {e}"
+            )
+        return True
+
+    def chat_turn_cancelled(self, turn_id: Optional[str]) -> bool:
+        """Cooperative-check primitive for chat_completion boundary
+        checks; turns without a registered id (unattended callers) are
+        never cancelled."""
+        if not turn_id:
+            return False
+        with self._chat_turns_lock:
+            entry = self._chat_turns.get(turn_id)
+            return bool(entry and entry["cancelled"])
+
+    def end_chat_turn(self, turn_id: str) -> None:
+        """Unregister a finished turn (normal end, error or cancel)."""
+        with self._chat_turns_lock:
+            self._chat_turns.pop(turn_id, None)
+
     def chat_completion(
-        self, question: str, stream: Optional[Literal["cli", "json"]] = "cli"
+        self,
+        question: str,
+        stream: Optional[Literal["cli", "json"]] = "cli",
+        turn_id: Optional[str] = None,
     ) -> Union[str, Generator[str, None, None], dict]:
         # user_message_id = None
         # assistant_message_id = None
@@ -2590,6 +2666,7 @@ class ChatManager:
             )
 
         processed_answer = ""
+        client_gone = False
         try:
             if self.memory_enabled and self.chat_memory and save_to_memory:
                 self.chat_memory.add_entry(question, "user")
@@ -2959,6 +3036,16 @@ class ChatManager:
             )
 
             for chunk in stream_generator:
+                # Cooperative chat-turn cancel (slow-model §2): checked at
+                # every yield boundary — each arriving chunk, each
+                # sentence dispatch, the tail flush. A cancelled turn
+                # unwinds here instead of continuing to generate, speak
+                # and dispatch. The close() is deterministic: delivers
+                # GeneratorExit down the middleware chain at its current
+                # yield point instead of waiting for GC finalization.
+                if self.chat_turn_cancelled(turn_id):
+                    stream_generator.close()
+                    raise _ChatTurnCancelled()
                 if isinstance(chunk, _GuardrailRetrySignal):
                     # Reset buffers for the retry. The client will see a pause,
                     # then new content will start streaming in.
@@ -3277,6 +3364,12 @@ class ChatManager:
                                     "signal", "loading", {"state": "stop"}
                                 )
                             for sentence in sentences:
+                                # Cancel boundary before TTS dispatch: a
+                                # cancelled turn never synthesizes or
+                                # plays another sentence.
+                                if self.chat_turn_cancelled(turn_id):
+                                    stream_generator.close()
+                                    raise _ChatTurnCancelled()
                                 yield from self._process_streaming_sentence(
                                     sentence, stream
                                 )
@@ -3296,20 +3389,65 @@ class ChatManager:
 
             # Process any remaining text in the buffer
             if text_buffer.strip():
+                # Cancel boundary before the tail flush.
+                if self.chat_turn_cancelled(turn_id):
+                    stream_generator.close()
+                    raise _ChatTurnCancelled()
                 yield from self._process_regular_text(text_buffer, stream)
 
-        except Exception as e:
+        except GeneratorExit:
+            # SSE teardown (pybridge closes the engine generator
+            # deterministically). Unwind WITHOUT yielding — a yield inside
+            # this propagation is a RuntimeError. The settlement below
+            # still runs: pybridge marks the turn cancelled on disconnect,
+            # so the finally appends the mechanical pill to the partial
+            # record it persists.
+            client_gone = True
+            raise
+        except _ChatTurnCancelled:
             if loading:
                 loading.stop()
-            logger.error(f"Error during LLM response: {e}")
+            logger.info("Chat turn cancelled by user (boundary check)")
+            processed_answer += "\n_orakle_status_|chat_cancelled\n"
             if stream == "json":
-                logger.error("Sending error yield signal")
-                yield ndjson("signal", "error", {"message": str(e)})
-            processed_answer = (  # Set a default error message
-                f"Error: {str(e)}"
-            )
+                yield ndjson("signal", "chat_cancelled", None)
+        except Exception as e:
+            if self.chat_turn_cancelled(turn_id):
+                # The in-flight LLM stream was killed underneath the
+                # engine (cancel_chat_turn → cancel_stream): the abort
+                # surfaces here as a transport error. Convert to the
+                # cancelled settlement — never an error surface.
+                if loading:
+                    loading.stop()
+                logger.info("Chat turn cancelled by user (stream dropped)")
+                processed_answer += "\n_orakle_status_|chat_cancelled\n"
+                if stream == "json":
+                    yield ndjson("signal", "chat_cancelled", None)
+            else:
+                if loading:
+                    loading.stop()
+                logger.error(f"Error during LLM response: {e}")
+                if stream == "json":
+                    logger.error("Sending error yield signal")
+                    yield ndjson("signal", "error", {"message": str(e)})
+                processed_answer = (  # Set a default error message
+                    f"Error: {str(e)}"
+                )
 
         finally:
+            # Settlement (slow-model §2): a cancelled turn — boundary
+            # check, dropped stream or SSE disconnect — carries the
+            # mechanical pill in the persisted record. The flag is read
+            # before pybridge unregisters the turn (this finally runs
+            # inside its close()).
+            turn_was_cancelled = self.chat_turn_cancelled(turn_id)
+            if (
+                turn_was_cancelled
+                and "_orakle_status_|chat_cancelled"
+                not in processed_answer
+            ):
+                processed_answer += "\n_orakle_status_|chat_cancelled\n"
+
             # Always add the processed answer to chat history, even if it's empty or an error
             if processed_answer:
                 # Live-only signals out of the persisted record: the
@@ -3329,7 +3467,12 @@ class ChatManager:
                 )
 
                 # Log assistant response to chat memory.
-                # Log assistant response to chat memory.
+                # Cancelled turns are logged too: this is the conversation
+                # LOG, not the memory corpus — the honest trail must show
+                # the interrupted exchange (partial text + mechanical
+                # chat_cancelled pill), or the history would imply the
+                # user's message went unanswered. GREEN's mining reads
+                # the same store and simply sees a truncated answer.
                 if self.memory_enabled and self.chat_memory and save_to_memory:
                     self.chat_memory.add_entry(persisted_answer, "assistant")
             else:
@@ -3342,10 +3485,12 @@ class ChatManager:
                 if self.memory_enabled and self.chat_memory and save_to_memory:
                     self.chat_memory.add_entry("-", "assistant")
 
-            # Stop loading animation
+            # Stop loading animation. Yield-free when the client is gone:
+            # during GeneratorExit propagation a yield here would be a
+            # RuntimeError (pybridge's deterministic inner.close()).
             if stream == "cli":
                 loading.stop()
-            elif stream == "json":
+            elif stream == "json" and not client_gone:
                 yield ndjson("signal", "loading", {"state": "stop"})
                 yield ndjson("signal", "completed", None)
 

@@ -145,9 +145,6 @@ class ComRing extends BaseComponent {
             // mouse watch polls 'MouseLeft' via ptt-start, same as F1.
             this.ringPress = null;
             this.ringClickDiscard = false;
-            // #19 item 3: gate closed while the exchange is silenced —
-            // streamed chunks are ignored until 'completed' resets it.
-            this.exchangeSilenced = false;
             // #19 item 3: muted-mode fast karaoke queue — chunks are
             // released to chat-display one at a time, waiting for each
             // reveal to complete (animation-completed backpressure), so
@@ -168,6 +165,14 @@ class ComRing extends BaseComponent {
             // at 'Cancelling…' until the run actually ends.
             this.agentRunId = null;
             this.agentCancelling = false;
+            // Chat-turn cancel (slow-model §2): per-request id sent with
+            // /framework/chat — the address Ctrl+C posts to
+            // /framework/chat/cancel for plain (non-agent) answers.
+            this.currentChatTurnId = null;
+            // Set by the chat_cancelled signal; gates the loading-stop
+            // status clear so the 'Answer stopped' flash survives until
+            // its own timeout, and dies with the exchange on 'completed'.
+            this.exchangeCancelled = false;
 
             this.state = {
                 keyPressed: false,
@@ -948,21 +953,21 @@ class ComRing extends BaseComponent {
                 ? event.composedPath()
                 : [event.target];
 
-            // Ctrl+C stops a live agent run (#35): the work-stopper,
-            // cleanly split from Escape's playback-axis controls (mute
-            // / skip karaoke — the stream continues underneath). The
-            // persistent 'Ctrl+C to stop' hint on the agent status line
-            // is the discovery surface. Guards keep legitimate copy
-            // working: a text selection or an editable focus passes
-            // through untouched.
+            // Ctrl+C stops in-flight work (slow-model §2, generalizing
+            // #35): a live agent run when one is active, otherwise the
+            // plain chat turn. Escape's playback axis (mute) is
+            // untouched — the persistent status-line hint is the
+            // discovery surface. Guards keep legitimate copy working: a
+            // text selection or an editable focus passes through
+            // untouched.
             if (
                 (event.ctrlKey || event.metaKey) &&
                 !event.altKey &&
                 !event.shiftKey &&
                 event.key.toLowerCase() === 'c' &&
-                this.agentProgressActive &&
-                this.agentRunId &&
-                !this.agentCancelling
+                (this.state.isProcessingLLM ||
+                    this.isProcessingMessage ||
+                    this.messageQueue.length > 0)
             ) {
                 const inner = event.composedPath
                     ? event.composedPath()[0]
@@ -978,7 +983,15 @@ class ComRing extends BaseComponent {
                 if (!editable) {
                     event.preventDefault();
                     event.stopPropagation();
-                    this.cancelAgentRun();
+                    if (
+                        this.agentProgressActive &&
+                        this.agentRunId &&
+                        !this.agentCancelling
+                    ) {
+                        this.cancelAgentRun();
+                    } else {
+                        this.cancelChatTurn();
+                    }
                     return;
                 }
             }
@@ -1121,17 +1134,13 @@ class ComRing extends BaseComponent {
         });
 
 
-        document.addEventListener('keyup', (event) => {
-            // Releasing Escape cancels a pending hold-to-interrupt (#19 item 3)
-            if (event.key === this.config.get('shortcuts.hide', 'Escape')) {
-                this.clearEscapeHold();
-            }
-            // NOTE: the old trigger-key keyup branch is gone — the show
-            // key is the only PTT trigger and its releases never reach
-            // the renderer as keyups (the global shortcut swallows them);
-            // the OS key watch forces the stop instead. Any hold flag
-            // left over is cleared in stopRecording().
-        });
+        // NOTE: no keyup listener — the old trigger-key keyup branch is
+        // gone (the show key is the only PTT trigger and its releases
+        // never reach the renderer as keyups; the global shortcut
+        // swallows them — the OS key watch forces the stop instead, and
+        // any leftover hold flag is cleared in stopRecording()). The
+        // Escape-hold keyup mirror is retired with the long-press
+        // gesture (slow-model §2).
 
         // Handle click outside
         document.addEventListener('click', (event) => {
@@ -1229,9 +1238,9 @@ class ComRing extends BaseComponent {
 
         this.circle.addEventListener('pointerup', async (event) => {
             if (event.button === 2) {
-                // Right release cancels a pending Escape-hold (the exact
-                // mirror of the Escape keyup path).
-                this.clearEscapeHold();
+                // Right-release: nothing (the Escape-twin branches act at
+                // press time — the hold mirror is retired with the
+                // long-press gesture, slow-model §2).
                 return;
             }
             if (!this.ringPress) return;
@@ -1384,28 +1393,16 @@ class ComRing extends BaseComponent {
 
     // Transient exchange status (#19 item 3): muted-state hint while
     // playback is muted and the answer is still streaming; queue count
-    // while user turns are waiting. Cleared on 'completed' / flush. Once
-    // the exchange is silenced, the "Stopped" flash is the status — the
-    // hint would be stale (the gesture was already performed).
+    // while user turns are waiting. Cleared on 'completed' / flush.
     updateExchangeStatus() {
         const sttStatus = this.shadowRoot.querySelector('.stt-status');
         if (!sttStatus) return;
         const queued = this.pendingUserMessages.length;
-        if (this.exchangeSilenced) {
-            // Silenced: the "Stopped" flash is the status and the muted
-            // gesture hint is stale (already performed) — but queued turns
-            // still deserve their count.
-            if (queued > 0) {
-                sttStatus.textContent = `Queued (${queued}), waiting for response completion...`;
-                sttStatus.classList.add('active');
-            }
-            return;
-        }
         if (!this.state.isProcessingLLM && !this.isProcessingMessage) return;
         if (this.playbackMuted) {
             sttStatus.textContent = queued > 0
-                ? `Muted (${queued} queued): hold Esc to stop response playback`
-                : 'Muted: hold Esc to stop response playback';
+                ? `Muted (${queued} queued) — answer continues in background`
+                : 'Muted — answer continues in background';
             sttStatus.classList.add('active');
         } else if (queued > 0) {
             sttStatus.textContent = `Queued (${queued}), waiting for response completion...`;
@@ -1493,47 +1490,30 @@ class ComRing extends BaseComponent {
         ipcRenderer.send('llm-stream', fastEvent);
     }
 
-    // #19 item 3: Escape while an exchange is in flight. First press mutes
-    // playback ("stop talking"); further presses are no-ops — the silence
-    // gesture is *holding* Esc (silenceExchange below).
+    // Escape while an exchange is in flight: the playback-axis verb
+    // (slow-model §2). First press mutes playback for the rest of the
+    // exchange — text keeps flowing as silent fast-karaoke and the full
+    // answer completes into the record. Further presses are no-ops.
+    // Stopping the work itself is Ctrl+C (cancelChatTurn) — the old
+    // hold-Esc gesture is retired: "silence the display but keep
+    // generating" was a half-measure that read as a stop without being
+    // one, and the real stop now exists.
     onEscapeDuringExchange(event) {
-        if (!event.repeat) {
-            this.armEscapeHold();
-        } else {
-            // Auto-repeats only serve hold detection — a hold that outlives
-            // the exchange must not re-trigger press actions (#19 item 3)
-            return;
-        }
+        if (event.repeat) return;
         if (this.playbackMuted) {
-            console.log('Escape while muted: no-op (hold Esc to go silent)');
+            console.log('Escape while muted: no-op (Ctrl+C stops the answer)');
             return;
         }
         this.abortLLMResponse();
-    }
-
-    armEscapeHold() {
-        if (this.escapeHoldTimer) return;
-        this.escapeHoldTimer = setTimeout(() => {
-            this.escapeHoldTimer = null;
-            this.silenceExchange();
-        }, 700);
-    }
-
-    clearEscapeHold() {
-        if (this.escapeHoldTimer) {
-            clearTimeout(this.escapeHoldTimer);
-            this.escapeHoldTimer = null;
-        }
     }
 
     /**
      * Ring pointer grammar: right-press on the ring is the Escape twin —
      * identical semantics, pointer edition. Press carries the same
      * branches as the Escape keydown (consent dismiss / filter clear /
-     * view switch in document view; mute/stop during an exchange; leave
-     * when idle); release mirrors the Escape keyup (clearEscapeHold).
-     * Pointer events have no auto-repeat, so the event.repeat guards are
-     * naturally satisfied.
+     * view switch in document view; mute during an exchange; leave
+     * when idle). Pointer events have no auto-repeat, so the
+     * event.repeat guards are naturally satisfied.
      */
     _onRingRightPress(event) {
         if (this.currentView === 'document') {
@@ -1565,54 +1545,6 @@ class ComRing extends BaseComponent {
         console.log('Ring right-press: hide-window-all (Escape twin)');
         this.ignoreIncomingEvents = true;
         ipcRenderer.send('hide-window-all');
-    }
-
-    // #19 item 3: hold-Esc action — silence the exchange. TTS playback
-    // and karaoke display stop for the rest of the answer; generation
-    // continues and the complete, unmarked answer lands in the record at
-    // 'completed'. The "Answering" badge (document view) stays as the
-    // honest in-flight signal.
-    silenceExchange() {
-        if (this.exchangeSilenced) return;
-        this.exchangeSilenced = true;
-
-        // Stop phrase playback: drain the paced fast-karaoke queue, any
-        // pending TTS audio and the karaoke display itself.
-        this.mutedStreamQueue = [];
-        if (this.mutedStreamRelease) this.mutedStreamRelease();
-        this.messageQueue.forEach(queued => {
-            if (queued && queued.audio) {
-                this.closeTTSAudioContext(queued.audio);
-            }
-        });
-        this.messageQueue = [];
-        this.isProcessingMessage = false;
-        this.currentMessageId = null;
-        this.animationResolvers.forEach(resolver => resolver());
-        this.animationResolvers.clear();
-        this.animationTimeouts.forEach(timeout => clearTimeout(timeout));
-        this.animationTimeouts.clear();
-        this.audioTimeouts.forEach(timeout => clearTimeout(timeout));
-        this.audioTimeouts.clear();
-        if (this.currentAudio) {
-            this.closeTTSAudioContext(this.currentAudio);
-            this.currentAudio.pause();
-            this.currentAudio.src = '';
-            this.currentAudio = null;
-        }
-        ipcRenderer.send('llm-aborted');
-
-        // Transient acknowledgment — silence itself carries the message;
-        // the completed teardown refreshes the log.
-        const sttStatus = this.shadowRoot.querySelector('.stt-status');
-        if (sttStatus) {
-            sttStatus.textContent = 'Playback stopped';
-            sttStatus.classList.add('active');
-            setTimeout(() => {
-                sttStatus.classList.remove('active');
-                sttStatus.textContent = '';
-            }, 1500);
-        }
     }
 
     async processUserMessage(message, typed = false) {
@@ -2521,7 +2453,6 @@ class ComRing extends BaseComponent {
         this.playbackMuted = false;
         // Drop any muted-stream backlog from a previous exchange (#19 item 3)
         this.mutedStreamQueue = [];
-        this.exchangeSilenced = false;
         // Consent-card remnants (#26 P2): a follow-up user message is
         // the moment resolved/dead cards (answered, Esc'd, expired)
         // dissolve — pending offers are never touched here.
@@ -2530,7 +2461,12 @@ class ComRing extends BaseComponent {
         // view immediately, since the persisted pair only lands on
         // 'completed' (#19 item 3).
         this.exchangeUserTurn = '';
+        this.exchangeCancelled = false;
         this.state.isProcessingLLM = true;
+        // Per-turn cancellation address (slow-model §2): the client
+        // generates the id so the Ctrl+C stop command posts against a
+        // known address even while the keep-alive stream runs.
+        this.currentChatTurnId = crypto.randomUUID();
         if (this.currentView === 'document' && this.docFormat === 'chat-history') {
             this.documentView.appendUserTurn(userInput);
         }
@@ -2542,7 +2478,8 @@ class ComRing extends BaseComponent {
                 },
                 body: JSON.stringify({
                     message: userInput,
-                    use_tts: true
+                    use_tts: true,
+                    turn_id: this.currentChatTurnId
                 })
             });
 
@@ -2587,6 +2524,8 @@ class ComRing extends BaseComponent {
             this.state.isProcessingLLM = false;
         } finally {
             this.state.isProcessingLLM = false;
+            // The cancel address dies with the turn
+            this.currentChatTurnId = null;
             // The transient user-turn echo is superseded by the persisted
             // history
             this.exchangeUserTurn = '';
@@ -3196,6 +3135,34 @@ Visit our project site at: https://ainara.app
             });
     }
 
+    cancelChatTurn() {
+        // Ctrl+C stop for a plain chat turn (slow-model proposal §2,
+        // generalizing the #35 agent-run seam). The explicit POST is
+        // deliberate: TCP teardown timing is unreliable with keep-alive
+        // streams, so the server needs the addressable command —
+        // Escape's reader.cancel() is the mute path, not the stop path.
+        // The server drops the in-flight LLM stream (freeing a local
+        // generation slot at once), unwinds the turn and settles the
+        // exchange with the mechanical chat_cancelled pill via
+        // 'completed'. Optimistic surface only: no synthesized "I
+        // stopped" speech — silence beats a recording. Fire-and-forget
+        // POST: a failed relay leaves the turn running, the user can
+        // press Ctrl+C again.
+        if (!this.currentChatTurnId) return;
+        console.log('[ChatCancel] Ctrl+C cancel requested for turn', this.currentChatTurnId);
+        const sttStatus = this.shadowRoot.querySelector('.stt-status');
+        if (sttStatus) {
+            sttStatus.innerHTML = 'Processing:<br><i>Stopping…</i>';
+        }
+        fetch(`${this.pybridgeEndpoint}/framework/chat/cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ turn_id: this.currentChatTurnId })
+        }).catch((err) => {
+            console.warn('[ChatCancel] cancel POST failed', err);
+        });
+    }
+
     abortLLMResponse() {
         console.log('Aborting speech playback (stream continues in background, #19 item 3)');
 
@@ -3592,13 +3559,6 @@ Visit our project site at: https://ainara.app
         // console.log("\n--- EVENT ---\nevent: " + event.event + "\ntype:" + event.type + "\ncontent:"+ JSON.stringify(event.content));
         switch(event.event) {
             case 'stream':
-                // #19 item 3: while the exchange is silenced (hold-Esc),
-                // ignore streamed chunks — the answer keeps generating and
-                // lands complete in the record at 'completed'. Nothing is
-                // displayed.
-                if (this.exchangeSilenced) {
-                    break;
-                }
                 // Display-only stream events (mechanical status pills
                 // #37/#35, usage notices, no-TTS text) carry a plain
                 // string content; the canonical shape downstream is the
@@ -3783,8 +3743,12 @@ Visit our project site at: https://ainara.app
                         sttStatus.textContent = 'Reasoning...';
                         sttStatus.classList.add('active');
                     } else if (event.content.state === 'stop') {
-                        sttStatus.classList.remove('active');
-                        sttStatus.textContent = '';
+                        // A just-cancelled turn keeps its 'Answer stopped'
+                        // flash until its own timeout.
+                        if (!this.exchangeCancelled) {
+                            sttStatus.classList.remove('active');
+                            sttStatus.textContent = '';
+                        }
                         // #19 item 3: reasoning can end long before the
                         // answer finishes streaming — never wipe an active
                         // exchange status ("Aborting...", queue count).
@@ -3832,9 +3796,9 @@ Visit our project site at: https://ainara.app
                             }
                         } else {
                             if ( event.content.reasoning ) {
-                                sttStatus.textContent = 'Reasoning...';
+                                sttStatus.textContent = 'Reasoning... (Control+C to stop)';
                             } else {
-                                sttStatus.textContent = 'Thinking...';
+                                sttStatus.textContent = 'Thinking... (Control+C to stop)';
                             }
                         }
                         sttStatus.classList.add('active');
@@ -3844,9 +3808,13 @@ Visit our project site at: https://ainara.app
                         ringContainer.classList.remove('loading');
                         // Hide the message — unless an exchange status is
                         // active ("Aborting..." persists until the answer
-                        // finishes streaming, #19 item 3).
-                        sttStatus.classList.remove('active');
-                        sttStatus.textContent = '';
+                        // finishes streaming, #19 item 3) or the turn was
+                        // just cancelled: the 'Answer stopped' flash owns
+                        // the status line until its own timeout.
+                        if (!this.exchangeCancelled) {
+                            sttStatus.classList.remove('active');
+                            sttStatus.textContent = '';
+                        }
                         this.updateExchangeStatus();
                     }
                 }
@@ -3885,6 +3853,53 @@ Visit our project site at: https://ainara.app
                 }
                 break;
 
+            case 'chat_cancelled':
+                // Mechanical cancellation settlement (slow-model §2): the
+                // server stopped the turn on the user's Ctrl+C. The
+                // partial text and the chat_cancelled pill land in the
+                // record via 'completed'; here the in-flight surfaces
+                // retire — including playback: a stopped answer must not
+                // keep talking (the last synthesized clip would
+                // otherwise play out). Facts mechanical — the label
+                // flash carries the fact, no synthesized "I stopped"
+                // speech.
+                if (event.type === 'signal') {
+                    this.agentProgressActive = false;
+                    this.agentRunId = null;
+                    this.agentCancelling = false;
+                    this.exchangeCancelled = true;
+                    this.messageQueue.forEach(queued => {
+                        if (queued && queued.audio) {
+                            this.closeTTSAudioContext(queued.audio);
+                        }
+                    });
+                    this.messageQueue = [];
+                    this.isProcessingMessage = false;
+                    this.currentMessageId = null;
+                    this.animationResolvers.forEach(resolver => resolver());
+                    this.animationResolvers.clear();
+                    this.animationTimeouts.forEach(timeout => clearTimeout(timeout));
+                    this.animationTimeouts.clear();
+                    this.audioTimeouts.forEach(timeout => clearTimeout(timeout));
+                    this.audioTimeouts.clear();
+                    if (this.currentAudio) {
+                        this.closeTTSAudioContext(this.currentAudio);
+                        this.currentAudio.pause();
+                        this.currentAudio.src = '';
+                        this.currentAudio = null;
+                    }
+                    const sttStatus = this.shadowRoot.querySelector('.stt-status');
+                    if (sttStatus) {
+                        sttStatus.textContent = 'Answer stopped';
+                        sttStatus.classList.add('active');
+                        setTimeout(() => {
+                            sttStatus.classList.remove('active');
+                            sttStatus.textContent = '';
+                        }, 1500);
+                    }
+                }
+                break;
+
             case 'completed':
                 if (event.type === 'signal') {
                     console.log(`[DocTrace] completed signal: view=${this.currentView}/${this.docFormat} muted=${this.playbackMuted}`);
@@ -3896,14 +3911,13 @@ Visit our project site at: https://ainara.app
                     // with it.
                     this.agentRunId = null;
                     this.agentCancelling = false;
-                    // #19 item 3: reopen the silence gate
-                    this.exchangeSilenced = false;
-
                     // #19 item 3: end of the abort limbo — the answer has
                     // finished streaming, so muted playback and its status
                     // end here; queued user turns are flushed when the
-                    // exchange unwinds (processUserMessage tail).
-                    if (this.playbackMuted) {
+                    // exchange unwinds (processUserMessage tail). A just-
+                    // cancelled turn keeps its 'Answer stopped' flash
+                    // (its own timeout clears it).
+                    if (this.playbackMuted && !this.exchangeCancelled) {
                         this.playbackMuted = false;
                         const sttStatus = this.shadowRoot.querySelector('.stt-status');
                         if (sttStatus) {
