@@ -2809,6 +2809,7 @@ class ComRing extends BaseComponent {
 - **/memory**: Toggle conversation memory on.
 - **/nomemory**: Toggle conversation memory off.
 - **/provider**: Show the current LLM provider.
+- **/reloadcapabilities**: Hot reload system capabilities (skills).
 ### Tips
 - Click the tray icon (left button) to toggle visibility.
 - You can switch to another application while typing in the input control and recover your edited text later with the arrow up key.

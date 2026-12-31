@@ -1750,6 +1750,78 @@ class ChatManager:
 
         return generator()
 
+    def _handle_reload_capabilities_command(
+        self, command: str, stream: Optional[Literal["cli", "json"]]
+    ):
+        """Handles the /reloadcapabilities command for all stream types.
+
+        Manually forces the capability roster to catch up after the user
+        hand-edits (or externally adds) a skill file: Orakle re-discovers
+        skills in-process via POST /capabilities/reload, then PyBridge
+        re-fetches the roster (matcher, digest cache). Same machinery the
+        skill builder triggers automatically via the reload_capabilities
+        result field; this is the manual escape hatch for files written
+        outside the scaffolder.
+        """
+        del command
+        if stream is None:
+            try:
+                summary = self.orakle_middleware.reload_capabilities()
+                return (
+                    "Capabilities reloaded:"
+                    f" {sum(1 for s in summary['servers'] if s['success'])}"
+                    f"/{len(summary['servers'])} Orakle servers"
+                )
+            except Exception as e:
+                logger.error(
+                    "Capability reload failed.", exc_info=True
+                )
+                return f"Error reloading capabilities: {e}"
+
+        def generator():
+            yield ndjson("signal", "loading", {"state": "start"})
+            try:
+                summary = self.orakle_middleware.reload_capabilities()
+                if summary["success"]:
+                    counts = [
+                        s.get("count")
+                        for s in summary["servers"]
+                        if s["success"] and s.get("count") is not None
+                    ]
+                    load_errors = [
+                        err
+                        for s in summary["servers"]
+                        for err in (s.get("errors") or [])
+                    ]
+                    message = (
+                        f"Capabilities reloaded ({counts[0]} skills"
+                        if len(counts) == 1
+                        else "Capabilities reloaded"
+                    )
+                    if len(counts) == 1:
+                        message += ")"
+                    if load_errors:
+                        message += f" with {len(load_errors)} load error(s)"
+                    message += "."
+                    if load_errors:
+                        for err in load_errors:
+                            message += f"\n- {err}"
+                else:
+                    message = (
+                        "Error reloading capabilities: no Orakle server"
+                        " responded successfully."
+                    )
+            except Exception as e:
+                logger.error(
+                    "Capability reload failed.", exc_info=True
+                )
+                message = f"Error reloading capabilities: {e}"
+            yield ndjson("signal", "infoMessage", {"message": message})
+            yield ndjson("signal", "loading", {"state": "stop"})
+            yield ndjson("signal", "completed", None)
+
+        return generator()
+
     def _handle_compact_command(
         self, command: str, stream: Optional[Literal["cli", "json"]]
     ):
@@ -2136,6 +2208,9 @@ class ChatManager:
 
         if command.lower() == "/compact":
             return self._handle_compact_command(command, stream)
+
+        if command.lower().startswith("/reloadcapabilities"):
+            return self._handle_reload_capabilities_command(command, stream)
 
         if command.lower().startswith("/testdocview"):
             return self._handle_test_doc_view_command(command, stream)
