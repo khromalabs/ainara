@@ -76,7 +76,7 @@ body {
 
 .ring-container.document-view {
     justify-content: flex-end;
-    padding-bottom: 45px; /* Ring strip at the bottom (ring is 60px here) */
+    padding-bottom: 40px; /* Ring strip at the bottom (ring is 60px here) */
     /* border: 5px solid rgba(0, 0, 0, 0.2); */
     background: rgba(0, 0, 0, 0.15);
 }
@@ -188,7 +188,7 @@ body {
     height: 40px;
     cursor: pointer;
     pointer-events: auto;
-    opacity: 0.12;
+    opacity: 0.08;
     transition: opacity 0.25s ease, filter 0.25s ease;
 }
 
@@ -197,11 +197,11 @@ body {
     position: absolute;
     top: 0;
     right: 0;
-    width: 26px;
-    height: 26px;
+    width: 36px;
+    height: 36px;
     box-sizing: content-box;
-    border-top: 15px solid rgba(255, 255, 255, 0.6);
-    border-right: 15px solid rgba(255, 255, 255, 0.6);
+    border-top: 12px solid rgba(255, 255, 255, 0.6);
+    border-right: 12px solid rgba(255, 255, 255, 0.6);
     border-top-right-radius: 24px;
 }
 
