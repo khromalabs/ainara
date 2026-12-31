@@ -302,6 +302,24 @@
                             "api_key": {"type": "string"},
                             "api_base": {"type": "string", "format": "uri"},
                             "enable_thinking": {"type": "boolean"},
+                            "request_timeout": {
+                                "type": "number",
+                                "minimum": 1,
+                                "default": 300,
+                                "description": "Per-read transport timeout (seconds): fires only after that long with no bytes at all (TCP-level stall detection). Streaming chunk gaps in the chat path are governed by first_chunk_deadline/stall_timeout instead."
+                            },
+                            "first_chunk_deadline": {
+                                "type": "number",
+                                "minimum": 0,
+                                "default": 600,
+                                "description": "Liveness: wall-clock seconds from call start until the first sign of life (covers cold model loads, slow disks, queueing). For non-streaming calls the complete response IS the first token, so this bounds the whole call. Keep-alive bytes do NOT reset it. 0 disables the deadline (unbounded wait — the user can always cancel). Legacy key response_deadline is still honored as a fallback."
+                            },
+                            "stall_timeout": {
+                                "type": "number",
+                                "minimum": 0,
+                                "default": 300,
+                                "description": "Liveness: maximum silent gap (seconds) between consecutive stream chunks once the first chunk arrived. A stream that keeps producing chunks is never interrupted, no matter its total duration; blank keep-alive lines produce no chunks and never reset this timer. 0 disables it (unbounded)."
+                            },
                             "reasoning_effort": {
                                 "type": "string",
                                 "enum": ["low", "medium", "high", "minimal"],

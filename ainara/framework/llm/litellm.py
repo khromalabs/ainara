@@ -36,25 +36,66 @@ from ainara.framework.utils import (
 
 from .base import LLMBackend
 
-# The request timeout is a per-read timeout: it only fires after that long
-# with no bytes at all. A provider that keeps the connection alive without
-# answering defeats it (an overloaded DeepSeek replies 200, then sends a
-# blank keep-alive line every ~60s), so the call blocks until the provider
-# hangs up and callers never get to fall back. These cap the wall-clock
-# wait instead; override per provider with `response_deadline` (seconds,
-# whole non-streaming call) and `first_chunk_deadline` (seconds, until a
-# stream yields its first chunk).
-DEFAULT_RESPONSE_DEADLINE = 300.0
-DEFAULT_FIRST_CHUNK_DEADLINE = 120.0
+# Liveness policy (docs/proposals/slow-model-timeouts-user-cancel.md):
+# the framework detects death, never slowness. There is no whole-call
+# wall-clock cap on interactive calls — a stream that keeps producing
+# runs as long as it takes; the user watching it has Escape. The two
+# timers are:
+#
+# - first_chunk_deadline (seconds, from call start until the first sign
+#   of life): covers cold model loads, slow disks, queueing. For
+#   non-streaming calls it bounds the whole call — the complete response
+#   IS the first token — which also keeps the keep-alive-trick providers
+#   (blank keep-alive bytes every ~60s defeating a naive read timeout,
+#   e.g. an overloaded DeepSeek) from hanging the caller forever: this
+#   deadline is wall-clock and does not reset on bytes. 0 disables it.
+#   Legacy key `response_deadline` is still honored as a fallback.
+# - stall_timeout (seconds, between consecutive stream chunks): a
+#   silent gap declares the connection dead. Blank SSE keep-alive lines
+#   produce no chunks, so they never reset this timer. 0 disables it.
+#
+# The per-read transport timeout is `request_timeout` (default 300s).
+DEFAULT_FIRST_TOKEN_TIMEOUT = 600.0
+DEFAULT_STALL_TIMEOUT = 300.0
 
 _STREAM_END = object()
 
 
-def _call_with_deadline(fn, deadline: float, label: str, /, **kwargs):
+def _deadline(value, default):
+    """Normalize a deadline config value.
+
+    Returns seconds as float, or None for an unbounded wait (value 0,
+    negative, or unparseable means disabled — fail open: a mistyped
+    override should never shorten a wait).
+    """
+    if value is None:
+        return _deadline(default, None) if default is not None else None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _provider_liveness(provider: dict):
+    """Resolve (first_token, stall) deadlines for one provider call."""
+    raw_first = provider.get("first_chunk_deadline")
+    if raw_first is None:
+        raw_first = provider.get("response_deadline")
+    first = _deadline(raw_first, DEFAULT_FIRST_TOKEN_TIMEOUT)
+    stall = _deadline(
+        provider.get("stall_timeout", DEFAULT_STALL_TIMEOUT),
+        DEFAULT_STALL_TIMEOUT,
+    )
+    return first, stall
+
+
+def _call_with_deadline(fn, deadline: Optional[float], label: str, /, **kwargs):
     """Run ``fn(**kwargs)`` and raise TimeoutError after ``deadline``s.
 
     The call runs in a daemon thread. On timeout that thread is abandoned
-    and ends when the provider finally closes the connection.
+    and ends when the provider finally closes the connection. A None
+    deadline waits unboundedly (liveness policy: disabled by config 0).
     """
     outcome = queue.Queue(maxsize=1)
 
@@ -77,10 +118,19 @@ def _call_with_deadline(fn, deadline: float, label: str, /, **kwargs):
 
 
 def _first_chunk_deadline(
-    stream: Iterable, deadline: float, model: str
+    stream: Iterable,
+    first_deadline: Optional[float],
+    stall_deadline: Optional[float],
+    model: str,
 ) -> Generator:
-    """Yield from ``stream``, raising TimeoutError if the first chunk takes
-    longer than ``deadline``s. Later chunks rely on the read timeout."""
+    """Yield from ``stream`` under the liveness timers.
+
+    ``first_deadline`` bounds the wait for the first chunk (wall-clock
+    from call start; keep-alive bytes do not reset it). ``stall_deadline``
+    bounds every silent gap AFTER the first chunk — a stream that keeps
+    producing chunks is never interrupted, no matter its total duration.
+    A None deadline means unbounded for that phase.
+    """
     chunks = queue.Queue()
 
     def pump():
@@ -94,11 +144,14 @@ def _first_chunk_deadline(
     threading.Thread(target=pump, daemon=True, name="llm-stream").start()
     first = True
     while True:
+        timeout = first_deadline if first else stall_deadline
         try:
-            ok, item = chunks.get(timeout=deadline if first else None)
+            ok, item = chunks.get(timeout=timeout)
         except queue.Empty:
+            phase = "streamed nothing" if first else "stream stalled"
+            bound = first_deadline if first else stall_deadline
             raise TimeoutError(
-                f"{model} streamed nothing within {deadline:.0f}s"
+                f"{model} {phase} for {bound:.0f}s"
             ) from None
         if not ok:
             raise item
@@ -122,6 +175,11 @@ class LiteLLM(LLMBackend):
         self.completion = litellm.completion
         self.acompletion = litellm.acompletion
         self.thinking_available = False
+        # In-flight streaming registry (chat-turn cancel, slow-model §2):
+        # cancel_stream() closes these from the endpoint thread to drop
+        # the blocked read immediately.
+        self._active_streams = set()
+        self._stream_registry_lock = threading.Lock()
 
         try:
             if provider_config and "model" in provider_config:
@@ -589,8 +647,10 @@ class LiteLLM(LLMBackend):
                 "messages": clean_messages,
                 # "temperature": 0.2,
                 "stream": stream,
-                "timeout": float(provider.get("request_timeout", 120.0)),
-                "stream_timeout": 30,
+                # Per-read transport timeout (stall detection at the TCP
+                # level). Streaming chunk gaps are governed by the
+                # liveness wrapper's stall_timeout instead.
+                "timeout": float(provider.get("request_timeout", 300.0)),
                 **(
                     {"temperature": temperature}
                     if temperature is not None
@@ -671,17 +731,20 @@ class LiteLLM(LLMBackend):
                 f"API base: {provider.get('api_base', 'default')}"
             )
 
+            first_deadline, stall_deadline = _provider_liveness(provider)
             try:
                 if stream:
                     response = self.completion(**completion_kwargs)
                 else:
+                    # Liveness: first-token deadline only — for a
+                    # non-streaming call the complete response IS the
+                    # first token, so this bounds the whole call (and
+                    # keeps keep-alive-trick providers from hanging the
+                    # caller). A disabled (0) value waits unboundedly:
+                    # the user watching has Escape (slow-model §1).
                     response = _call_with_deadline(
                         self.completion,
-                        float(
-                            provider.get(
-                                "response_deadline", DEFAULT_RESPONSE_DEADLINE
-                            )
-                        ),
+                        first_deadline,
                         provider["model"],
                         **completion_kwargs,
                     )
@@ -691,17 +754,22 @@ class LiteLLM(LLMBackend):
 
                 if stream:
                     self.logger.info("Streaming response enabled")
-                    return self._handle_streaming_response(
-                        _first_chunk_deadline(
-                            response,
-                            float(
-                                provider.get(
-                                    "first_chunk_deadline",
-                                    DEFAULT_FIRST_CHUNK_DEADLINE,
-                                )
-                            ),
-                            provider["model"],
-                        )
+                    # Register the raw response for cancel_stream(), and
+                    # unregister deterministically when the stream chain
+                    # ends (completion, error or GeneratorExit) — never
+                    # waiting for GC.
+                    with self._stream_registry_lock:
+                        self._active_streams.add(response)
+                    return self._tracked_stream(
+                        self._handle_streaming_response(
+                            _first_chunk_deadline(
+                                response,
+                                first_deadline,
+                                stall_deadline,
+                                provider["model"],
+                            )
+                        ),
+                        response,
                     )
                 else:
                     self.logger.info("Got complete response")
@@ -741,6 +809,34 @@ class LiteLLM(LLMBackend):
             )
             self.logger.error(msg_error)
             raise ValueError(msg_error)
+
+    def _tracked_stream(self, gen, response) -> Generator:
+        """Unregister the raw response when the stream chain ends —
+        completion, error or GeneratorExit — never waiting for GC."""
+
+        def wrapper():
+            try:
+                yield from gen
+            finally:
+                with self._stream_registry_lock:
+                    self._active_streams.discard(response)
+
+        return wrapper()
+
+    def cancel_stream(self) -> bool:
+        """Abort every in-flight streaming response (chat-turn cancel,
+        slow-model proposal §2). Closing the underlying HTTP stream from
+        the endpoint thread makes the engine's blocked read raise at
+        once — for a local runtime this is what actually frees the
+        generation slot. Best-effort: engine boundary checks remain the
+        fallback."""
+        with self._stream_registry_lock:
+            targets = list(self._active_streams)
+        aborted = False
+        for response in targets:
+            if self._close_stream_handle(response):
+                aborted = True
+        return aborted
 
     async def achat(
         self,
@@ -820,8 +916,9 @@ class LiteLLM(LLMBackend):
                 "messages": clean_messages,
                 # "temperature": 0.2,
                 "stream": stream,
-                "timeout": float(provider.get("request_timeout", 120.0)),
-                "stream_timeout": 30,
+                # Per-read transport timeout (stall detection at the TCP
+                # level), same default as chat().
+                "timeout": float(provider.get("request_timeout", 300.0)),
                 **(
                     {"temperature": temperature}
                     if temperature is not None
@@ -866,23 +963,22 @@ class LiteLLM(LLMBackend):
                 f"API base: {provider.get('api_base', 'default')}"
             )
 
+            first_deadline = _provider_liveness(provider)[0]
             try:
                 if stream:
                     response = await self.acompletion(**completion_kwargs)
                 else:
-                    deadline = float(
-                        provider.get(
-                            "response_deadline", DEFAULT_RESPONSE_DEADLINE
-                        )
-                    )
+                    # Liveness: same first-token deadline as chat(); a
+                    # disabled (0) value waits unboundedly.
                     try:
                         response = await asyncio.wait_for(
-                            self.acompletion(**completion_kwargs), deadline
+                            self.acompletion(**completion_kwargs),
+                            first_deadline,
                         )
                     except asyncio.TimeoutError:
                         raise TimeoutError(
                             f"{provider['model']} returned no response"
-                            f" within {deadline:.0f}s"
+                            f" within {first_deadline:.0f}s"
                         ) from None
                 self.logger.info("Received async response from LLM")
 

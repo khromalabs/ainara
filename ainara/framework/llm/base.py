@@ -77,6 +77,33 @@ class LLMBackend(ABC):
             elif hasattr(chunk.choices[0], "text"):
                 yield chunk.choices[0].text
 
+    def cancel_stream(self) -> bool:
+        """Abort every in-flight streaming response of this backend
+        (chat-turn cancel, slow-model proposal §2).
+
+        Called from another thread (the /framework/chat/cancel handler):
+        closing the underlying HTTP stream makes the engine's blocked
+        read raise immediately — for local runtimes this is what
+        actually frees the generation slot, instead of waiting for the
+        next token or GC. Best-effort: the engine's boundary checks are
+        the fallback. The interactive chat path is the only consumer of
+        this registry; background non-streaming calls (summaries,
+        memory) never register here."""
+        return False
+
+    def _close_stream_handle(self, stream) -> bool:
+        """Best-effort close of one in-flight stream handle, tolerant of
+        the different wrapper objects providers put around the socket."""
+        for candidate in (stream, getattr(stream, "response", None)):
+            close = getattr(candidate, "close", None)
+            if callable(close):
+                try:
+                    close()
+                    return True
+                except Exception as e:
+                    self.logger.warning(f"cancel_stream: close failed: {e}")
+        return False
+
     def _handle_normal_response(self, response) -> str:
         """Handle normal (non-streaming) response"""
         content = ""

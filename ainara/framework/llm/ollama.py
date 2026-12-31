@@ -17,6 +17,7 @@
 # Lesser General Public License for more details.
 
 import logging
+import threading
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Union
 
@@ -49,6 +50,12 @@ class OllamaLLM(LLMBackend):
     ):
         self.config_manager = config_manager
         super().__init__(self.config_manager)
+        # In-flight streaming registry (chat-turn cancel, slow-model §2):
+        # cancel_stream() closes these from the endpoint thread — for a
+        # local server, dropping the connection is what frees the
+        # generation slot.
+        self._active_streams = set()
+        self._stream_registry_lock = threading.Lock()
 
         if provider_config:
             # Use the specific provider config passed in
@@ -104,8 +111,12 @@ class OllamaLLM(LLMBackend):
                 "Ollama model name could not be determined from configuration."
             )
 
+        # Per-read transport timeout — stall detection at the TCP level.
+        # Streaming-chunk liveness for the chat path is governed by the
+        # litellm backend's timers (slow-model proposal §1); ollama is a
+        # local server where "no bytes" means the server is gone.
         self.request_timeout = float(
-            self.provider_config.get("request_timeout", 120.0)
+            self.provider_config.get("request_timeout", 300.0)
         )  # ollama lib uses 'timeout'
         self.keep_alive = self.provider_config.get("keep_alive", "5m")
         self.ollama_options = self.provider_config.get("options", {})
@@ -335,10 +346,20 @@ class OllamaLLM(LLMBackend):
                         options=options,
                         keep_alive=self.keep_alive,
                     )
-                    for chunk in response_stream:
-                        content_part = chunk.get("message", {}).get("content")
-                        if content_part is not None:
-                            yield content_part
+                    with self._stream_registry_lock:
+                        self._active_streams.add(response_stream)
+                    try:
+                        for chunk in response_stream:
+                            content_part = chunk.get(
+                                "message", {}
+                            ).get("content")
+                            if content_part is not None:
+                                yield content_part
+                    finally:
+                        # Unregister deterministically on completion,
+                        # error or GeneratorExit — never waiting for GC.
+                        with self._stream_registry_lock:
+                            self._active_streams.discard(response_stream)
 
                 return stream_generator()
             else:  # Non-streaming sync
@@ -367,6 +388,20 @@ class OllamaLLM(LLMBackend):
             raise ValueError(
                 f"Error communicating with Ollama: {str(e)}"
             ) from e
+
+    def cancel_stream(self) -> bool:
+        """Abort every in-flight streaming response (chat-turn cancel,
+        slow-model proposal §2). Ollama stops generating when the client
+        connection drops, so closing the stream is what actually frees
+        the local generation slot. Best-effort: engine boundary checks
+        remain the fallback."""
+        with self._stream_registry_lock:
+            targets = list(self._active_streams)
+        aborted = False
+        for stream in targets:
+            if self._close_stream_handle(stream):
+                aborted = True
+        return aborted
 
     async def achat(
         self,
