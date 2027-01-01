@@ -90,6 +90,13 @@ Two additional doctrinal constraints, learned from skillbuilder:
 This mirrors `system_conductor` exactly: skills are thin relays over the
 owning service's API; no Bureau internals are imported outside Bureau.
 
+**Surface reorganization pending** (`docs/proposals/skill-audiences.md`,
+agreed 2027-01-01): the plan verbs reorganize per consumer tier —
+`assistant_plan_builder` (conversation: build/edit/status/cancel),
+`agent_plans` (agents: schema/check/save/list/read, today's
+`system_plans`), `assistant_conductor` (conversation: run/list/status/
+cancel/read). This §3.3 action list reflects the pre-migration state.
+
 ### 3.2 Bureau primitives
 
 - **`POST /v1/conductor/plans/validate`** — the two-layer draft gate
@@ -270,7 +277,9 @@ No separate `validate` action: the agent validates through
 `system_plans:check` via its `allowed_skills`. Transport-vs-task
 discrimination note for pollers: agent task dicts carry their own
 `error` field (e.g. `UserAbort`) — a transport failure is an error
-body WITHOUT a `status` key.
+body WITHOUT a `status` key. The skill's id and placement will change
+under the audience migration (see §3.3 pointer and
+`docs/proposals/skill-audiences.md`); the design decisions here stand.
 
 ## 4. The skillbuilder correction (same architecture, one tier over)
 
