@@ -291,6 +291,34 @@ properties:
               by the conductor skill''s one-minute poll. ''always'' reports every completed run, ''failure''
               only failed/stopped ones (completions still tracked so re-enabling never replays old runs),
               ''never'' disables reporting.'
+      plan_builder:
+        type: object
+        description: 'Background plan authoring (system_plan_builder skill): detached Bureau agents that
+          draft, validate and save Conductor plans from natural-language descriptions.'
+        properties:
+          agent_timeout:
+            type: integer
+            minimum: 60
+            default: 900
+            description: Wall-clock budget in seconds for one authoring agent run; the run is terminated
+              past it.
+          max_turns:
+            type: integer
+            minimum: 1
+            default: 12
+            description: Turn budget for one authoring agent run. Plan authoring is a bounded task
+              (compose, check, fix, save); raise only if drafts routinely need more iterations.
+          notify:
+            type: string
+            enum:
+            - always
+            - failure
+            - never
+            default: always
+            description: 'Scheduled completion watch: which terminal authoring states are reported as
+              notifications by the plan_builder skill''s one-minute poll. ''always'' reports completed
+              and failed authorings, ''failure'' only failed/lost ones (completions still tracked so
+              re-enabling never replays old runs), ''never'' disables reporting.'
       routines:
         type: object
         properties:

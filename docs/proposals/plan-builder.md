@@ -251,6 +251,27 @@ Two mechanisms this needs:
   shape would need a verbatim param passthrough in the middleware; the
   plan shape gets it from existing scratchpad machinery.
 
+**Landed 2027-01-01 — `system_plan_builder` skill**
+(`orakle/skills/system/plan_builder.py`): the free-agent shape, with
+both mechanisms already in place — `capability_roster.py` (the ID-full
+projection, digest-style cards, blueprint flag
+`capability_view: 'authoring'`) and the middleware verbatim-param
+passthrough (`save`'s `yaml_text` declares it; the agent emits the
+draft in a ` ```yaml_text ` fenced block, byte-exact, never through a
+selection LLM). Decisions as built: skill-shaped spawn (`build`
+composes `GET /schema` + `POST /v1/agents` mechanically — the
+selection layer's decision to invoke the capability IS the decision to
+author); background by design with the completion watch mirroring
+system_conductor (state file + one-minute poll → notification
+pipeline, `bureau.plan_builder.notify: always|failure|never`);
+budgets `bureau.plan_builder.max_turns: 12` /
+`agent_timeout: 900`; ships disabled by default (meta-skill doctrine).
+No separate `validate` action: the agent validates through
+`system_plans:check` via its `allowed_skills`. Transport-vs-task
+discrimination note for pollers: agent task dicts carry their own
+`error` field (e.g. `UserAbort`) — a transport failure is an error
+body WITHOUT a `status` key.
+
 ## 4. The skillbuilder correction (same architecture, one tier over)
 
 This design is the template for retiring skillbuilder (issue #12): the
