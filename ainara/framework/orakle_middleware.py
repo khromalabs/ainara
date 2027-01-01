@@ -510,7 +510,10 @@ class OrakleCapabilityFetcher:
         return []
 
     def fetch_capabilities(
-        self, max_attempts: int = 10, delay: float = 2.0
+        self,
+        max_attempts: int = 10,
+        delay: float = 2.0,
+        audience: str = None,
     ) -> List[dict]:
         """Query Orakle servers for capabilities, retrying until found.
 
@@ -518,10 +521,12 @@ class OrakleCapabilityFetcher:
         seconds between them (~20s by default). Startup callers that
         must not stall on a slow Orakle use fetch_once() plus a
         background recovery strategy instead.
+
+        ``audience`` requests a tier-scoped payload (see fetch_once).
         """
         attempts = 0
         while True:
-            capabilities = self.fetch_once()
+            capabilities = self.fetch_once(audience=audience)
             if capabilities:
                 return capabilities
             attempts += 1
@@ -721,6 +726,7 @@ class OrakleMiddleware:
         config_manager: Optional[ConfigManager] = None,
         include_conversation_context: bool = False,
         user_profile_provider: Optional[Callable[[], Optional[str]]] = None,
+        audience: Optional[str] = None,
     ):
         """
         Initialize the OrakleMiddleware.
@@ -741,12 +747,21 @@ class OrakleMiddleware:
                 callable returning the narrative user profile summary
                 (framework-computed fact, kept fresh via the getter).
                 None or falsy return → block omitted, fail-open.
+            audience: Tier identity for LLM-facing payload fetches
+                (skill-audiences proposal) — "conversation" or "agent".
+                Governs both the degraded-start fetch and the background
+                roster refresh, so a tier never silently widens. None
+                keeps the unfiltered payload (internal consumers).
         """
         self.llm = llm
         self.orakle_servers = orakle_servers
         self.system_message = system_message or ""
         self.include_conversation_context = include_conversation_context
         self.user_profile_provider = user_profile_provider
+        # Tier identity for LLM-facing payload fetches (skill-audiences
+        # proposal). Governs the degraded-start fetch and the roster
+        # refresh so a tier never silently widens to the full payload.
+        self.audience = audience
         self.template_manager = TemplateManager()
         self.config_manager = config_manager or ConfigManager()
         self.current_language = None
@@ -994,7 +1009,9 @@ class OrakleMiddleware:
             degraded_start = False
         else:
             fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-            self.capabilities = fetcher.fetch_once()
+            self.capabilities = fetcher.fetch_once(
+                audience=self.audience
+            )
             degraded_start = bool(
                 not self.capabilities and self.orakle_servers
             )
@@ -1101,7 +1118,7 @@ class OrakleMiddleware:
         Returns True if the roster was refreshed.
         """
         fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-        fetched = fetcher.fetch_once()
+        fetched = fetcher.fetch_once(audience=self.audience)
         if not fetched:
             logger.warning(
                 "Capability refresh: Orakle returned no roster; keeping"

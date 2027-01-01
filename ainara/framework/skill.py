@@ -71,6 +71,18 @@ class Skill(ConfigurablePropertiesMixin, ABC):
     # Optional metadata defaults
     # ------------------------------------------------------------------
     hiddenCapability = False
+
+    # Declared tier visibility (skill-audiences proposal): which LLM
+    # consumers may see and call this skill — "conversation" (the
+    # assistant) and/or "agent" (Bureau agents). Default: both. The
+    # reserved category directories (skills/agent/, skills/assistant/)
+    # DERIVE the audience and override this attribute; explicit
+    # declaration only matters on neutral ground. Enforcement is
+    # mechanical: the audience axis filters each tier's capability
+    # payload, and an id absent from a tier's payload is simply
+    # uncallable there.
+    audiences: tuple = ("conversation", "agent")
+
     default_schedule = None
 
     # Factory default only — never read as runtime state. The effective

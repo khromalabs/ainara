@@ -413,7 +413,9 @@ def initialize_components():
     logger.info("Fetching global Orakle capabilities")
     orakle_servers = config.get("orakle.servers", ["http://127.0.0.1:8100"])
     fetcher = OrakleCapabilityFetcher(orakle_servers)
-    global_capabilities = fetcher.fetch_capabilities()
+    # Agent tier: request the agent-scoped payload so skills that are
+    # conversation-only never reach agents (skill-audiences proposal).
+    global_capabilities = fetcher.fetch_capabilities(audience="agent")
 
     # Flat skill-property registry (full_key -> descriptor) used by the
     # Conductor to resolve config_aliases / $skills.* references against
@@ -620,6 +622,7 @@ def run_agent_in_process(
                 llm=llm,
                 orakle_servers=orakle_servers,
                 capabilities=agent_capabilities,
+                audience="agent",
             )
             orakle.system_message = final_system_message
 

@@ -126,6 +126,41 @@ def _to_pascal(s: str) -> str:
     return "".join(w.capitalize() for w in s.split("_") if w)
 
 
+def _resolve_audiences(
+    instance: Any, parts: tuple, flat: bool
+) -> tuple:
+    """Tier visibility resolution (skill-audiences proposal).
+
+    Reserved category directories (skills/agent/, skills/assistant/)
+    derive the audience — derivation, not parallel truth: the tree
+    announces it, so a directory declaration wins and a contradicting
+    explicit attribute is ignored with a warning. An explicit
+    ``audiences`` attribute on the skill class is honored only on
+    neutral ground; the default is both tiers.
+    """
+    declared = getattr(instance, "audiences", None)
+    category = (
+        parts[0] if (not flat and len(parts) == 2) else None
+    )
+    if category == "agent":
+        derived = ("agent",)
+    elif category == "assistant":
+        derived = ("conversation",)
+    elif declared:
+        return tuple(declared)
+    else:
+        return ("conversation", "agent")
+    if declared and tuple(declared) != derived:
+        logger.warning(
+            "Skill in reserved category '%s/' declares audiences=%s;"
+            " the directory derivation wins (%s).",
+            category,
+            tuple(declared),
+            derived,
+        )
+    return derived
+
+
 def _generate_json_schema(type_hint: Any) -> Dict[str, Any]:
     """Generate a JSON Schema from a Python type hint."""
     origin = get_origin(type_hint)
@@ -670,6 +705,9 @@ class BasePythonSkillProvider(CapabilityProvider):
                                     getattr(
                                         instance, "hiddenCapability", False
                                     ),
+                                ),
+                                "audiences": _resolve_audiences(
+                                    instance, parts, flat
                                 ),
                                 "run_info": meta.get(
                                     "run_info",

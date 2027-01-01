@@ -273,7 +273,11 @@ class ChatManager:
             self.capabilities = capabilities
         else:
             fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-            self.capabilities = fetcher.fetch_capabilities()
+            # Conversation tier payload (skill-audiences proposal): the
+            # assistant's roster excludes agent-only skills.
+            self.capabilities = fetcher.fetch_capabilities(
+                audience="conversation"
+            )
 
         # --- Reasoning Level Heuristic ---
         self.reasoning_heuristic_enabled = config.get(
@@ -357,6 +361,7 @@ class ChatManager:
             capabilities=self.capabilities,
             include_conversation_context=True,
             user_profile_provider=lambda: self.user_profile_summary,
+            audience="conversation",
         )
 
         # Deep Recall engine (deliberative memory tier): registered so
