@@ -479,17 +479,22 @@ class OrakleCapabilityFetcher:
         self.orakle_servers = orakle_servers
         self._config_properties_cache = None
 
-    def fetch_once(self) -> List[dict]:
+    def fetch_once(self, audience: str = None) -> List[dict]:
         """Single non-blocking pass over the configured servers.
 
         Returns the first non-empty capability list found, or [] —
         no sleeps, no retries. Callers that need patience wrap this
         in their own retry policy (see fetch_capabilities).
+
+        ``audience`` requests a tier-scoped payload (skill-audiences
+        proposal): "conversation" or "agent". None fetches every
+        non-hidden capability.
         """
+        params = {"audience": audience} if audience else None
         for server in self.orakle_servers:
             try:
                 response = requests.get(
-                    f"{server}/capabilities", timeout=2
+                    f"{server}/capabilities", params=params, timeout=2
                 )
                 if response.status_code == 200:
                     raw_capabilities = response.json()
