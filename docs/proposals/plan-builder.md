@@ -510,6 +510,38 @@ prompt-level.
    re-runnable routines (conductor's `variables` override already supports
    this end-to-end).
 
+   **Candidates (first-sketch ideas, 2027-01-01 live-test follow-up):**
+
+   - **Run-result surfacing.** The completion watch already reports
+     terminal plan states through the notification pipeline; today the
+     user learns "it finished" but not HOW it went. Extend the receipt
+     with a mechanical run digest computed by the framework from
+     Bureau's run record: all-steps-ok, per-step ok/failed counts, and
+     the failing step's name + reason when one failed. Facts stay
+     mechanical (framework-computed, injected into the generation
+     prompt as data — never stated or computed by the model); the
+     assistant's sentence about the outcome is generated in context as
+     always. The full forensic report stays out of the conversation
+     stream — it can be arbitrarily large. First step: a digest-first
+     notification plus a way to open the full report inside Polaris
+     (a conductor `report` action mechanically extracting a run's
+     report, rendered by the plan's UI surface) — the size problem is
+     avoided by digest-first, full-report-on-demand.
+   - **Ambient UI feedback for background work.** Polaris already shows
+     a UI hint when a skill executes in the conversation; the same
+     parity is missing for background work: an agent run or a plan run
+     executing in Bureau is invisible until its completion notification
+     arrives. Sketch: a subtle running indicator (same surface family
+     as the skill-execution hint) while any background mission is
+     active, driven by Bureau's existing state — `/v1/conductor/status`
+     already publishes per-plan state and `running_steps`, and Bureau
+     owns the agent registry; what is missing is the lightweight push
+     (or fast-poll) path from Bureau → PyBridge → Polaris and the
+     ambient indicator itself. This is the ambient form of the Polaris
+     jobs panel listed as a known gap in `docs/architecture/bureau.md`
+     — same data, different surface: an indicator while running, a
+     panel for history/detail.
+
 ## 7. Non-goals
 
 - No runtime composition (§2). The builder authors artifacts; the Conductor
