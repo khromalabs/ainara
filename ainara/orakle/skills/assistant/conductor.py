@@ -463,6 +463,12 @@ class AssistantConductor(Skill):
                 "result": st.get("last_result"),
                 "run_started": last_run,
                 "failure": st.get("last_failure"),
+                # Mechanical run digest (Bureau-computed, pass-through):
+                # the substance that lets a completion survive the
+                # notification pipeline's relevance filter.
+                "steps_ok": st.get("last_steps_ok"),
+                "steps_total": st.get("last_steps_total"),
+                "duration_seconds": st.get("last_duration_seconds"),
             })
 
         if seen_terminal:

@@ -527,6 +527,16 @@ prompt-level.
      (a conductor `report` action mechanically extracting a run's
      report, rendered by the plan's UI surface) — the size problem is
      avoided by digest-first, full-report-on-demand.
+     [2027-01-01, minimum version LANDED: the watch event now carries
+     the framework-computed digest (steps_ok/steps_total/
+     duration_seconds, failing step via `failure`) and the scheduler
+     push no longer double-wraps the skill envelope, so the event `id`
+     reaches the notification dedup and the summarizer sees clean
+     events. Motivation: a live test showed the completion notification
+     never generated — the bare `state: idle / result: success` record
+     was judged IRRELEVANT by the summarize step, and the wrapper noise
+     gave it nothing to work with. Still open: the Polaris
+     full-report-on-demand surface.]
    - **Ambient UI feedback for background work.** Polaris already shows
      a UI hint when a skill executes in the conversation; the same
      parity is missing for background work: an agent run or a plan run

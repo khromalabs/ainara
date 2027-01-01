@@ -252,6 +252,9 @@ class Conductor:
                     "last_run": None,
                     "last_result": None,
                     "last_failure": None,
+                    "last_steps_ok": None,
+                    "last_steps_total": None,
+                    "last_duration_seconds": None,
                 }
                 logger.info("Loaded conductor plan: %s", plan.name)
             except PlanValidationError as e:
@@ -332,6 +335,9 @@ class Conductor:
                     "last_run": None,
                     "last_result": None,
                     "last_failure": None,
+                    "last_steps_ok": None,
+                    "last_steps_total": None,
+                    "last_duration_seconds": None,
                 }
                 receipt["added"].append(name)
 
@@ -773,6 +779,11 @@ class Conductor:
             )
             self.plan_status[plan_name]["state"] = "stopped"
             self.plan_status[plan_name]["last_result"] = "stopped"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = {
                 "run_id": run_id,
                 "step": None,
@@ -783,6 +794,11 @@ class Conductor:
         elif failed:
             self.plan_status[plan_name]["state"] = "failed"
             self.plan_status[plan_name]["last_result"] = "failed"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = {
                 "run_id": run_id,
                 "step": failed_step,
@@ -814,6 +830,11 @@ class Conductor:
         else:
             self.plan_status[plan_name]["state"] = "idle"
             self.plan_status[plan_name]["last_result"] = "success"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = None
             logger.info("%s Plan completed successfully", log_prefix)
 
@@ -1757,6 +1778,11 @@ class Conductor:
                 "last_run": status.get("last_run"),
                 "last_result": status.get("last_result"),
                 "last_failure": status.get("last_failure"),
+                "last_steps_ok": status.get("last_steps_ok"),
+                "last_steps_total": status.get("last_steps_total"),
+                "last_duration_seconds": status.get(
+                    "last_duration_seconds"
+                ),
             }
             running = status.get("running_step_ids") or {}
             if running:
