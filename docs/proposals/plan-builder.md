@@ -604,3 +604,30 @@ prompt-level.
    routine for production plans — leaning yes on B especially; it closes
    the silent-wrong-param class mechanically and protects existing plans
    on first re-check.
+
+## 9. Pending (2027-01-01 session close — resume list)
+
+Recorded when the session paused so the thread can resume cleanly.
+
+1. **Stale-skill guard vs scheduled jobs.** Framework robustness bug
+   found during the completion-notification forensics: after any skill
+   file changes on disk, every scheduled execution of that skill dies
+   with `RuntimeError: Skill 'X' was modified after the last capability
+   load. Reload capabilities to use it.` — repeatedly, silently, until
+   an UNRELATED capability reload happens (observed live: ~19:46→22:02,
+   every minute, both plan skills). Any run finishing inside such a
+   window is unwatched forever. Design decision pending (leaning
+   discussed, not settled): auto-reload capabilities when a scheduled
+   execution hits the stale guard, or mtime-based reload in the
+   scheduler. The guard itself is right for conversation-facing
+   execution; the question is whether scheduled, framework-facing
+   surfaces should self-heal instead of refusing forever.
+2. **Polaris full-report-on-demand** — the open half of the run-result
+   surfacing candidate (§6.3): a conductor `report` action mechanically
+   extracting a run's forensic report for rendering inside Polaris;
+   digest-first is landed (§6.3 landed note), the report surface is
+   not.
+3. **Ambient background-work indicator** — sketched in §6.3; needs the
+   lightweight Bureau → PyBridge → Polaris state path and the indicator
+   surface (ambient form of the jobs panel known gap in
+   `docs/architecture/bureau.md`).
