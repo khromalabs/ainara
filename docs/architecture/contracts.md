@@ -14,7 +14,7 @@ ideology appears everywhere:
 
 | Kind of content | Home |
 |---|---|
-| Prompts | `ainara/templates/*.mu` (Mustache) |
+| Prompts | `ainara/templates/*.mu` (Mustache; pending move to `resources/templates/` — see `docs/proposals/templates-to-resources.md`) |
 | Format-manual skeletons | `ainara/templates/*.mu` (e.g. `bureau.plan.manual.mu`) |
 | Config format | `resources/contracts/framework.config.yml` |
 | Connector interfaces | `resources/contracts/connectors.*.yml` |
