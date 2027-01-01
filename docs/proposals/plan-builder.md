@@ -463,6 +463,13 @@ prompt-level.
    vocabulary ≠ permission: executable skills stay restricted to
    `allowed_skills`. (c) The verbatim parameter pipeline: a payload-level
    `Annotated` flag (`"verbatim"`, e.g. `system_plans`' `yaml_text`)
+   [historical note, 2027-01-01: this §6.2d routine+trigger path is
+   superseded — `assistant_plan_builder` composes the blueprint at
+   spawn time with live manual grounding, a completion watch and
+   conversational status/cancel; `system_routines` was parked with a
+   debt note (`parked_skills/README.md`) so the conversation has one
+   authoring surface. The Bureau registry and its REST endpoints stay
+   for a future second routine.]
    advertised mechanically by `format_skill_block` and enforced by
    `OrakleMiddleware._apply_verbatim_params` — the value is extracted
    byte-exact from a fenced block in the tag content (tagged block >

@@ -48,12 +48,31 @@ either it returns refactored, or it is deleted.
   `framework/agent/core.py`), not to a skill — same target shape as
   the skillbuilder migration. Requires the routine-trigger contract
   first.
+- `system/routines.py` — triggers named Bureau agent routines from the
+  code registry (`ainara/bureau/routines.py`). Parked 2027-01-01 not
+  for a violation but for redundancy: its seed `plan_authoring`
+  routine is strictly superseded by `assistant_plan_builder`, which
+  composes the authoring blueprint at spawn time (manual fetched live,
+  completion watch, conversational status/cancel) where the routine
+  used a static blueprint, no watch and no status surface. Keeping
+  both conversation-facing meant the exact routing overlap the
+  skill-audiences migration removed for plans. Return path: a
+  dedicated `assistant_routines` surface when a SECOND genuine routine
+  exists — one routine with a real trigger surface is a reviewable,
+  deliberate addition, not a default. The Bureau-side registry
+  (`ainara/bureau/routines.py`) stays in place and dormant until
+  then; its endpoints still work from REST.
 
 ## Related state
 
 - `resources/config.schema.json` still declares the `smart_finder`
   config key; harmless while the skill is parked and restored with it.
   Remove it only if the skill is deleted for good.
+- The `bureau.routines.allowed_routines` contract key (declared in
+  `resources/contracts/framework.config.yml`) is dormant while
+  `system/routines.py` is parked — its only reader. Same disposition
+  as `smart_finder`: restore with the skill, remove only if it is
+  deleted for good.
 - The routing benchmark fixture
   (`scripts/evaluation/routing_benchmark/fixtures/registry.json`) is a
   snapshot of a live registry and still contains the parked ids; the

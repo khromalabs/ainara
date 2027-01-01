@@ -70,7 +70,9 @@ PLAN_AUTHORING_BLUEPRINT: Dict[str, Any] = {
 ROUTINES: Dict[str, Dict[str, Any]] = {
     "plan_authoring": {
         "description": PLAN_AUTHORING_BLUEPRINT["description"],
-        # Trigger policy (read by the system_routines skill): open by
+        # Trigger policy (read by routine-trigger surfaces; the
+        # conversation one, system_routines, is parked — see
+        # parked_skills/README.md): open by
         # default because authoring must work dynamically from the
         # conversation. A saved plan is not runnable until the plan
         # allowlist opts it in, and the direct agent_plans path is

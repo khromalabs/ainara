@@ -150,7 +150,12 @@ any blueprint would bypass the guard. Audience is authoritative;
    state, and the code-owned routine blueprint in
    `bureau/routines.py` was updated to `agent_plans`. Shipped-plan
    sweep: the only existing plan file (user state,
-   `sentinel_guardian.yaml`) references no renamed ids.
+   `sentinel_guardian.yaml`) references no renamed ids. The
+   `system_routines` skill (whose seed `plan_authoring` routine was
+   the superseded authoring path) was parked with a debt note — the
+   conversation keeps ONE authoring spawn surface
+   (`assistant_plan_builder`); the Bureau routine registry stays
+   dormant for a future second routine.
 3. **Routing probes**: evaluation-suite queries asserting the right
    skill wins per verb and tier ("create a plan that…", "run the
    morning plan", "what format do plans use", "what's in my morning
