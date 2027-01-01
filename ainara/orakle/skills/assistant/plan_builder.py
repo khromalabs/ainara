@@ -34,7 +34,7 @@ user through the notification pipeline — the same pattern as
 assistant_conductor's plan watch (one-minute scheduled poll; idle polls are
 silent, terminal states report exactly once). The skill never drafts, never
 blocks the conversation waiting, and never launches plans (that is
-assistant_conductor, allowlist-gated).
+assistant_conductor, on the user's explicit request).
 
 Ships disabled by default (meta-skill doctrine, the skillbuilder precedent):
 enablement is a framework-level concern — ``skills.enabled`` or the wizard.
@@ -68,8 +68,8 @@ class AssistantPlanBuilder(Skill):
     the current YAML, applies only the requested change, revalidates and
     saves with overwrite. The conversation stays free; the outcome is
     reported automatically as a notification. Launching the finished plan
-    is a separate, allowlist-gated step (assistant_conductor) — never part
-    of authoring.
+    is a separate step (assistant_conductor, on the user's explicit
+    request) — never part of authoring.
 
     Assistant-tier by audience (skills/assistant/): spawning an authoring
     agent is a user-proxy act — one explicit, user-conscious trigger — so
@@ -105,7 +105,7 @@ class AssistantPlanBuilder(Skill):
     advice = (
         "Starts a background agent that writes and saves plan files to your"
         " plans directory. It does not execute anything: a finished plan"
-        " only runs after you allowlist it for the conductor."
+        " runs only when you ask for it (or enroll it in a schedule)."
     )
 
     def __init__(self):
@@ -272,12 +272,12 @@ class AssistantPlanBuilder(Skill):
                 " requested this change to the existing plan, so that"
                 " consent is already given.\n"
                 "4. Finish with a short factual summary: plan name,"
-                " validation outcome, saved file path, and the allowlist"
-                " status from the save receipt.\n\n"
+                " validation outcome, saved file path, and the reload"
+                " outcome from the save receipt.\n\n"
                 "RULES:\n"
-                "- Never attempt to run the plan: launching is a separate,"
-                " allowlist-gated surface (the assistant_conductor"
-                " skill).\n"
+                "- Never attempt to run the plan: launching is a separate"
+                " surface (the assistant_conductor skill, on the user's"
+                " explicit request).\n"
             )
         return (
             "You are a Conductor plan author. Turn the goal into one"
@@ -297,11 +297,12 @@ class AssistantPlanBuilder(Skill):
             " ```yaml_text fenced block (it is carried byte-exact to the"
             " validator).\n"
             "4. Finish with a short factual summary: plan name, validation"
-            " outcome, saved file path, and the allowlist status from the"
+            " outcome, saved file path, and the reload outcome from the"
             " save receipt.\n\n"
             "RULES:\n"
-            "- Never attempt to run the plan: launching is a separate,"
-            " allowlist-gated surface (the assistant_conductor skill).\n"
+            "- Never attempt to run the plan: launching is a separate"
+            " surface (the assistant_conductor skill, on the user's"
+            " explicit request).\n"
             f"- {name_rule}\n"
         )
 

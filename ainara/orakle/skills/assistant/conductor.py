@@ -45,11 +45,13 @@ a NEW run starts) against a persisted map, so each run notifies exactly once
 and idle polls are silent (empty result → discarded by the notification
 manager). Gated by bureau.plan_runner.notify: always | failure | never.
 
-Some plans have real-world side effects, so running is OFF by default: a plan
-must be named in `bureau.plan_runner.allowed_plans` before it can be triggered.
-An unset allowlist refuses everything and says so; `list` and `status` stay
-available, and with an empty allowlist the matcher is steered to advertise
-only the observe surface (see __init__).
+Consent model — two surfaces, both user-owned, no allowlist: a
+conversation-triggered run consents by the request itself (the user asks,
+the skill runs it — the same doctrine as every other skill and the
+skillbuilder flow). Standing, unattended autonomy is a separate, explicit
+act: enrolling a plan in scheduler.yaml's 'plans' section (cron + enabled).
+There is deliberately nothing in between to authorize, so there is nothing
+the system could self-authorize and nothing to get stuck on.
 """
 
 import asyncio
@@ -83,7 +85,7 @@ class AssistantConductor(Skill):
     matcher_info = (
         "Use this skill to RUN a named Ainara automation plan (Conductor plan)"
         " on demand, to CANCEL one that is currently running, to list"
-        " which plans exist and which are runnable, or to SHOW what a plan"
+        " which plans exist, or to SHOW what a plan"
         " contains (its raw YAML). This is how"
         " a multi-step routine is executed as a whole rather than by calling its"
         " individual skills one at a time — it preserves the plan's step order and"
@@ -113,32 +115,8 @@ class AssistantConductor(Skill):
         )
         self._watch_state: Dict[str, Any] = {}
         self._watch_loaded = False
-        # Routing honesty: with an empty allowlist this skill cannot run
-        # anything — it is an observe-only surface. Steer the matcher to
-        # advertise exactly that instead of a capability whose `run`
-        # always refuses (instance attribute shadows the class default).
-        if not self._allowed():
-            self.matcher_info = (
-                "Use this skill to LIST the Ainara automation plans"
-                " (Conductor plans) that exist, to CHECK their run status"
-                " (idle/running/failed and the last run's result), or to"
-                " SHOW what a plan contains (its raw YAML). Triggering"
-                " a plan from a conversation is disabled until plans are"
-                " configured in bureau.plan_runner.allowed_plans. Keywords:"
-                " list plans, plan status, automation status, conductor."
-            )
 
     # ------------------------------------------------------------------
-    def _allowed(self) -> List[str]:
-        """Plans this skill may trigger. Empty = refuse everything.
-
-        Deny-by-default on purpose. Some plans act on the outside world, so the operator
-        opts each one in by name rather than the model being able to reach anything
-        the Conductor happens to have loaded.
-        """
-        raw = config.get("bureau.plan_runner.allowed_plans", []) or []
-        return [str(p) for p in raw]
-
     def _plans_dir(self) -> Optional[Path]:
         """The plans directory, derived from the loaded config file — the
         same derivation Bureau's Conductor and agent_plans use, so
@@ -187,27 +165,6 @@ class AssistantConductor(Skill):
             },
         }
 
-    def _refusal(self, plan: str) -> Dict[str, Any]:
-        allowed = self._allowed()
-        if not allowed:
-            return {
-                "ran": False,
-                "refused": "plan_runner_not_configured",
-                "detail": (
-                    "No plans are allowed to be triggered this way. Add them to"
-                    " bureau.plan_runner.allowed_plans in ainara.yaml. Until"
-                    " then this skill can only 'list' and 'status'."
-                ),
-            }
-        return {
-            "ran": False,
-            "refused": "plan_not_allowed",
-            "detail": (
-                f"'{plan}' is not in bureau.plan_runner.allowed_plans."
-                f" Allowed: {', '.join(allowed)}."
-            ),
-        }
-
     def _get(self, path: str):
         try:
             r = requests.get(f"{self.base_url}{path}", timeout=self.timeout)
@@ -236,19 +193,17 @@ class AssistantConductor(Skill):
             # the scheduler never reads annotations. Advertising "poll" here
             # would only invite the model to route conversations to it.
             Literal["run", "list", "status", "cancel", "read"],
-            "'list' the Conductor's plans and which are allowed to be triggered"
-            " (read-only, always available); 'status' shows each plan's run"
+            "'list' the Conductor's plans (read-only, always available);"
+            " 'status' shows each plan's run"
             " state (idle/running/failed), last run and last failure"
             " (read-only, always available); 'read' returns one plan's raw"
             " YAML — what the plan actually does, step by step"
             " (read-only, always available); 'run' triggers one by name;"
-            " 'cancel' stops a currently running plan (same allowlist as"
-            " 'run').",
+            " 'cancel' stops a currently running plan.",
         ] = "list",
         plan: Annotated[
             Optional[str],
-            "Plan name to run, as shown by 'list'. Must be listed in"
-            " bureau.plan_runner.allowed_plans.",
+            "Plan name to run, as shown by 'list'.",
         ] = None,
         variables: Annotated[
             Optional[Dict[str, Any]],
@@ -268,9 +223,8 @@ class AssistantConductor(Skill):
             return self._poll()
 
         if action == "read":
-            # Read-only observation: not allowlist-gated (same tier as
-            # list/status). The user asks what a plan does; the YAML is the
-            # honest answer.
+            # Read-only observation (same tier as list/status). The user
+            # asks what a plan does; the YAML is the honest answer.
             if not plan:
                 return {
                     "success": False,
@@ -294,10 +248,11 @@ class AssistantConductor(Skill):
                 return plans
             return {
                 "plans": plans,
-                "allowed_to_run": self._allowed(),
                 "note": (
-                    "Only plans in 'allowed_to_run' can be triggered from a"
-                    " conversation; the rest are CLI/cron only."
+                    "Any plan can be run on request from the conversation"
+                    " ('run'); standing, unattended launches are enrolled"
+                    " per plan in scheduler.yaml's 'plans' section"
+                    " (cron + enabled)."
                 ),
             }
 
@@ -305,11 +260,9 @@ class AssistantConductor(Skill):
             status = self._get("/v1/conductor/status")
             if isinstance(status, dict) and status.get("error"):
                 return status
-            # Mechanical pass-through of Bureau-computed state facts, plus
-            # the allowlist so runnable plans need no inference.
+            # Mechanical pass-through of Bureau-computed state facts.
             return {
                 "status": status,
-                "allowed_to_run": self._allowed(),
                 "note": (
                     "state is per plan: idle | running | failed | stopped."
                     " last_failure names the step and reason when the last"
@@ -325,8 +278,6 @@ class AssistantConductor(Skill):
                     "error": "action='cancel' needs a plan name. Use"
                              " action='status' to see what is running.",
                 }
-            if plan not in self._allowed():
-                return self._refusal(plan)
             url = f"{self.base_url}/v1/conductor/plans/{plan}/cancel"
             try:
                 r = requests.post(url, timeout=self.timeout)
@@ -384,8 +335,6 @@ class AssistantConductor(Skill):
         if not plan:
             return {"ran": False, "error": "action='run' needs a plan name."
                                            " Use action='list' to see them."}
-        if plan not in self._allowed():
-            return self._refusal(plan)
 
         body: Dict[str, Any] = {}
         if variables:

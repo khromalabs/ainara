@@ -273,13 +273,6 @@ properties:
       plan_runner:
         type: object
         properties:
-          allowed_plans:
-            type: array
-            items:
-              type: string
-            default: []
-            description: Deny-by-default allowlist of plan names the plan_runner skill may trigger; empty
-              refuses every plan.
           notify:
             type: string
             enum:

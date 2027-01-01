@@ -166,10 +166,6 @@ class AgentPlans(Skill):
             return None
         return Path(config.config_file_path).parent / "bureau"
 
-    def _allowlisted(self, name: str) -> bool:
-        allowlist = config.get("bureau.plan_runner.allowed_plans", []) or []
-        return name in allowlist
-
     def _check_draft(self, yaml_text: str, name: Optional[str]) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/conductor/plans/validate"
         try:
@@ -326,7 +322,6 @@ class AgentPlans(Skill):
         result = {
             "saved": True,
             "path": str(target),
-            "allowlisted": self._allowlisted(name),
             "reloaded": reloaded,
         }
         if not reloaded:
@@ -340,12 +335,12 @@ class AgentPlans(Skill):
             )
         if reload_receipt is not None:
             result["reload"] = reload_receipt
-        if not result["allowlisted"]:
-            result["allowlist_note"] = (
-                "This plan is NOT in bureau.plan_runner.allowed_plans, so it"
-                " cannot be triggered yet. Add it to that config list to"
-                " enable triggering."
-            )
+        result["trigger_note"] = (
+            "A saved plan runs on request from the conversation (the"
+            " conductor's 'run'); standing, unattended launches are"
+            " enrolled per plan in scheduler.yaml's 'plans' section"
+            " (cron + enabled)."
+        )
         return {"success": True, "result": result}
 
     def _list_plans(self) -> Dict[str, Any]:
@@ -365,13 +360,9 @@ class AgentPlans(Skill):
                 {
                     "name": name,
                     "path": str(filepath),
-                    "allowlisted": self._allowlisted(name),
                 }
             )
         return {
             "success": True,
-            "result": {
-                "plans": plans,
-                "allowlist_config_key": "bureau.plan_runner.allowed_plans",
-            },
+            "result": {"plans": plans},
         }

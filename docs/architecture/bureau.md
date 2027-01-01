@@ -54,10 +54,9 @@ plan-cancel protocol (§ Cancelling a run).
    (`plans:` entries, optional per-schedule `variables:`).
 2. **CLI**: `scheduler.py --run-plan NAME [--var name=value]`.
 3. **Conversation**: the `assistant_conductor` Orakle skill POSTs to
-   `POST /v1/conductor/plans/<name>/run`. Gated deny-by-default by
-   `bureau.plan_runner.allowed_plans` (declared in
-   `resources/contracts/framework.config.yml`); with an empty allowlist the skill is
-   advertised as observe-only (`list` / `status`).
+   `POST /v1/conductor/plans/<name>/run`. Consent-by-request: the user's
+   explicit petition IS the authorization (skillbuilder doctrine — same as
+   every other skill); there is no allowlist.
 4. **Cancellation**: `POST /v1/conductor/plans/<name>/cancel` (see below).
 
 ## Cancelling a run
@@ -74,8 +73,8 @@ fall out of the run-scoping:
 - a cancel landing in the trigger-to-executor window aborts the run before
   any step launches.
 
-The skill exposes this as `action='cancel'` behind the **same allowlist as
-`run`** (cancelling is at least as sensitive as triggering). The stop itself
+The skill exposes this as `action='cancel'` (same consent-by-request
+surface as `run`). The stop itself
 is confirmed mechanically by the completion watch (below) as a `stopped`
 terminal event through the notification pipeline — the trigger receipt only
 says the cancel was requested. The endpoint returns 404 (unknown plan) / 409
@@ -122,9 +121,8 @@ plan is doing right now.
 ## Known gaps
 
 A **uniform job record** across plan runs and agent runs (Bureau-owned
-registry with list/get/cancel), a `jobs` listing skill action, the #18
-posture migration for the allowlist gate, and a Polaris jobs panel do not
-exist yet. Provenance for the completion watch is carried by
+registry with list/get/cancel), a `jobs` listing skill action, and a Polaris
+jobs panel do not exist yet. Provenance for the completion watch is carried by
 `plan_status`/`current_run_id` for now; the registry becomes necessary the
 same day agent runs join the watch (background agent missions), since the
 conductor skill cannot watch Bureau's whole agent registry without spamming

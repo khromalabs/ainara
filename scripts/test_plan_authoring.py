@@ -34,12 +34,12 @@ from ainara.framework.capability_roster import build_capability_roster  # noqa: 
 
 
 def _plans_payload():
-    """The real system_plans parameter payload, via the production
+    """The real agent_plans parameter payload, via the production
     inspector (the same path Orakle's /capabilities endpoint uses)."""
     from ainara.framework.capabilities.skills import _get_method_details
-    from ainara.orakle.skills.system.plans import SystemPlans
+    from ainara.orakle.skills.agent.plans import AgentPlans
 
-    return _get_method_details(SystemPlans, "run", "system_plans")
+    return _get_method_details(AgentPlans, "run", "agent_plans")
 
 
 class TestCapabilityRoster(unittest.TestCase):
@@ -48,7 +48,7 @@ class TestCapabilityRoster(unittest.TestCase):
     def _caps(self):
         return [
             {
-                "name": "system_plans",
+                "name": "agent_plans",
                 "description": (
                     "Relays the plan artifact surface to Bureau. Second"
                     " sentence must not survive the gloss cap when it"
@@ -58,7 +58,7 @@ class TestCapabilityRoster(unittest.TestCase):
                     "parameters": {
                         "action": {
                             "type": "one of: 'schema', 'check', 'save',"
-                            " 'list', 'read'",
+                            " 'list'",
                             "required": True,
                         },
                         "yaml_text": {
@@ -82,15 +82,16 @@ class TestCapabilityRoster(unittest.TestCase):
 
     def test_ids_are_exact_and_sorted(self):
         roster = build_capability_roster(self._caps())
-        self.assertIn("- system_plans:", roster)
+        self.assertIn("- agent_plans:", roster)
         self.assertIn("- weather:", roster)
-        self.assertLess(roster.index("- system_plans"), roster.index("- weather"))
+        self.assertLess(roster.index("- agent_plans"), roster.index("- weather"))
 
     def test_required_params_and_closed_enums(self):
         roster = build_capability_roster(self._caps())
         self.assertIn("requires: action", roster)
         # Fixed enumeration COMPLETE and closed: every value, no ellipsis.
-        self.assertIn("schema|check|save|list|read", roster)
+        self.assertIn("schema|check|save|list", roster)
+        self.assertNotIn("|read", roster)
         self.assertNotIn("etc.", roster)
 
     def test_hidden_params_excluded(self):
@@ -101,7 +102,7 @@ class TestCapabilityRoster(unittest.TestCase):
     def test_gloss_is_first_sentence_bounded(self):
         roster = build_capability_roster(self._caps())
         line = next(
-            ln for ln in roster.splitlines() if ln.startswith("- system_plans")
+            ln for ln in roster.splitlines() if ln.startswith("- agent_plans")
         )
         # First sentence only, trailing period stripped
         self.assertIn("Relays the plan artifact surface to Bureau", line)
@@ -110,20 +111,20 @@ class TestCapabilityRoster(unittest.TestCase):
     def test_empty_payload(self):
         self.assertEqual(build_capability_roster([]), "")
 
-    def test_real_system_plans_payload(self):
-        """The roster over the REAL system_plans payload names the skill
+    def test_real_agent_plans_payload(self):
+        """The roster over the REAL agent_plans payload names the skill
         with its real action enumeration — the vocabulary the authoring
         agent will actually see."""
         details = _plans_payload()
         caps = [
             {
-                "name": "system_plans",
+                "name": "agent_plans",
                 "description": "Relays the plan artifact surface.",
                 "run_info": {"parameters": details["parameters"]},
             }
         ]
         roster = build_capability_roster(caps)
-        self.assertIn("- system_plans:", roster)
+        self.assertIn("- agent_plans:", roster)
         self.assertIn("yaml_text", roster)
 
 
@@ -182,7 +183,7 @@ class TestVerbatimPipeline(unittest.TestCase):
 
         details = _plans_payload()
         info = {
-            "name": "system_plans",
+            "name": "agent_plans",
             "description": "x",
             "run_info": {"parameters": details["parameters"]},
         }
@@ -198,7 +199,7 @@ class TestVerbatimPipeline(unittest.TestCase):
     def _plans_info(self):
         details = _plans_payload()
         return {
-            "name": "system_plans",
+            "name": "agent_plans",
             "description": "x",
             "run_info": {"parameters": details["parameters"]},
         }
@@ -269,7 +270,7 @@ class TestRoutineSurface(unittest.TestCase):
 
         bp = ROUTINES["plan_authoring"]["blueprint"]
         self.assertEqual(bp["capability_view"], "authoring")
-        self.assertEqual(bp["allowed_skills"], ["system_plans"])
+        self.assertEqual(bp["allowed_skills"], ["agent_plans"])
         # The contract teaches the process, never the format: the schema
         # endpoint stays the single format authority.
         self.assertIn("action='schema'", bp["system_message"])
@@ -289,84 +290,6 @@ class TestRoutineSurface(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("goal", resp.get_json()["error"])
-
-    def test_card_claims_authoring_unconditionally(self):
-        """Routing regression (production 2026-12-30): 'create a routine'
-        had no card to match (the old disabled-state rewrite dropped the
-        authoring claims) and the selection layer fell back to the
-        skillbuilder antipattern. The card claims authoring ALWAYS —
-        there is no disabled state anymore: authoring is open by
-        default, so the card can never mute its own intent."""
-        from ainara.orakle.skills.system.routines import SystemRoutines
-
-        card = SystemRoutines().matcher_info
-        for needle in (
-            "author", "create a plan", "create a routine",
-            "plan_authoring", "NEVER route", "skill builders",
-        ):
-            self.assertIn(needle, card)
-
-    def test_authoring_is_triggerable_without_any_config(self):
-        """The dynamic-authoring contract: plan_authoring is open by
-        default in the CODE registry — no config edit may stand between
-        the user and creating a routine. The registry flag is the
-        reviewable decision (code review adds the entry); the config
-        allowlist only ungates routines that declared themselves gated."""
-        from ainara.bureau.routines import ROUTINES
-        from ainara.orakle.skills.system.routines import SystemRoutines
-
-        self.assertTrue(
-            ROUTINES["plan_authoring"].get("triggerable_by_default")
-        )
-        # Policy is registry metadata, not blueprint content.
-        self.assertNotIn("triggerable_by_default", ROUTINES["plan_authoring"]["blueprint"])
-        resolve = SystemRoutines._resolve_triggerable
-
-        entries = [
-            {"name": "plan_authoring", "triggerable_by_default": True},
-            {"name": "future_powerful_thing"},  # no flag -> gated
-        ]
-        resolve(entries, [])  # empty allowlist, no config at all
-        self.assertTrue(entries[0]["triggerable"])
-        self.assertFalse(entries[1]["triggerable"])
-
-        # Explicit opt-in ungates a gated routine...
-        resolve([entries[1]], ["future_powerful_thing"])
-        self.assertTrue(entries[1]["triggerable"])
-        # ...but the config can never GATE an open routine.
-        resolve([dict(entries[0])], [])
-        still_open = [dict(entries[0])]
-        resolve(still_open, [])
-        self.assertTrue(still_open[0]["triggerable"])
-
-    def test_skill_run_awaits_resolve(self):
-        """Regression (production 2026-12-30): the skill's run() awaited
-        its plain-sync helpers ('object dict can't be used in await'),
-        crashing AFTER Bureau had answered 200. Every await in run()
-        must actually resolve — exercised here against the real skill
-        pointed at an unreachable port (hermetic: a live-Bureau run of
-        this test actually SPAWNED a real agent, 2026-12-30 18:14).
-        Connection-refused still proves each await resolves to a dict."""
-        import asyncio
-        from ainara.orakle.skills.system.routines import SystemRoutines
-
-        skill = SystemRoutines()
-        skill.base_url = "http://127.0.0.1:1"  # unreachable, fails fast
-
-        async def _invoke(action, **kwargs):
-            return await skill.run(action=action, **kwargs)
-
-        # 'list' exercises the HTTP path end to end (unreachable ->
-        # structured error receipt; the await must not raise).
-        result = asyncio.run(_invoke("list"))
-        self.assertIsInstance(result, dict)
-
-        # 'run' resolves the registry gate via the same unreachable GET.
-        result = asyncio.run(
-            _invoke("run", routine_name="plan_authoring", goal="x")
-        )
-        self.assertIsInstance(result, dict)
-        self.assertFalse(result.get("success", True))
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ receipt (`run_id`) — the turn ends there, and closure arrives later:
 
 - `action='status'` for per-plan state (including what a running plan is
   executing right now);
-- `action='cancel'` to stop a running plan (same allowlist as `run`);
+- `action='cancel'` to stop a running plan;
 - a scheduled completion watch polls Bureau's status and reports terminal
   plan states through the notification pipeline, so finished runs reach the
   user without anyone asking (`bureau.plan_runner.notify` gate);
@@ -58,21 +58,14 @@ receipt (`run_id`) — the turn ends there, and closure arrives later:
 
 See `docs/architecture/bureau.md` for the full contracts.
 
-## Enabling it
+## Consent model
 
-Deny-by-default. A plan must be named explicitly before it can be triggered:
-
-```yaml
-bureau:
-  plan_runner:
-    allowed_plans:
-      - daily_digest
-```
-
-An unset or empty allowlist refuses every `run` and says so; `list` and
-`status` keep working, and the skill is advertised to the router as an
-observe-only surface until the allowlist names at least one plan.
-Remove a name to revoke it.
+No allowlist. A conversation-triggered run consents by the request itself
+(the user asks, the skill runs it — the same doctrine as every other skill).
+Standing, unattended autonomy is a separate, explicit act: enrolling a plan
+in `scheduler.yaml`'s `plans:` section (cron + `enabled`) — that entry is
+the plan's authorization for unattended execution, and removing it revokes
+it.
 
 ## Notes
 

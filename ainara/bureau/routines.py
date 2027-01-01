@@ -58,10 +58,10 @@ PLAN_AUTHORING_BLUEPRINT: Dict[str, Any] = {
         " stop and report that fact unless the goal authorized"
         " replacement.\n"
         "6. REPORT the final receipt facts mechanically: saved or not,"
-        " the file path, reloaded or not, allowlisted or not, and any"
-        " errors that need user attention. If the plan is not"
-        " allowlisted, state that triggering it requires adding it to"
-        " bureau.plan_runner.allowed_plans in the config.\n\n"
+        " the file path, reloaded or not, and any errors that need user"
+        " attention. Mention that the plan runs on request from the"
+        " conversation; standing launches are enrolled in"
+        " scheduler.yaml's plans section by the user.\n\n"
         "You never execute the plan you author and never run its steps'"
         " capabilities: authoring is your whole contract."
     ),
@@ -74,10 +74,11 @@ ROUTINES: Dict[str, Dict[str, Any]] = {
         # conversation one, system_routines, is parked — see
         # parked_skills/README.md): open by
         # default because authoring must work dynamically from the
-        # conversation. A saved plan is not runnable until the plan
-        # allowlist opts it in, and the direct agent_plans path is
-        # itself ungated — gating this routine would only add a config
-        # step between the user and the feature. Future routines default
+        # conversation. Triggering the finished plan is consent-by-request
+        # (assistant_conductor on the user's explicit petition) — the
+        # allowlist that used to gate it is retired — so gating this
+        # routine would only add a config step between the user and the
+        # feature. Future routines default
         # to gated (flag absent) and must consciously declare themselves
         # open here — the reviewable decision is the code review adding
         # the entry, not a config edit after the fact.

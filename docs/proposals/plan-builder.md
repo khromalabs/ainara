@@ -184,15 +184,15 @@ this skill's, never the selection layer's.
 
 - **`save`**: draft text in → `validate` (Bureau) → refuse if invalid with
   structured errors (fail-closed: nothing reaches disk) → write the file →
-  `reload` (Bureau) → receipt: plan name, allowlist status (`not yet
-  allowlisted` + how it gets allowlisted — Bureau's reload/list responses
-  carry `bureau.plan_runner.allowed_plans` membership), reload outcome.
+  `reload` (Bureau) → receipt: plan name, reload outcome. [historical
+  note, 2027-01-01: the allowlist membership this receipt used to carry
+  was retired with the allowlist itself — see §3.5.]
   Refuse-if-exists-unless-`overwrite: true` (same semantics `filewrite`
   establishes); `overwrite` may only be set after the model states it.
   Composers fetch `schema` first — the manual does not live in prompts or
   annotations.
 - **`check`**: validate only (draft refinement loop without persisting).
-- **`list`**: existing plans + allowlist status.
+- **`list`**: existing plans.
 - **`read`**: one plan's parsed + raw YAML for the design session.
 - **`patch`**: read → model-rewritten draft → same save path (validate →
   write with overwrite-consent → reload). The validator catches dangling
@@ -227,6 +227,18 @@ Triggering stays `system_conductor` `action='run'`, governed by
 allowlisted; the save receipt carries that mechanically. The user
 consciously enabling a routine they just designed is a feature, not
 friction; one-shot launch approvals are #18 posture territory.
+
+[LANDED 2027-01-01 — superseded: the allowlist was retired. A
+conversation-triggered run consents by the request itself (skillbuilder
+doctrine — the reactive system's user petition is the authorization), and
+standing, unattended autonomy is enrolled per plan in `scheduler.yaml`'s
+`plans:` section (cron + enabled), which never consulted the allowlist.
+The gate was therefore ceremony in its only jurisdiction and absent from
+the real unattended surface; worse, live testing showed the assistant
+self-authorizing through `system_properties` (failed only by an accident
+of catalog scoping) and pivoting to filesystem exploration. Removing the
+allowlist removed the thing to self-authorize. `bureau.plan_runner.allowed_plans`
+is gone from the config contract; §6.2d's receipt notes updated.]
 
 ### 3.6 Authoring routine (agent tier) — the only drafting path
 
@@ -504,8 +516,10 @@ prompt-level.
   executes artifacts.
 - No generation loop inside a skill (§2) — no `draft` action, no LLM in
   `run()`.
-- No launch/approval UX inside the builder — allowlist governance and #18
-  posture own that.
+- No launch/approval UX inside the builder — launch is conductor
+  `run` (consent-by-request); standing autonomy is scheduler enrollment.
+  [historical note, 2027-01-01: replaced the retired allowlist governance
+  framing.]
 - No scheduling authoring in the first phases (plans are trigger/cron-run
   artifacts; scheduler wiring for generated plans can follow).
 - No Nexus app plans (plans stay local, user-owned config files).
