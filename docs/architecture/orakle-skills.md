@@ -233,7 +233,7 @@ disabled = (id in skills.disabled)
 Computing dynamically means a newly default-off skill in an update lands off
 for existing installs too, while both lists keep respecting every past user
 choice. Both lists are wizard-managed (finish step) and schema-backed
-(`resources/config.schema.json`).
+(`resources/contracts/framework.config.yml`).
 
 Behavioral contract of a disabled capability:
 

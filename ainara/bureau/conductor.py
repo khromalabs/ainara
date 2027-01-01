@@ -1699,7 +1699,7 @@ class Conductor:
             try:
                 loop.run_until_complete(
                     self.router.route_request(
-                        contract="messages",
+                        contract="connectors.messages",
                         path="/messages",
                         method="POST",
                         params={

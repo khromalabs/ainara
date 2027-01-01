@@ -135,7 +135,7 @@ class ConnectorRouter:
         Routes a request to registered connectors.
 
         Args:
-            contract: The contract name (e.g., 'messages')
+            contract: The contract id (e.g., 'connectors.messages')
             path: The API path (e.g., '/messages')
             method: HTTP method
             params: Arguments to pass to the handler

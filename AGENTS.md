@@ -436,7 +436,8 @@ pyinstaller scripts/pyinstaller/servers.spec
       specialties become dynamic `search_type` values; vertical types
       are engine-exclusive. Per-engine settings under
       `apis.search.<name>`; search.web settings declared in
-      `resources/config.schema.json`.
+      `resources/contracts/framework.config.yml` (contracts live in
+      `resources/contracts/` — see `docs/architecture/contracts.md`).
     - `system/` – File ops, clipboard, command runner, URL opener
     - `tools/` – Calculator, report generation
     - `messaging/` – Inbox/email

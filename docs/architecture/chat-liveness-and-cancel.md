@@ -26,7 +26,7 @@ runs. Read this before touching `framework/llm/*`,
 
 Interactive calls have **no total-duration cap**. Two detectors
 replace the old layering (`framework/llm/litellm.py`; per-provider
-keys in `resources/config.schema.json` under `llm.providers`):
+keys in `resources/contracts/framework.config.yml` under `llm.providers`):
 
 | Detector | Default | Fires when |
 |---|---|---|

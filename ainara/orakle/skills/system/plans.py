@@ -21,7 +21,8 @@
 This skill is a thin, deterministic relay over Bureau's plan-artifact
 endpoints — the same shape as the conductor trigger skill. It owns NO
 format knowledge: the plan format's single authority is Bureau's schema
-endpoint (backed by ainara/bureau/plan_schema.py), and this skill surfaces
+endpoint (backed by resources/contracts/bureau.plan.yml via
+ainara/bureau/plan_schema.py), and this skill surfaces
 it verbatim.
 
 WHAT THIS SKILL DOES NOT DO

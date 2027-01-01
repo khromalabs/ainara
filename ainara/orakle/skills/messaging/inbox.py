@@ -167,7 +167,7 @@ class MessagingInbox(Skill):
                 params_dms["after"] = last_check_dms
 
             dms = await self.router.route_request(
-                contract="messages",
+                contract="connectors.messages",
                 path="/messages",
                 method="GET",
                 params=params_dms,
@@ -190,7 +190,7 @@ class MessagingInbox(Skill):
                 params_channels["after"] = last_check_channels
 
             channels = await self.router.route_request(
-                contract="channels",
+                contract="connectors.channels",
                 path="/channels/messages",
                 method="GET",
                 params=params_channels,
@@ -249,7 +249,7 @@ class MessagingInbox(Skill):
 
         # Dispatch to router
         results = await self.router.route_request(
-            contract="messages",
+            contract="connectors.messages",
             path="/messages",
             method="POST",
             params={"target_id": actual_target_id, "content": content},

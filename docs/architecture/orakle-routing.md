@@ -278,7 +278,7 @@ are.
 The offload path (strategy ladder step 2) routes payloads too big to
 read inline to a bounded analysis agent instead. Advanced users can
 override when it engages via `ainara.yaml` keys. All keys below are
-schema-declared in `resources/config.schema.json` and are deliberately
+schema-declared in `resources/contracts/framework.config.yml` and are deliberately
 **not exposed in the setup wizard** — they are expert knobs; edit the
 config file directly.
 

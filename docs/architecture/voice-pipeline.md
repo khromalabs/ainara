@@ -150,7 +150,7 @@ code. The LLM call itself never lives in that module.
   merges/splits, stutters, casing, hotwords, clean controls) through the
   resident model at temperature 0 — fix rate, invention rate, guard
   behavior, language preservation.
-- Config keys (schema in `resources/config.schema.json`):
+- Config keys (schema in `resources/contracts/framework.config.yml`):
   `stt.correction.enabled` (default true), `stt.correction.model`,
   `stt.correction.timeout_s`, `stt.streaming.min_silence_ms`,
   `stt.streaming.max_turn_seconds`.

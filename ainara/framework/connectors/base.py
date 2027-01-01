@@ -27,7 +27,8 @@ def capability(contract: str, path: str, method: str = "GET"):
     Decorator to mark a method as a capability handler for a specific contract route.
 
     Args:
-        contract: The name of the contract file (e.g., 'messages' for messages.yml)
+        contract: The contract id — the file stem under resources/contracts
+            (e.g., 'connectors.messages' for connectors.messages.yml)
         path: The API path defined in the contract (e.g., '/messages')
         method: The HTTP verb (default: 'GET')
     """

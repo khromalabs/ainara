@@ -1,4 +1,6 @@
 openapi: 3.0.0
+contract_version: '1'
+owner: connectors
 info:
   title: Ainara Messaging Capability Contract
   version: "1.0"

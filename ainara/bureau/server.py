@@ -1103,7 +1103,8 @@ def list_conductor_plans():
 
 @app.route("/v1/conductor/plans/schema", methods=["GET"])
 def conductor_plan_schema():
-    """The authoritative plan format contract (see plan_schema.py).
+    """The authoritative plan format contract (resources/contracts/
+    bureau.plan.yml, loaded by plan_schema.py).
 
     Static payload — served whether or not the Conductor is initialized,
     so plan-authoring agents can ground themselves before anything runs.

@@ -99,6 +99,10 @@ owning service's API; no Bureau internals are imported outside Bureau.
   format contract via `plan_schema.validate_structure()`: unknown keys,
   field types, required fields, key-set membership per step type
   (extending the contract extends the checks — the validator cannot drift
+  from what the contract teaches). The contract data lives in
+  `resources/contracts/bureau.plan.yml` (see `docs/architecture/contracts.md`).
+  field types, required fields, key-set membership per step type
+  (extending the contract extends the checks — the validator cannot drift
   from what the contract teaches). Strict and fail-closed for authored
   drafts; the file load path stays permissive, so legacy plans keep
   loading (e.g. the sentinel template's misplaced `scratchpad_max_chars`
@@ -144,8 +148,10 @@ owning service's API; no Bureau internals are imported outside Bureau.
   requirement.
 - **`GET /v1/conductor/plans/schema`** — the FORMAT AUTHORITY (reinstated
   2026-12-30, now that drafting is agent-tier): one copy of the format
-  knowledge, served mechanically by Bureau, backed by
-  `ainara/bureau/plan_schema.py`. Curated contract (the parser is
+  knowledge, served mechanically by Bureau, backed by the contract data
+  file `resources/contracts/bureau.plan.yml` and its owning loader
+  `ainara/bureau/plan_schema.py` (see `docs/architecture/contracts.md`).
+  Curated contract (the parser is
   imperative code; derivation would mean a second validator), kept honest
   by `scripts/test_plan_schema.py`: the contract's example plan round-trips
   through the real `Plan` parser, the manual is verified as a projection of
@@ -482,7 +488,8 @@ prompt-level.
    prompt-level) to keep validation loops bounded and the artifact
    reviewable as a whole. Value TBD from usage.
 5. ~~Schema materialization~~ **Resolved 2026-12-30 (final):** the schema
-   IS an endpoint — Bureau's format authority (`plan_schema.py`, served at
+   IS an endpoint — Bureau's format authority (`bureau.plan.yml` +
+   `plan_schema.py`, served at
    `/v1/conductor/plans/schema`, surfaced by the `system_plans` `schema`
    action). Single copy of format knowledge, curated contract, test-verified
    example; composers fetch it, nothing else carries it. (An earlier

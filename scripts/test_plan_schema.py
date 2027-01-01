@@ -87,6 +87,20 @@ class TestPlanSchema(unittest.TestCase):
         for root in BUILTIN_STATIC_ROOTS:
             self.assertIn(f"${{{root}}}", manual)
 
+    def test_contract_envelope_matches_filename(self):
+        """Envelope owner and filename prefix are the same fact
+        (docs/architecture/contracts.md): bureau.plan.yml -> bureau."""
+        self.assertEqual(PLAN_CONTRACT["owner"], "bureau")
+
+    def test_builtin_token_fully_stamped(self):
+        """The loader injects code-derived facts; no raw token survives."""
+        self.assertNotIn("{builtin_static_roots}", str(PLAN_CONTRACT))
+
+    def test_manual_template_renders_without_fallback(self):
+        """The manual skeleton is ainara/templates/bureau.plan.manual.mu.
+        TemplateManager's error fallback must never reach the payload."""
+        self.assertNotIn("[Error rendering", get_plan_schema()["manual"])
+
     # 3. Contract statements match parser truth (curated spot-checks). ----
     def test_defaults_contract_matches_parser(self):
         # StepNode reads plan_defaults only for these two keys.

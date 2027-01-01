@@ -56,7 +56,7 @@ plan-cancel protocol (§ Cancelling a run).
 3. **Conversation**: the `system_conductor` Orakle skill POSTs to
    `POST /v1/conductor/plans/<name>/run`. Gated deny-by-default by
    `bureau.plan_runner.allowed_plans` (declared in
-   `resources/config.schema.json`); with an empty allowlist the skill is
+   `resources/contracts/framework.config.yml`); with an empty allowlist the skill is
    advertised as observe-only (`list` / `status`).
 4. **Cancellation**: `POST /v1/conductor/plans/<name>/cancel` (see below).
 
