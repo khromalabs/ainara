@@ -90,12 +90,14 @@ Two additional doctrinal constraints, learned from skillbuilder:
 This mirrors `system_conductor` exactly: skills are thin relays over the
 owning service's API; no Bureau internals are imported outside Bureau.
 
-**Surface reorganization pending** (`docs/proposals/skill-audiences.md`,
-agreed 2027-01-01): the plan verbs reorganize per consumer tier —
-`assistant_plan_builder` (conversation: build/edit/status/cancel),
-`agent_plans` (agents: schema/check/save/list/read, today's
-`system_plans`), `assistant_conductor` (conversation: run/list/status/
-cancel/read). This §3.3 action list reflects the pre-migration state.
+**Surface reorganization LANDED 2027-01-01**
+(`docs/proposals/skill-audiences.md`): the plan verbs now live per
+consumer tier — `assistant_plan_builder` (conversation:
+build/edit/status/cancel), `agent_plans` (agents:
+schema/check/save/list/read; today this §3.3 describes under its
+pre-migration name `system_plans`), `assistant_conductor`
+(conversation: run/list/status/cancel/read). The narrative below keeps
+the pre-migration names as the historical design record.
 
 ### 3.2 Bureau primitives
 
@@ -258,8 +260,9 @@ Two mechanisms this needs:
   shape would need a verbatim param passthrough in the middleware; the
   plan shape gets it from existing scratchpad machinery.
 
-**Landed 2027-01-01 — `system_plan_builder` skill**
-(`orakle/skills/system/plan_builder.py`): the free-agent shape, with
+**Landed 2027-01-01 — `assistant_plan_builder` skill**
+(landed as `system_plan_builder`, renamed/moved under the audience
+migration the same day; `orakle/skills/assistant/plan_builder.py`): the free-agent shape, with
 both mechanisms already in place — `capability_roster.py` (the ID-full
 projection, digest-style cards, blueprint flag
 `capability_view: 'authoring'`) and the middleware verbatim-param
@@ -277,9 +280,12 @@ No separate `validate` action: the agent validates through
 `system_plans:check` via its `allowed_skills`. Transport-vs-task
 discrimination note for pollers: agent task dicts carry their own
 `error` field (e.g. `UserAbort`) — a transport failure is an error
-body WITHOUT a `status` key. The skill's id and placement will change
-under the audience migration (see §3.3 pointer and
-`docs/proposals/skill-audiences.md`); the design decisions here stand.
+body WITHOUT a `status` key. Id and placement finalized by the
+audience migration (§3.3 pointer above): the skill is
+`assistant_plan_builder`, conversation-only, with an `edit` action
+(grounding follow-up authoring in the current plan file, overwrite
+consented by the user's explicit change request); the design
+decisions here stand.
 
 ## 4. The skillbuilder correction (same architecture, one tier over)
 

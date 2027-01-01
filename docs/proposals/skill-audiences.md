@@ -140,10 +140,17 @@ any blueprint would bypass the guard. Audience is authoritative;
    audience parameter on `/capabilities` + Bureau fetch + middleware
    tier guard. Fold `conductor.poll`'s hidden-action precedent into the
    model conceptually (scheduler-facing, never advertised).
-2. **Plans migration**: move/rename the three skills per §4 (check
-   shipped plans — e.g. the sentinel trading template — for conductor /
-   plans step references first), rewrite the three cards, update
-   `allowed_skills` in the authoring blueprint.
+2. **Plans migration** *(landed 2027-01-01)*: the three skills moved and
+   renamed per §4 (`assistant/` and `agent/` categories), conversational
+   `read` moved to `assistant_conductor` (with the plan-name traversal
+   guard), `edit` added to `assistant_plan_builder`, blueprint
+   `allowed_skills` → `agent_plans`, cards rewritten; `agent/` and
+   `assistant/` shipped with package inits. Sweep of shipped plans for
+   conductor step references: no shipped plans existed outside user
+   state, and the code-owned routine blueprint in
+   `bureau/routines.py` was updated to `agent_plans`. Shipped-plan
+   sweep: the only existing plan file (user state,
+   `sentinel_guardian.yaml`) references no renamed ids.
 3. **Routing probes**: evaluation-suite queries asserting the right
    skill wins per verb and tier ("create a plan that…", "run the
    morning plan", "what format do plans use", "what's in my morning

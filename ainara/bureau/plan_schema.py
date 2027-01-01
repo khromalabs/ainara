@@ -30,7 +30,7 @@ The manual skeleton lives in ``ainara/templates/bureau.plan.manual.mu``
 (rendered via TemplateManager with raw tags — the projection's own
 data/code split).
 Every consumer that needs to author, check or teach the format
-(plan-authoring agents, the ``system_plans`` skill, docs) derives it from
+(plan-authoring agents, the ``agent_plans`` skill, docs) derives it from
 here via ``get_plan_schema()`` — served mechanically by Bureau's
 ``GET /v1/conductor/plans/schema`` — so no second copy of the format
 knowledge can drift.

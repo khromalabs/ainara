@@ -52,8 +52,10 @@ available, and with an empty allowlist the matcher is steered to advertise
 only the observe surface (see __init__).
 """
 
+import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -62,18 +64,32 @@ import requests
 from ainara.framework.config import config, get_data_dir
 from ainara.framework.skill import Skill
 
+# Same guard agent_plans.save applies: a plan name can never carry a
+# path component, so file access refuses traversal by construction.
+PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-class SystemConductor(Skill):
-    """Trigger and inspect Ainara Conductor plans via the Bureau API."""
+
+class AssistantConductor(Skill):
+    """Trigger and inspect Ainara Conductor plans via the Bureau API.
+
+    Assistant-tier by audience (skills/assistant/): launching a plan is a
+    user-proxy act — one explicit, user-conscious trigger — so plan
+    orchestration is never reachable from agents or plan steps (the
+    skill-audiences proposal); the deterministic launch paths outside the
+    conversation are scheduler crons. Observation (list/status/read) is
+    read-only and always available.
+    """
 
     matcher_info = (
         "Use this skill to RUN a named Ainara automation plan (Conductor plan)"
-        " on demand, to CANCEL one that is currently running, or to list"
-        " which plans exist and which are runnable. This is how"
+        " on demand, to CANCEL one that is currently running, to list"
+        " which plans exist and which are runnable, or to SHOW what a plan"
+        " contains (its raw YAML). This is how"
         " a multi-step routine is executed as a whole rather than by calling its"
         " individual skills one at a time — it preserves the plan's step order and"
         " its safety gates. Keywords: run plan, run the routine, trigger"
-        " automation, cancel plan, stop plan, conductor plan, list plans."
+        " automation, cancel plan, stop plan, conductor plan, list plans,"
+        " what does the plan do, show plan contents."
     )
 
     def __init__(self):
@@ -104,8 +120,9 @@ class SystemConductor(Skill):
         if not self._allowed():
             self.matcher_info = (
                 "Use this skill to LIST the Ainara automation plans"
-                " (Conductor plans) that exist, or to CHECK their run status"
-                " (idle/running/failed and the last run's result). Triggering"
+                " (Conductor plans) that exist, to CHECK their run status"
+                " (idle/running/failed and the last run's result), or to"
+                " SHOW what a plan contains (its raw YAML). Triggering"
                 " a plan from a conversation is disabled until plans are"
                 " configured in bureau.plan_runner.allowed_plans. Keywords:"
                 " list plans, plan status, automation status, conductor."
@@ -121,6 +138,54 @@ class SystemConductor(Skill):
         """
         raw = config.get("bureau.plan_runner.allowed_plans", []) or []
         return [str(p) for p in raw]
+
+    def _plans_dir(self) -> Optional[Path]:
+        """The plans directory, derived from the loaded config file — the
+        same derivation Bureau's Conductor and agent_plans use, so
+        AINARA_CONFIG redirects all of them consistently."""
+        if not config.config_file_path:
+            return None
+        return Path(config.config_file_path).parent / "bureau"
+
+    def _read_plan(self, name: str) -> Dict[str, Any]:
+        """One plan's raw YAML — what the plan actually does. Reads the
+        plan file directly: the disk is the source of truth Bureau
+        reloads from after every save."""
+        plans_dir = self._plans_dir()
+        if plans_dir is None:
+            return {
+                "success": False,
+                "error": "Cannot locate the plans directory (no config file"
+                " path set).",
+            }
+        target = plans_dir / f"{name}.yaml"
+        if not target.exists():
+            return {
+                "success": True,
+                "result": {
+                    "found": False,
+                    "message": (
+                        f"No plan file at {target}. Use action='list' to see"
+                        " existing plans."
+                    ),
+                },
+            }
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            return {
+                "success": False,
+                "error": f"Could not read plan file {target}: {e}",
+            }
+        return {
+            "success": True,
+            "result": {
+                "found": True,
+                "name": name,
+                "path": str(target),
+                "raw_yaml": text,
+            },
+        }
 
     def _refusal(self, plan: str) -> Dict[str, Any]:
         allowed = self._allowed()
@@ -170,10 +235,12 @@ class SystemConductor(Skill):
             # framework-facing surface invoked by the scheduler directly, and
             # the scheduler never reads annotations. Advertising "poll" here
             # would only invite the model to route conversations to it.
-            Literal["run", "list", "status", "cancel"],
+            Literal["run", "list", "status", "cancel", "read"],
             "'list' the Conductor's plans and which are allowed to be triggered"
             " (read-only, always available); 'status' shows each plan's run"
             " state (idle/running/failed), last run and last failure"
+            " (read-only, always available); 'read' returns one plan's raw"
+            " YAML — what the plan actually does, step by step"
             " (read-only, always available); 'run' triggers one by name;"
             " 'cancel' stops a currently running plan (same allowlist as"
             " 'run').",
@@ -199,6 +266,27 @@ class SystemConductor(Skill):
             # Framework-facing surface (scheduler only): not in the advertised
             # Literal above — see the note there and the module docstring.
             return self._poll()
+
+        if action == "read":
+            # Read-only observation: not allowlist-gated (same tier as
+            # list/status). The user asks what a plan does; the YAML is the
+            # honest answer.
+            if not plan:
+                return {
+                    "success": False,
+                    "error": "action='read' needs a plan name. Use"
+                             " action='list' to see existing plans.",
+                }
+            if not PLAN_NAME_RE.match(plan):
+                return {
+                    "success": False,
+                    "error": (
+                        "'plan' must be a snake_case identifier (letters,"
+                        " digits, underscores) matching an existing plan"
+                        " file."
+                    ),
+                }
+            return await asyncio.to_thread(self._read_plan, plan)
 
         if action == "list":
             plans = self._get("/v1/conductor/plans")

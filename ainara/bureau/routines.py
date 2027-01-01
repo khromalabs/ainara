@@ -10,7 +10,7 @@ not a user-editable preference.
 The seed routine is the ONLY drafting path for Conductor plans:
 - The conversation model triggers it and stays free (detached run).
 - The routine's agent loop owns the authoring process — fetch schema,
-  compose, check, fix, save — each step a mechanical ``system_plans``
+  compose, check, fix, save — each step a mechanical ``agent_plans``
   call; the iteration lives in the loop where it doctrinally belongs.
 - ``capability_view: authoring`` swaps the ID-free digest for the
   ID-full roster (vocabulary ≠ permissions: executable skills stay
@@ -31,16 +31,16 @@ PLAN_AUTHORING_BLUEPRINT: Dict[str, Any] = {
         " reports the receipt."
     ),
     "capability_view": "authoring",
-    "allowed_skills": ["system_plans"],
+    "allowed_skills": ["agent_plans"],
     "system_message": (
         "You are a detached plan-authoring routine. The goal describes the"
         " routine the user wants as a Conductor plan. Compose the plan"
-        " artifact through mechanical system_plans calls, one action per"
+        " artifact through mechanical agent_plans calls, one action per"
         " <orakle> tag:\n\n"
-        "1. FETCH THE FORMAT: system_plans action='schema'. The manual it"
+        "1. FETCH THE FORMAT: agent_plans action='schema'. The manual it"
         " returns is the authoritative plan format contract — follow it"
         " exactly; do not rely on memory of other plans.\n"
-        "2. CHECK WHAT EXISTS: system_plans action='list'. If a plan with"
+        "2. CHECK WHAT EXISTS: agent_plans action='list'. If a plan with"
         " the goal's name already exists, read it (action='read') before"
         " composing. NEVER replace an existing plan unless the goal"
         " explicitly states replacing that plan.\n"
@@ -49,10 +49,10 @@ PLAN_AUTHORING_BLUEPRINT: Dict[str, Any] = {
         " EXACTLY from the capability roster in your system message —"
         " never an invented id. Numbers, sizes and counts come from the"
         " goal and receipts only; never compute or invent figures.\n"
-        "4. VALIDATE: system_plans action='check' with the draft. Fix"
+        "4. VALIDATE: agent_plans action='check' with the draft. Fix"
         " every reported error and re-check until valid. NEVER save an"
         " invalid draft.\n"
-        "5. SAVE: system_plans action='save' with name and yaml_text"
+        "5. SAVE: agent_plans action='save' with name and yaml_text"
         " (pass the complete YAML in ONE fenced code block in the tag"
         " content). If the receipt reports the plan already exists,"
         " stop and report that fact unless the goal authorized"
@@ -73,7 +73,7 @@ ROUTINES: Dict[str, Dict[str, Any]] = {
         # Trigger policy (read by the system_routines skill): open by
         # default because authoring must work dynamically from the
         # conversation. A saved plan is not runnable until the plan
-        # allowlist opts it in, and the direct system_plans path is
+        # allowlist opts it in, and the direct agent_plans path is
         # itself ungated — gating this routine would only add a config
         # step between the user and the feature. Future routines default
         # to gated (flag absent) and must consciously declare themselves

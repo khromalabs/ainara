@@ -1,11 +1,11 @@
 ---
-name: "system_conductor"
+name: "assistant_conductor"
 version: "1.1"
 description: "Run a named Ainara Conductor plan on demand (or list them / check their status), preserving the plan's step order and safety gates"
-category: "system"
+category: "assistant"
 ---
 
-# System Conductor
+# Assistant Conductor
 
 ## Description
 
@@ -17,6 +17,8 @@ plan runs.
   triggered from a conversation. Read-only, always available.
 - **`status`** — each plan's run state (`idle` / `running` / `failed` /
   `stopped`), last run timestamp and last failure. Read-only, always available.
+- **`read`** — one plan's raw YAML: what the plan actually does, step by
+  step. Read-only, always available.
 - **`run`** — trigger one plan by name, optionally overriding some of its
   declared `variables` for that run.
 

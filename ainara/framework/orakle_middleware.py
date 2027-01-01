@@ -3566,7 +3566,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         blocks in the tag content.
 
         A payload-declared verbatim parameter (Annotated flag 'verbatim',
-        e.g. system_plans' yaml_text) carries a large mechanical payload
+        e.g. agent_plans' yaml_text) carries a large mechanical payload
         that must reach execution byte-exact. Re-typing it through the
         selection LLM is a lossy, slow, JSON-escaping-prone hop — the
         parser/protocol failure class in artifact form. Instead: fenced

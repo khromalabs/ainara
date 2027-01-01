@@ -57,24 +57,29 @@ from ainara.framework.skill import Skill
 PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class SystemPlans(Skill):
-    """Serve the authoritative Conductor plan format contract.
+class AgentPlans(Skill):
+    """Plan-artifact operations — the agent toolbox for the Conductor plan
+    format contract.
 
-    Returns the plan format manual (curated contract, mechanically verified
-    against the real parser) so any author of plan YAML — an agent routine,
-    the conversation, or a human — grounds itself in exactly the format the
-    Bureau Conductor accepts. This skill deliberately contains no format
-    knowledge of its own and performs no drafting; composition is agent-tier
-    work (see the plan-builder proposal).
+    Serves the plan format manual (curated contract, mechanically verified
+    against the real parser), validates drafts and persists them: the
+    mechanical steps any plan author performs. This skill deliberately
+    contains no format knowledge of its own and performs no drafting;
+    composition is agent-tier work (see the plan-builder proposal).
+
+    Agent-tier by audience (skills/agent/): the conversation never routes
+    here. Creating or editing plans from conversation is the
+    assistant_plan_builder surface (a user-proxy act that spawns the
+    authoring agent); triggering plans is assistant_conductor.
     """
 
     matcher_info = (
-        "Use this skill to retrieve the AUTHORITATIVE FORMAT CONTRACT for"
-        " Ainara Conductor plans (automation routines) — required grounding"
-        " before composing, checking or modifying any plan YAML. It does not"
-        " execute plans (that is the conductor skill) and does not draft"
-        " plans itself. Keywords: plan format, plan schema, plan contract,"
-        " how to write a plan, conductor plan structure."
+        "Plan artifact operations for plan-authoring agents: retrieve the"
+        " AUTHORITATIVE FORMAT CONTRACT ('schema'), validate a draft"
+        " ('check'), persist a validated draft ('save'), list the plans on"
+        " disk ('list'). Always fetch the contract before composing or"
+        " modifying any plan YAML. Keywords: plan format, plan schema, plan"
+        " contract, conductor plan structure."
     )
 
     def __init__(self):
@@ -88,7 +93,7 @@ class SystemPlans(Skill):
     async def run(
         self,
         action: Annotated[
-            Literal["schema", "check", "save", "list", "read"],
+            Literal["schema", "check", "save", "list"],
             "The artifact operation to perform. 'schema' returns the"
             " authoritative plan format contract: fetch it BEFORE composing"
             " or modifying any plan YAML. 'check' validates a plan draft"
@@ -96,12 +101,12 @@ class SystemPlans(Skill):
             " (refuses to replace an existing plan unless 'overwrite' is"
             " true, which may only be set after stating it to the user),"
             " then reloads Bureau so the plan is runnable. 'list' shows the"
-            " plans on disk. 'read' returns one plan's raw YAML.",
+            " plans on disk.",
         ],
         name: Annotated[
             Optional[str],
             "Plan name (becomes <name>.yaml); snake_case identifier. Used"
-            " by 'check' (validation messages), 'save' and 'read'.",
+            " by 'check' (validation messages) and 'save'.",
         ] = None,
         yaml_text: Annotated[
             Optional[str],
@@ -140,16 +145,6 @@ class SystemPlans(Skill):
             )
         if action == "list":
             return await asyncio.to_thread(self._list_plans)
-        if action == "read":
-            if not isinstance(name, str) or not PLAN_NAME_RE.match(name):
-                return {
-                    "success": False,
-                    "error": (
-                        "The 'read' action requires 'name': the plan's"
-                        " snake_case identifier."
-                    ),
-                }
-            return await asyncio.to_thread(self._read_plan, name)
         # Unreachable with the current Literal, but fails closed if the
         # action enum ever grows without its handler.
         return {"success": False, "error": f"Unknown action '{action}'"}
@@ -378,42 +373,5 @@ class SystemPlans(Skill):
             "result": {
                 "plans": plans,
                 "allowlist_config_key": "bureau.plan_runner.allowed_plans",
-            },
-        }
-
-    def _read_plan(self, name: str) -> Dict[str, Any]:
-        plans_dir = self._plans_dir()
-        if plans_dir is None:
-            return {
-                "success": False,
-                "error": "Cannot locate the plans directory (no config file"
-                " path set).",
-            }
-        target = plans_dir / f"{name}.yaml"
-        if not target.exists():
-            return {
-                "success": True,
-                "result": {
-                    "found": False,
-                    "message": (
-                        f"No plan file at {target}. Use action='list' to see"
-                        " existing plans."
-                    ),
-                },
-            }
-        try:
-            text = target.read_text(encoding="utf-8")
-        except OSError as e:
-            return {
-                "success": False,
-                "error": f"Could not read plan file {target}: {e}",
-            }
-        return {
-            "success": True,
-            "result": {
-                "found": True,
-                "name": name,
-                "path": str(target),
-                "raw_yaml": text,
             },
         }

@@ -37,8 +37,8 @@ each routine declares `triggerable_by_default`. The seed plan_authoring
 routine is open by default — authoring must work dynamically from the
 conversation (that is its whole point), it is not a powerful operation
 (writes one plan file; a saved plan is not runnable until the plan
-allowlist opts it in, and the direct system_plans path the conversation
-already has is ungated). Routines that declare themselves powerful
+allowlist opts it in — triggering is a separate, allowlist-gated
+surface). Routines that declare themselves powerful
 opt into gating: they refuse until named in
 `bureau.routines.allowed_routines`. Unset flag = gated, so a future
 routine must consciously declare itself open — the reviewable decision

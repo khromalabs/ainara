@@ -293,7 +293,7 @@ properties:
               ''never'' disables reporting.'
       plan_builder:
         type: object
-        description: 'Background plan authoring (system_plan_builder skill): detached Bureau agents that
+        description: 'Background plan authoring (assistant_plan_builder skill): detached Bureau agents that
           draft, validate and save Conductor plans from natural-language descriptions.'
         properties:
           agent_timeout:
