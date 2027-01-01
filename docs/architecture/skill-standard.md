@@ -73,6 +73,21 @@ document and one UI component directory.
 
 ### 3.3 SKILL.md (SHOULD, REQUIRED for skills with a UI component)
 
+> **Design note (2027-01-01) — under reconsideration, leaning removal.**
+> The SKILL.md document is an inherited convention, not a framework
+> design decision: nothing in the runtime reads it (not discovery, not
+> the capabilities manager, not selection), and its content duplicates
+> what already lives in the module — the docstring is the semantic
+> contract, `matcher_info` is the routing card, the annotations are the
+> parameter menu. Skills are designed to be SELF-CONTAINED: one Python
+> module carrying everything (card, description, behavioral rules),
+> self-documenting by construction. Duplicated text is the drift class
+> §4.2 warns about, and every contract change has to be made twice.
+> Only three `.SKILL.md` files exist today, all slated for absorption
+> into their modules' docstrings and removal. Until that lands: new
+> skills SHOULD NOT ship a SKILL.md; the rules below describe the
+> existing files, not a recommendation.
+
 - Sibling of the `.py` file, named `<name>.SKILL.md`.
 - YAML front-matter following the agentskills.io open standard. Keys:
   `name` (the capability id, quoted), `version` (skill's own version,
