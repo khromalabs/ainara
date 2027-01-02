@@ -42,6 +42,12 @@ Resilience properties (all mechanical, all config-keyed):
   discards — data death is on the freshness axis, not the failure axis).
 - **Age expiry**: events older than ``notifications.events.max_age_hours``
   die mechanically; news that is no longer news is noise.
+- **Mechanical facts**: reserved event ``facts`` lines are appended
+  verbatim to the stored notification AFTER the summarize call — a
+  mechanical artifact (a forensic report path) cannot be swallowed,
+  truncated or paraphrased by the summarize LLM. Skills own the fact
+  values (computed from their data); the framework owns guaranteed
+  presence.
 """
 
 import hashlib
@@ -376,6 +382,32 @@ class NotificationManager:
             self._source_failures.pop(source, None)
             self._source_backoff_until.pop(source, None)
 
+    def _extract_facts(self, new_events: List[Dict]) -> List[str]:
+        """Mechanical fact lines from the reserved ``facts`` event field.
+
+        Facts are framework-composed and appended verbatim to the stored
+        notification — they never pass through the summarize LLM, so a
+        mechanical artifact (a forensic report path) cannot be dropped
+        or mangled. Reserved field: skills must not use ``facts`` for
+        conversational data.
+        """
+        lines: List[str] = []
+        seen = set()
+        for ev in new_events:
+            if not isinstance(ev, dict):
+                continue
+            facts = ev.get("facts")
+            if not isinstance(facts, (list, tuple)):
+                continue
+            for fact in facts:
+                if not isinstance(fact, str):
+                    continue
+                fact = fact.strip()
+                if fact and fact not in seen:
+                    seen.add(fact)
+                    lines.append(fact)
+        return lines
+
     def _generate_notification(self, source: str, new_events: List[Dict]) -> bool:
         """Summarize the new events into a user-facing notification.
 
@@ -406,11 +438,20 @@ class NotificationManager:
                 # Deliberately irrelevant content: handled, prune it.
                 return True
 
-            # 3. Store Notification
+            # 3. Store Notification — model-worded summary first, then
+            # the mechanical facts footer (framework-composed, verbatim;
+            # see _extract_facts). Facts are indented so the chat layer's
+            # per-notification prompt line renders them as sub-bullets.
+            fact_lines = self._extract_facts(new_events)
+            content = summary.strip()
+            if fact_lines:
+                content = content + "\n" + "\n".join(
+                    f"  - {line}" for line in fact_lines
+                )
             logger.info(
                 f"NotificationManager: Generated notification for {source}"
             )
-            self.storage.add_notification(source, summary.strip())
+            self.storage.add_notification(source, content)
             return True
 
         except Exception as e:

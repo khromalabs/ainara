@@ -430,6 +430,28 @@ class AssistantPlanConductor(Skill):
                 f"Failed to persist conductor watch state: {e}"
             )
 
+    @staticmethod
+    def _event_facts(st: Dict[str, Any]) -> List[str]:
+        """Mechanical facts for the notification footer (reserved event
+        field ``facts`` — see notifications.py). The framework appends
+        these verbatim after the summarize call, so the run digest pill
+        and the exact forensic report path survive regardless of how
+        the model words its summary."""
+        facts: List[str] = []
+        digest = []
+        if st.get("last_steps_total"):
+            digest.append(
+                f"{st.get('last_steps_ok')}/{st.get('last_steps_total')}"
+                " steps"
+            )
+        if st.get("last_duration_seconds") is not None:
+            digest.append(f"{st.get('last_duration_seconds')}s")
+        if digest:
+            facts.append("run: " + ", ".join(digest))
+        if st.get("last_report_path"):
+            facts.append("report: " + str(st["last_report_path"]))
+        return facts
+
     def _poll(self) -> Dict[str, Any]:
         """One scheduled poll: report unseen terminal plan states.
 
@@ -487,6 +509,9 @@ class AssistantPlanConductor(Skill):
                 # failed). A mechanical fact: the notification can name
                 # the file, the live chat can ask to read it.
                 "report_path": st.get("last_report_path"),
+                # Reserved mechanical facts (framework-composed into the
+                # notification footer, never LLM-dependent).
+                "facts": self._event_facts(st),
             })
 
         if seen_terminal:

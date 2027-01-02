@@ -287,6 +287,59 @@ def test_age_expiry():
           any(n["content"] == "fresh news" for n in storage._notifications))
 
 
+def test_mechanical_facts_footer():
+    print("mechanical facts footer:")
+    storage = FakeStorage()
+    # Worst case: the summarize LLM words a nice summary and DROPS the
+    # report path entirely — exactly the swallow risk.
+    llm = FakeChatLLM(
+        "main",
+        chat_fn=lambda **kw: "The morning briefing plan completed.",
+    )
+    m = fresh_manager(llm, storage)
+    path = "/logs/bureau/reports/plan_morning_briefing-20270102_0920-d0a1b477.md"
+    m.process_payload({
+        "source": "assistant_plan_conductor",
+        "result": [{
+            "id": "morning_briefing:t1",
+            "plan": "morning_briefing",
+            "state": "idle",
+            "result": "success",
+            "steps_ok": 4,
+            "steps_total": 4,
+            "duration_seconds": 38.0,
+            "report_path": path,
+            "facts": [
+                "run: 4/4 steps, 38.0s",
+                f"report: {path}",
+            ],
+        }],
+    })
+    m.consolidate_events()
+    stored = storage._notifications
+    check("notification generated", len(stored) == 1)
+    content = stored[0]["content"]
+    check("summary survives verbatim",
+          "completed" in content)
+    check("path in notification even though LLM dropped it",
+          path in content, f"content: {content!r}")
+    check("digest pill in notification", "run: 4/4 steps, 38.0s" in content)
+    check("facts indented as sub-bullets",
+          "\n  - report: " in content)
+
+    # Dedup: repeated identical fact lines collapse
+    m.process_payload({
+        "source": "s2",
+        "result": [{
+            "id": "e1", "facts": ["report: /a.md", "report: /a.md"],
+        }],
+    })
+    m.consolidate_events()
+    content2 = storage._notifications[-1]["content"]
+    check("duplicate fact lines collapse", content2.count("/a.md") == 1,
+          f"content: {content2!r}")
+
+
 def main():
     test_rate_cap()
     test_wake_hook()
@@ -294,6 +347,7 @@ def main():
     test_scoped_deadline()
     test_backoff_pacing()
     test_age_expiry()
+    test_mechanical_facts_footer()
     print(f"\n{PASSED} passed, {FAILED} failed")
     return 1 if FAILED else 0
 
