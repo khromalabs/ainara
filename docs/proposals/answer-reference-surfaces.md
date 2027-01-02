@@ -1,7 +1,8 @@
 # Answer reference surfaces: artifacts / sources / raw results
 
-**Status:** Steps 1–2 implemented (artifacts rename + labels;
-sources curation channel) — ephemeral raw results pending
+**Status:** Steps 1–2 implemented and design-final (artifacts rename +
+labels; sources curation channel; list-under-header rendering).
+Step 3 (ephemeral raw results) — pending, deliberately deferred.
 **Related:** `docs/architecture/skill-standard.md` (reserved names),
 `docs/architecture/orakle-skills.md`, `framework/orakle_middleware.py`
 (`_extract_message_links`), commit 07741f34 (mechanical links section).
