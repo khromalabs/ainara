@@ -1024,6 +1024,11 @@ def create_app():
         logger.info("Processing new messages for user profile...")
 
         def memory_progress_callback(progress, report):
+            def progress_msg(base: str, p1: str, p2: str, prefix: str = "") -> str:
+                if p1 == 1 and p2 == 1:
+                    return base.rstrip()
+                return base + f" ({prefix}{p1}/{p2})"
+
             # Scale progress from 0-100 to 70-90.
             scaled_progress = 70 + int(progress * 0.20)
             # Phase-aware labels: the two-phase consolidation reports chunks (Phase A,
@@ -1049,27 +1054,31 @@ def create_app():
                         min(1.0, judged / pool) * 20
                     )
                     verb = (
-                        "Resuming memory sweep"
+                        "Resuming memory declutter"
                         if report.get("resumed")
-                        else "Sweeping superseded memories"
+                        else "Decluttering memories"
                     )
                     message = f"{verb}... ({judged}/{pool})"
                 elif judged > 0:
-                    message = "Resuming memory sweep..."
+                    message = "Resuming memory declutter..."
                 else:
-                    message = (
-                        f"Sweeping superseded memories... "
-                        f"({report['event']}/{report['events']})"
+                    message = progress_msg(
+                        "Decluttering memories...",
+                        report['event'],
+                        report['events']
                     )
             elif report.get("phase") == "assimilation":
-                message = (
-                    f"Consolidating memories... "
-                    f"({report['candidate']}/{report['candidates']})"
+                message = progress_msg(
+                    "Consolidating memories...",
+                    report["candidate"],
+                    report["candidates"]
                 )
             else:
-                message = (
-                    f"Analyzing last chat... "
-                    f"(chunk {report['chunk']}/{report['chunks']})"
+                message = progress_msg(
+                    "Analyzing last chat...",
+                    report["chunk"],
+                    report["chunks"],
+                    "chunk"
                 )
             _send_progress("running", scaled_progress, message)
 
