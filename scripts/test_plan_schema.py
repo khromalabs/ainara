@@ -322,6 +322,125 @@ class TestPlanSchema(unittest.TestCase):
             self.assertEqual(old_status["last_run"], "run-123")
             self.assertIsNotNone(conductor._locks["beta"])
 
+    # Forensic report serving (get_plan_report + endpoint). ----------
+    def _report_conductor(self, base: Path):
+        from ainara.bureau.conductor import Conductor
+
+        class _Cfg:
+            def get(self, key):
+                return str(base) if key == "logging.directory" else None
+
+        conductor = Conductor(
+            plans_dir=base,
+            llm_config={},
+            orakle_servers=[],
+            global_capabilities=[],
+            step_registry={},
+            config_manager=_Cfg(),
+        )
+        conductor.start()
+        return conductor
+
+    def test_plan_report_resolution_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "alpha.yaml").write_text(
+                "steps:\n  a:\n    type: skill\n    skill: weather\n",
+                encoding="utf-8",
+            )
+            conductor = self._report_conductor(base)
+            reports = base / "bureau" / "reports"
+            reports.mkdir(parents=True)
+            report = reports / "plan_alpha-20270102_0920-088bf652.md"
+            report.write_text("# Forensic Report: Plan `alpha`\ncontent",
+                              encoding="utf-8")
+            conductor.plan_status["alpha"].update({
+                "last_run_id": "088bf652",
+                "last_report_path": str(report),
+            })
+
+            # Last-run resolution: path + content, full path included.
+            r = conductor.get_plan_report("alpha")
+            self.assertEqual(r["path"], str(report))
+            self.assertEqual(r["run_id"], "088bf652")
+            self.assertIn("Forensic Report", r["report"])
+
+            # Explicit run_id resolves the file via the reports dir.
+            r2 = conductor.get_plan_report("alpha", "088bf652")
+            self.assertEqual(r2["path"], str(report))
+
+            # Fail-closed: unknown plan, suppressed report, bad ids.
+            self.assertIn("error", conductor.get_plan_report("nope"))
+            conductor.plan_status["alpha"]["last_report_path"] = None
+            self.assertIn("avoid_report_if",
+                          conductor.get_plan_report("alpha")["error"])
+            self.assertIn("error",
+                          conductor.get_plan_report("alpha", "deadbeef"))
+            self.assertIn("error",
+                          conductor.get_plan_report("alpha", "../../etc"))
+            self.assertIn("error", conductor.get_plan_report("../x"))
+
+    def test_status_exposes_run_id_and_report_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "alpha.yaml").write_text(
+                "steps:\n  a:\n    type: skill\n    skill: weather\n",
+                encoding="utf-8",
+            )
+            conductor = self._report_conductor(base)
+            conductor.plan_status["alpha"].update({
+                "last_run_id": "088bf652",
+                "last_report_path": "/reports/plan_alpha.md",
+            })
+            st = conductor.get_status()["alpha"]
+            # The receipt facts and the report action resolve against
+            # these — get_status must expose them (it previously did
+            # not, so poll receipts never carried the report path).
+            self.assertEqual(st["last_run_id"], "088bf652")
+            self.assertEqual(st["last_report_path"], "/reports/plan_alpha.md")
+
+    def test_report_endpoint(self):
+        from ainara.bureau import server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "alpha.yaml").write_text(
+                "steps:\n  a:\n    type: skill\n    skill: weather\n",
+                encoding="utf-8",
+            )
+            conductor = self._report_conductor(base)
+            report = base / "bureau" / "reports" / "plan_alpha-20270102_0920-088bf652.md"
+            report.parent.mkdir(parents=True)
+            report.write_text("# Forensic Report\nbody", encoding="utf-8")
+            conductor.plan_status["alpha"].update({
+                "last_run_id": "088bf652",
+                "last_report_path": str(report),
+            })
+            original = server.conductor
+            server.conductor = conductor
+            try:
+                app = server.app
+                app.config["TESTING"] = True
+                with app.test_client() as client:
+                    resp = client.get("/v1/conductor/plans/alpha/report")
+                    self.assertEqual(resp.status_code, 200)
+                    data = resp.get_json()
+                    self.assertEqual(data["path"], str(report))
+                    self.assertEqual(data["run_id"], "088bf652")
+                    self.assertIn("Forensic Report", data["report"])
+                    # Explicit run query param.
+                    resp2 = client.get(
+                        "/v1/conductor/plans/alpha/report?run=088bf652"
+                    )
+                    self.assertEqual(resp2.status_code, 200)
+                    self.assertEqual(resp2.get_json()["path"], str(report))
+                    # Fail-closed: unknown plan -> error payload (200, not
+                    # fabricated content).
+                    resp3 = client.get("/v1/conductor/plans/nope/report")
+                    self.assertIn("error", resp3.get_json())
+            finally:
+                server.conductor = original
+
     def test_reload_keeps_broken_file_version_in_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

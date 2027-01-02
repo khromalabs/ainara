@@ -1088,6 +1088,25 @@ def cancel_conductor_plan(plan_name):
     )
 
 
+@app.route("/v1/conductor/plans/<plan_name>/report", methods=["GET"])
+def conductor_plan_report(plan_name):
+    """
+    Serve one plan run's forensic report content.
+
+    Query param ``run`` (optional): a run id as shown by status or a
+    receipt — resolves that run's report file; omit for the plan's last
+    run. The full file path rides in the response so the assistant can
+    name (and later re-open) the exact artifact.
+
+    Fail-closed: suppressed, never-run or missing reports return an
+    error naming why — never fabricated content.
+    """
+    if conductor is None:
+        return jsonify({"error": "Conductor not initialized"}), 503
+    run_id = request.args.get("run") or None
+    return jsonify(conductor.get_plan_report(plan_name, run_id)), 200
+
+
 @app.route("/v1/conductor/status", methods=["GET"])
 def conductor_status():
     """Get the status of all conductor plans."""

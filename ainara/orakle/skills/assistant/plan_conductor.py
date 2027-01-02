@@ -34,8 +34,9 @@ itself remains deterministic.
 
 It is a TRIGGER, not an executor: the DAG runs asynchronously in Bureau's own
 process, outside every Orakle timebox. The skill returns a receipt (run id).
-Closure is both pull (`status` for per-plan state, plus Bureau's forensic
-report files under <logging.directory>/bureau/reports/) and push: the skill
+Closure is both pull (`status` for per-plan state, `report` for the
+full forensic report content of a run — the node-by-node record; the
+response carries the exact file path) and push: the skill
 schedules itself (default_schedule) to poll Bureau's status every minute and
 reports terminal plan states (completed/failed/stopped) through the regular
 scheduler → PyBridge notification pipeline, so a finished run reaches the
@@ -75,6 +76,9 @@ from ainara.framework.skill import Skill
 # Same guard agent_plans.save applies: a plan name can never carry a
 # path component, so file access refuses traversal by construction.
 PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Run ids are uuid4 prefixes — strictly bounded so a crafted run_id can
+# never carry URL or path metacharacters.
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class AssistantPlanConductor(Skill):
@@ -202,18 +206,27 @@ class AssistantPlanConductor(Skill):
             # framework-facing surface invoked by the scheduler directly, and
             # the scheduler never reads annotations. Advertising "poll" here
             # would only invite the model to route conversations to it.
-            Literal["run", "list", "status", "cancel", "read"],
+            Literal["run", "list", "status", "cancel", "read", "report"],
             "'list' the Conductor's plans (read-only, always available);"
             " 'status' shows each plan's run"
             " state (idle/running/failed), last run and last failure"
-            " (read-only, always available); 'read' returns one plan's raw"
-            " YAML — what the plan actually does, step by step"
+            " (read-only, always available); 'report' returns the FULL"
+            " forensic report of the plan's last (or given) run — the"
+            " node-by-node record of what actually happened, with the"
+            " exact report file path (read-only, always available);"
+            " 'read' returns one plan's raw YAML — the plan DEFINITION,"
+            " what the plan does, not what a run produced"
             " (read-only, always available); 'run' triggers one by name;"
             " 'cancel' stops a currently running plan.",
         ] = "list",
         plan: Annotated[
             Optional[str],
             "Plan name to run, as shown by 'list'.",
+        ] = None,
+        run_id: Annotated[
+            Optional[str],
+            "Run id (as shown by 'status' or a completion receipt) for"
+            " action='report'; omit for the plan's last run.",
         ] = None,
         variables: Annotated[
             Optional[Dict[str, Any]],
@@ -252,6 +265,50 @@ class AssistantPlanConductor(Skill):
                 }
             return await asyncio.to_thread(self._read_plan, plan)
 
+        if action == "report":
+            # Read-only observation. The forensic report is Bureau's
+            # machinery — the skill triggers Bureau's report endpoint
+            # (trigger, never replicate): resolution, fail-closed
+            # semantics and file access live there.
+            if not plan:
+                return {
+                    "success": False,
+                    "error": "action='report' needs a plan name. Use"
+                             " action='list' to see existing plans.",
+                }
+            if not PLAN_NAME_RE.match(plan):
+                return {
+                    "success": False,
+                    "error": (
+                        "'plan' must be a snake_case identifier (letters,"
+                        " digits, underscores) matching an existing plan"
+                        " file."
+                    ),
+                }
+            if run_id and not RUN_ID_RE.match(run_id):
+                return {
+                    "success": False,
+                    "error": "'run_id' must be a run id as shown by"
+                             " 'status' or a completion receipt.",
+                }
+            query = f"?run={run_id}" if run_id else ""
+            rep = self._get(
+                f"/v1/conductor/plans/{plan}/report{query}"
+            )
+            if isinstance(rep, dict) and rep.get("error"):
+                return {"success": False, "error": rep["error"]}
+            return {
+                "success": True,
+                "result": {
+                    "plan": plan,
+                    "run_id": rep.get("run_id"),
+                    # The exact file path: the assistant can name the
+                    # artifact and re-open it later (system_fileread).
+                    "report_path": rep.get("path"),
+                    "report": rep.get("report"),
+                },
+            }
+
         if action == "list":
             plans = self._get("/v1/conductor/plans")
             if isinstance(plans, dict) and plans.get("error"):
@@ -278,8 +335,9 @@ class AssistantPlanConductor(Skill):
                     " last_failure names the step and reason when the last"
                     " run failed. last_report_path names the exact forensic"
                     " report file of the last run (None when suppressed by"
-                    " avoid_report_if or generation failed). Full run detail"
-                    " is written to Bureau's forensic reports"
+                    " avoid_report_if or generation failed); action='report'"
+                    " returns its content. Full run detail is written to"
+                    " Bureau's forensic reports"
                     " (<logging.directory>/bureau/reports/)."
                 ),
             }
@@ -447,7 +505,13 @@ class AssistantPlanConductor(Skill):
         if st.get("last_duration_seconds") is not None:
             digest.append(f"{st.get('last_duration_seconds')}s")
         if digest:
-            facts.append("run: " + ", ".join(digest))
+            # The run id makes 'read the report of run X' precisely
+            # addressable (the report action takes it as run_id).
+            prefix = (
+                f"run {st['last_run_id']}: "
+                if st.get("last_run_id") else "run: "
+            )
+            facts.append(prefix + ", ".join(digest))
         if st.get("last_report_path"):
             facts.append("report: " + str(st["last_report_path"]))
         return facts

@@ -292,5 +292,50 @@ class TestRoutineSurface(unittest.TestCase):
         self.assertIn("goal", resp.get_json()["error"])
 
 
+class TestConductorReportSurface(unittest.TestCase):
+    """The forensic report is a first-class artifact: the receipt facts
+    name it, and the conversation tier must have a verb to consume it."""
+
+    def test_event_facts_carry_run_id_and_report_path(self):
+        from ainara.orakle.skills.assistant.plan_conductor import (
+            AssistantPlanConductor,
+        )
+
+        facts = AssistantPlanConductor._event_facts({
+            "last_run_id": "088bf652",
+            "last_steps_ok": 4,
+            "last_steps_total": 4,
+            "last_duration_seconds": 32.1,
+            "last_report_path": "/r/reports/plan_morning_briefing.md",
+        })
+        # The run id makes 'read the report of run X' precisely addressable.
+        self.assertEqual(facts[0], "run 088bf652: 4/4 steps, 32.1s")
+        self.assertEqual(
+            facts[1], "report: /r/reports/plan_morning_briefing.md"
+        )
+
+    def test_action_annotation_advertises_report_with_contrast(self):
+        import inspect
+        import typing
+        from ainara.orakle.skills.assistant.plan_conductor import (
+            AssistantPlanConductor,
+        )
+
+        hints = typing.get_type_hints(
+            AssistantPlanConductor.run, include_extras=True
+        )
+        action = hints["action"]
+        values = typing.get_args(action.__origin__)
+        self.assertIn("report", values)
+        desc = action.__metadata__[0]
+        # The contrast line is what steered the selection model wrong
+        # before: 'report' = what a run PRODUCED, 'read' = the DEFINITION.
+        self.assertIn("forensic report", desc)
+        self.assertIn("DEFINITION", desc)
+        self.assertIn("run_id", inspect.getsource(
+            AssistantPlanConductor.run
+        ))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
