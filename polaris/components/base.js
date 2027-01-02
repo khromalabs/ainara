@@ -39,9 +39,11 @@ class BaseComponent extends HTMLElement {
             }
         });
 
-        // Message-links section (reserved 'links' skill result field):
-        // mechanical artifacts — report files, article URLs — rendered
-        // from the persisted _orakle_message_links_ record. Local files
+        // Message-artifacts section (reserved 'artifacts' skill result
+        // field): mechanical artifacts — report files, article URLs —
+        // rendered from the persisted _orakle_message_artifacts_ record
+        // (legacy _orakle_message_links_ records render identically).
+        // Local files
         // open via shell.openPath (no navigation); http(s) rides the
         // generic external-link handler above. Framework-written
         // records, so the values are trustworthy — still entity-escaped
@@ -311,12 +313,15 @@ class BaseComponent extends HTMLElement {
 
         // Mechanical-record escape helper: entity-escapes untrusted
         // content before it enters rendered HTML. Defined before every
-        // consumer below (trail records, message links).
+        // consumer below (trail records, message artifacts). Quotes are
+        // escaped too so values are safe in attribute positions
+        // (href, data-file-path) as well as text nodes.
         const escapeTrail = (s) =>
             String(s || '')
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;');
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
 
         // Consent-card mechanical records (#26 P2): rendered as
         // receipts, never raw — the history view is for final users.
@@ -329,12 +334,74 @@ class BaseComponent extends HTMLElement {
             return `%%CODEBLOCK${blockIndex++}%%`;
         });
 
-        // Message-links records (_orakle_message_links_|url|url): a
-        // clickable links section — artifacts stay in history, one
-        // click away, never spoken. Values are percent-safe (the
-        // framework encoded '|' as %7C); labels: basename for local
-        // paths, domain for URLs. Framework-written records rendered
-        // through the same escape as trail bodies.
+        // Message-artifacts records (_orakle_message_artifacts_|<json>):
+        // a clickable artifacts section — artifacts stay in history, one
+        // click away, never spoken. Payload is the framework-normalized
+        // entry list ({target, kind, label}); labels: skill-supplied →
+        // basename for files → full host+path for URLs (never
+        // domain-only). Framework-written records rendered through the
+        // same escape as trail bodies.
+        text = text.replace(
+            /_orakle_message_artifacts_\|([^\n]+)/gm,
+            (text, payload) => {
+                let entries;
+                try {
+                    entries = JSON.parse(payload);
+                } catch {
+                    return '';
+                }
+                if (!Array.isArray(entries)) {
+                    return '';
+                }
+                const items = entries
+                    .map((entry) => {
+                        if (
+                            !entry ||
+                            typeof entry.target !== 'string' ||
+                            !entry.target.trim()
+                        ) {
+                            return null;
+                        }
+                        const target = entry.target.trim();
+                        const safe = escapeTrail(target);
+                        const safeLabel = escapeTrail(entry.label || '');
+                        const isFile = entry.kind
+                            ? entry.kind !== 'url'
+                            : !/^https?:\/\//i.test(target);
+                        let label;
+                        if (safeLabel) {
+                            label = safeLabel;
+                        } else if (isFile) {
+                            label = safe.split('/').filter(Boolean).pop() || safe;
+                        } else {
+                            // No skill label: never domain-only — show
+                            // host + path, truncated when very long.
+                            label = safe.replace(/^https?:\/\//i, '');
+                            if (label.length > 72) {
+                                label = label.slice(0, 71) + '…';
+                            }
+                        }
+                        if (isFile) {
+                            return `<a href="#" data-file-path="${safe}" class="message-link message-link-file">${label}</a>`;
+                        }
+                        return `<a href="${safe}" class="message-link">${label}</a>`;
+                    })
+                    .filter(Boolean);
+                if (!items.length) {
+                    return '';
+                }
+                codeBlocks.push(
+                    `<span class="message-links">🔗 ${items.join(' · ')}</span>`
+                );
+                return `%%CODEBLOCK${blockIndex++}%%`;
+            }
+        );
+
+        // Legacy message-links records (_orakle_message_links_|url|url,
+        // pre-rename history): same rendering contract as artifacts
+        // above, pipe-joined payload. Values are percent-safe (the
+        // framework encoded '|' as %7C). Kept only so older history
+        // keeps rendering; new records always use the artifacts form.
         text = text.replace(
             /_orakle_message_links_\|([^\n]+)/gm,
             (text, joined) => {

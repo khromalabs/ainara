@@ -42,9 +42,10 @@ logger = logging.getLogger(__name__)
 
 # --- Mechanical record vocabulary -------------------------------------
 #
-# Command-trace records (`_orakle_command_trace_|skill|query|facts`) and
-# message-link records (`_orakle_message_links_|url|url`) are
-# persistence/UI-bound trail records: the chat history store and the
+# Command-trace records (`_orakle_command_trace_|skill|query|facts`),
+# message-artifact records (`_orakle_message_artifacts_|<json>`) and
+# their legacy pipe-format links form (`_orakle_message_links_|url|url`)
+# are persistence/UI-bound trail records: the chat history store and the
 # Polaris renderers build on them, but they are NEVER model-visible
 # syntax. They are stripped from every prompt at build time — absence is
 # the only format the model cannot imitate (2026-12-05: glm-5.3-flashx
@@ -54,6 +55,9 @@ logger = logging.getLogger(__name__)
 COMMAND_TRACE_RECORD_RE = re.compile(
     r"^\s*_orakle_command_trace_\|[^\n]*\n?", re.MULTILINE
 )
+MESSAGE_ARTIFACT_RECORD_RE = re.compile(
+    r"^\s*_orakle_message_artifacts_\|[^\n]*\n?", re.MULTILINE
+)
 MESSAGE_LINK_RECORD_RE = re.compile(
     r"^\s*_orakle_message_links_\|[^\n]*\n?", re.MULTILINE
 )
@@ -62,8 +66,9 @@ MESSAGE_LINK_RECORD_RE = re.compile(
 def strip_command_trace_records(text):
     """Remove mechanical record lines from model-visible text.
 
-    Strips the whole record family: command-trace records and
-    message-link records. Persistence is never touched: this runs only
+    Strips the whole record family: command-trace records,
+    message-artifact records (and their legacy links form).
+    Persistence is never touched: this runs only
     at prompt-build time (llm.chat clean_messages, memory/template
     rendering), so Polaris keeps rendering the trail from the stored
     records."""
@@ -71,6 +76,8 @@ def strip_command_trace_records(text):
         return text
     if "_orakle_command_trace_" in text:
         text = COMMAND_TRACE_RECORD_RE.sub("", text)
+    if "_orakle_message_artifacts_" in text:
+        text = MESSAGE_ARTIFACT_RECORD_RE.sub("", text)
     if "_orakle_message_links_" in text:
         text = MESSAGE_LINK_RECORD_RE.sub("", text)
     return text

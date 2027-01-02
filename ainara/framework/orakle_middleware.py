@@ -2671,24 +2671,26 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                         "instance_key": target.get("instance_key"),
                     }
 
-            # Reserved result field 'links': skills declare artifacts
-            # (forensic report files, article URLs) mechanically — the
-            # same ownership split as the notification pipeline's facts
-            # footer. The marker chunk persists in the transcript
-            # (Polaris renders it as a clickable links section, one
+            # Reserved result field 'artifacts': skills declare
+            # artifacts (forensic report files, article URLs) mechanically
+            # — the same ownership split as the notification pipeline's
+            # facts footer. The marker chunk persists in the transcript
+            # (Polaris renders it as a clickable artifacts section, one
             # click away forever) but is NEVER model-worded, never
             # spoken and never model-visible: the field is stripped
             # from the payload before the interpretation pass, so the
             # model only words the substance and the trail keeps the
             # exact values. Absence is the only format the model cannot
             # imitate (strip_command_trace_records).
-            links_chunk = self._extract_message_links(result)
-            if links_chunk is not None:
-                result = links_chunk[1]
-                if links_chunk[0]:
-                    marker = "\n_orakle_message_links_|" + "|".join(
-                        link.replace("|", "%7C") for link in links_chunk[0]
-                    ) + "\n"
+            artifacts_chunk = self._extract_message_artifacts(result)
+            if artifacts_chunk is not None:
+                result = artifacts_chunk[1]
+                if artifacts_chunk[0]:
+                    marker = (
+                        "\n_orakle_message_artifacts_|"
+                        + json.dumps(artifacts_chunk[0], ensure_ascii=False)
+                        + "\n"
+                    )
                     yield marker
 
             if (
@@ -5057,25 +5059,31 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         """
         return cls._offload_trail_chunk(analysis, analysis)
 
-    _MESSAGE_LINKS_MAX = 20
+    _MESSAGE_ARTIFACTS_MAX = 20
 
     @staticmethod
-    def _extract_message_links(result):
-        """Pull the reserved ``links`` field out of a skill result.
+    def _extract_message_artifacts(result):
+        """Pull the reserved ``artifacts`` field out of a skill result.
 
         Accepts the raw result (str JSON or dict); unwraps the /run
-        envelope (``{"result": <return>}``) and takes ``links`` from
-        the skill return's top level — the same seat as ``_surface``.
-        Only non-empty strings survive; bounded by _MESSAGE_LINKS_MAX
-        to keep one turn from minting an unbounded link list.
+        envelope (``{"result": <return>}``) and takes ``artifacts``
+        from the skill return's top level — the same seat as
+        ``_surface``. The legacy ``links`` field (pre-rename skill
+        returns) is accepted as a fallback. Entries are plain strings
+        or ``{"url"|"path": ..., "label": ...}`` objects; every entry
+        is normalized to ``{"target", "kind", "label"}`` — the label
+        is kept only when the skill supplied one (Polaris owns the
+        fallback rendering). Only non-empty targets survive; bounded
+        by _MESSAGE_ARTIFACTS_MAX to keep one turn from minting an
+        unbounded artifact list.
 
-        Returns ``(links, result_json)`` — the extracted links (ordered,
-        possibly empty) and the result re-serialized with the field
-        stripped so it never reaches the interpretation pass — or
-        ``None`` when the result is not JSON. Framework-owned
-        presentation: skills own WHICH artifacts exist, the framework
-        owns the rendered section (same split as the notification
-        pipeline's facts footer).
+        Returns ``(artifacts, result_json)`` — the normalized entries
+        (ordered, possibly empty) and the result re-serialized with
+        the field stripped so it never reaches the interpretation
+        pass — or ``None`` when the result is not JSON.
+        Framework-owned presentation: skills own WHICH artifacts
+        exist, the framework owns the rendered section (same split as
+        the notification pipeline's facts footer).
         """
         if isinstance(result, dict):
             candidate = result
@@ -5090,19 +5098,35 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return None
         inner = candidate.get("result")
         target = inner if isinstance(inner, dict) else candidate
-        raw_links = target.pop("links", None) if isinstance(target, dict) else None
-        links = []
-        if isinstance(raw_links, (list, tuple)):
-            for link in raw_links:
-                if isinstance(link, str) and link.strip():
-                    links.append(link.strip())
-                if len(links) >= OrakleMiddleware._MESSAGE_LINKS_MAX:
+        raw_entries = None
+        if isinstance(target, dict):
+            raw_entries = target.pop("artifacts", None)
+            legacy = target.pop("links", None)
+            if raw_entries is None:
+                raw_entries = legacy
+        artifacts = []
+        if isinstance(raw_entries, (list, tuple)):
+            for entry in raw_entries:
+                if isinstance(entry, str):
+                    value, label = entry.strip(), None
+                elif isinstance(entry, dict):
+                    value = entry.get("url") or entry.get("path")
+                    value = value.strip() if isinstance(value, str) else ""
+                    label = entry.get("label")
+                    label = label.strip() if isinstance(label, str) else None
+                else:
+                    continue
+                if not value:
+                    continue
+                kind = "url" if re.match(r"^https?://", value, re.I) else "file"
+                artifacts.append(
+                    {"target": value, "kind": kind, "label": label}
+                )
+                if len(artifacts) >= OrakleMiddleware._MESSAGE_ARTIFACTS_MAX:
                     break
-        if isinstance(inner, dict) and "links" in target:
+        if isinstance(inner, dict):
             candidate["result"] = target
-        elif isinstance(candidate, dict) and isinstance(raw_links, (list, tuple)):
-            candidate.pop("links", None)
-        return links, json.dumps(candidate)
+        return artifacts, json.dumps(candidate)
 
     def _create_bureau_agent(
         self,

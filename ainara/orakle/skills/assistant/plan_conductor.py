@@ -300,10 +300,10 @@ class AssistantPlanConductor(Skill):
             return {
                 "success": True,
                 # Reserved field: the framework renders these as a
-                # clickable links section in the chat history — the
+                # clickable artifacts section in the chat history — the
                 # report stays one click away forever, never spoken,
                 # never model-worded.
-                "links": [rep.get("path")] if rep.get("path") else [],
+                "artifacts": [rep.get("path")] if rep.get("path") else [],
                 "result": {
                     "plan": plan,
                     "run_id": rep.get("run_id"),
