@@ -56,3 +56,10 @@ Today is: {{current_date}} {{current_time}}
 The ORAKLE command returned the following result:
 
 {{{formatted_results}}}
+{{#source_candidates}}
+SOURCE CANDIDATES — numbered references extracted mechanically from the results above. These are the ONLY references you may select from; never invent, alter or complete a URL.
+
+{{source_candidates}}
+
+Curation rule: at the very end of your response, on its own final line, output exactly one line of the form [[sources: 1, 3]] with the numbers of the candidates that genuinely inform your answer — evidence you drew on, or further reading the user may want to open. Selecting none is normal and expected for answers with no reference value: simply omit the line. Numbers only — never URLs. Never mention the candidates, the selection or this mechanism anywhere in your spoken text; the framework surfaces the selected references outside your words.
+{{/source_candidates}}

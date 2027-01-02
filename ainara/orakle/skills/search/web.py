@@ -492,14 +492,14 @@ class SearchWeb(Skill):
             "status": "success",
             "query": query,
             "results": formatted_results,
-            # Reserved field: result URLs surface as a clickable
-            # artifacts section in the chat history — mechanically
-            # extracted, never spoken, never model-worded (the
-            # interpretation pass never sees them). Result titles ride
-            # along as labels; the section itself migrates to the
-            # model-curated 'sources' channel in a follow-up step
-            # (docs/proposals/answer-reference-surfaces.md).
-            "artifacts": [
+            # Reserved field: candidate sources for the model-curated
+            # references section. The middleware injects them into the
+            # interpretation prompt as mechanical data; the model
+            # selects the ones that genuinely inform the answer through
+            # the validated [[sources: N]] channel, and the framework
+            # writes the record — the section only appears when there
+            # is genuine reference value. Titles ride along as labels.
+            "sources": [
                 {"url": r["url"], "label": r.get("title") or None}
                 for r in formatted_results if r.get("url")
             ],

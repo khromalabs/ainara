@@ -161,7 +161,7 @@ class TestMessageArtifacts(unittest.TestCase):
 
     def test_emitters_declare_artifacts_top_level(self):
         # plan_conductor 'report' puts artifacts next to success (the
-        # same seat as _surface); search web puts them next to status.
+        # same seat as _surface).
         import inspect
 
         from ainara.orakle.skills.assistant.plan_conductor import (
@@ -170,8 +170,142 @@ class TestMessageArtifacts(unittest.TestCase):
         src = inspect.getsource(AssistantPlanConductor.run)
         self.assertIn('"artifacts": [rep.get("path")]', src)
 
+
+class TestSourcesChannel(unittest.TestCase):
+    """The sources channel: skills declare candidate references, the
+    model curates through the terminal [[sources: N]] sentinel line
+    (held back by the stream filter, never spoken), the framework
+    validates selection ⊆ candidates and writes the record.
+    """
+
+    def test_extract_sources(self):
+        from ainara.framework.orakle_middleware import OrakleMiddleware
+
+        raw = json.dumps({"result": {
+            "status": "success",
+            "sources": [
+                {"url": "https://a.example/x", "label": "Article A"},
+                "https://plain.example/y",
+            ],
+        }})
+        candidates, cleaned = OrakleMiddleware._extract_message_sources(raw)
+        self.assertEqual(candidates, [
+            {"target": "https://a.example/x", "kind": "url",
+             "label": "Article A"},
+            {"target": "https://plain.example/y", "kind": "url",
+             "label": None},
+        ])
+        self.assertNotIn("sources", json.loads(cleaned)["result"])
+
+        out = OrakleMiddleware._extract_message_sources("plain text")
+        self.assertIsNone(out)
+
+    def test_format_source_candidates(self):
+        from ainara.framework.orakle_middleware import OrakleMiddleware
+
+        candidates = [
+            {"target": "https://a.example/x", "label": "Article A"},
+            {"target": "https://b.example/y", "label": None},
+        ]
+        block = OrakleMiddleware._format_source_candidates(candidates)
+        lines = block.splitlines()
+        self.assertEqual(lines[0], "[1] https://a.example/x — Article A")
+        self.assertEqual(lines[1], "[2] https://b.example/y")
+
+        # Label cap for prompt hygiene.
+        long = {"target": "https://c.example/z", "label": "x" * 300}
+        block = OrakleMiddleware._format_source_candidates([long])
+        self.assertLess(len(block.splitlines()[0]), 200)
+
+    def test_validate_source_selection(self):
+        from ainara.framework.orakle_middleware import OrakleMiddleware
+
+        candidates = [
+            {"target": f"https://x.example/{i}", "label": None}
+            for i in range(10)
+        ]
+        picked = OrakleMiddleware._validate_source_selection(
+            [2, 9, 2, 0, -1, 15, "x"], candidates
+        )
+        self.assertEqual(
+            [p["target"] for p in picked],
+            ["https://x.example/1", "https://x.example/8"],
+        )
+
+        # Cap: the picked set is bounded even with a huge selection.
+        picked = OrakleMiddleware._validate_source_selection(
+            list(range(1, 11)), candidates
+        )
+        self.assertEqual(len(picked), 8)
+
+        # Fail to silence: empty/absent selection → empty list.
+        self.assertEqual(
+            OrakleMiddleware._validate_source_selection([], candidates), []
+        )
+        self.assertEqual(
+            OrakleMiddleware._validate_source_selection(None, candidates), []
+        )
+
+    def _run_filter(self, chunks):
+        from ainara.framework.orakle_middleware import OrakleMiddleware
+
+        gen = OrakleMiddleware._filter_source_selection(iter(chunks))
+        out = []
+        while True:
+            try:
+                out.append(next(gen))
+            except StopIteration as stop:
+                return out, stop.value
+
+    def test_filter_holds_sentinel_across_chunks(self):
+        out, selection = self._run_filter(
+            ["The answer is here.\n", "See [[sou", "rces: 2]]"]
+        )
+        # The sentinel is stripped wherever it opens; prose before it
+        # ("See ") stays — only a compliant terminal line leaves no
+        # residue.
+        self.assertEqual("".join(out), "The answer is here.\nSee ")
+        self.assertEqual(selection, [2])
+
+    def test_filter_sentinel_with_trailing_prose(self):
+        out, selection = self._run_filter(
+            ["Answer.\n[[sources: 1, 3]]\nExtra prose after."]
+        )
+        self.assertEqual("".join(out), "Answer.\n\nExtra prose after.")
+        self.assertEqual(selection, [1, 3])
+
+    def test_filter_no_sentinel_passthrough(self):
+        out, selection = self._run_filter(
+            ["Plain answer with no selection at all."]
+        )
+        self.assertEqual("".join(out), "Plain answer with no selection at all.")
+        self.assertEqual(selection, [])
+
+        # Truncated sentinel stub at the very end is dropped.
+        out, selection = self._run_filter(
+            ["Answer one.", " Answer two [[sour"]
+        )
+        self.assertEqual("".join(out), "Answer one. Answer two ")
+        self.assertEqual(selection, [])
+
+    def test_emitters_declare_sources_top_level(self):
+        import inspect
+
         from ainara.orakle.skills.search import web as search_web
-        self.assertIn('"artifacts": [', inspect.getsource(search_web))
+        self.assertIn('"sources": [', inspect.getsource(search_web))
+
+    def test_strip_removes_sources_records(self):
+        from ainara.framework.utils import strip_command_trace_records
+
+        text = (
+            "Here is what I found.\n"
+            "_orakle_message_sources_|[{\"target\": \"https://a.example\""
+            ", \"kind\": \"url\", \"label\": \"A\"}]\n"
+            "End."
+        )
+        stripped = strip_command_trace_records(text)
+        self.assertNotIn("_orakle_message_sources_", stripped)
+        self.assertEqual(stripped.strip().splitlines(), ["Here is what I found.", "End."])
 
 
 def main():

@@ -232,7 +232,7 @@ framework and MUST NOT be used for skill-specific data:
 | `close_panel` | (panel-mode UI) `true` asks the framework to close the skill's panel; extracted before delivery. |
 | `analysis` | Skill-side digest payload; travels only on the model channel, stripped from render/history. |
 | `artifacts` | Mechanical artifacts (file paths, URLs) the interaction *produced* — the framework renders them as a clickable section in chat history; extracted before delivery — never model-worded, never spoken. Entries are strings or `{"url"|"path": ..., "label": ...}` objects (skill labels render verbatim; the framework owns the fallback rendering). |
-| `sources` | Candidate reference URLs (search results, documentation) the answer *draws on* — model-curated with framework validation (selection ⊆ candidates, anti-fabrication); reserved ahead of the curation channel landing (`docs/proposals/answer-reference-surfaces.md`). |
+| `sources` | Candidate reference URLs (search results, documentation) the answer *draws on* — model-curated: candidates are injected into the interpretation prompt as mechanical data, the model returns a terminal `[[sources: N]]` selection line (stripped from the stream by the framework), validated ⊆ candidates (anti-fabrication, fail to silence) before the record is written. |
 | `_surface` | Internal routing field (e.g. `file_listing`); never skill data. |
 
 ---

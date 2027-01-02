@@ -3296,17 +3296,19 @@ class ChatManager:
                     processed_answer += chunk
                     continue
 
-                # Message artifacts (reserved 'artifacts' result field;
-                # legacy 'links' records may still replay from older
-                # history): mechanical artifacts — report files, article
-                # URLs — rendered by Polaris as a clickable section from
-                # history. Persisted wholesale, never streamed as live
-                # text, never spoken, never model-visible (stripped at
-                # prompt build, same record family as the trace above).
+                # Message artifacts/sources (reserved 'artifacts' and
+                # 'sources' result fields; legacy 'links' records may
+                # still replay from older history): mechanical sections
+                # — report files, article URLs, curated references —
+                # rendered by Polaris from history. Persisted wholesale,
+                # never streamed as live text, never spoken, never
+                # model-visible (stripped at prompt build, same record
+                # family as the trace above).
                 if (
                     isinstance(chunk, str)
                     and (
                         "_orakle_message_artifacts_" in chunk
+                        or "_orakle_message_sources_" in chunk
                         or "_orakle_message_links_" in chunk
                     )
                 ):

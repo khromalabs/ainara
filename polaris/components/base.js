@@ -334,67 +334,74 @@ class BaseComponent extends HTMLElement {
             return `%%CODEBLOCK${blockIndex++}%%`;
         });
 
-        // Message-artifacts records (_orakle_message_artifacts_|<json>):
-        // a clickable artifacts section — artifacts stay in history, one
-        // click away, never spoken. Payload is the framework-normalized
+        // Mechanical artifacts/sources records (shared renderer):
+        // a clickable section — entries stay in history, one click
+        // away, never spoken. Payload is the framework-normalized
         // entry list ({target, kind, label}); labels: skill-supplied →
         // basename for files → full host+path for URLs (never
-        // domain-only). Framework-written records rendered through the
+        // domain-only). Artifacts (🔗) are produced deliverables;
+        // sources (📚) are the model-curated references the answer
+        // draws on. Framework-written records rendered through the
         // same escape as trail bodies.
+        const renderArtifactRecord = (icon) => (text, payload) => {
+            let entries;
+            try {
+                entries = JSON.parse(payload);
+            } catch {
+                return '';
+            }
+            if (!Array.isArray(entries)) {
+                return '';
+            }
+            const items = entries
+                .map((entry) => {
+                    if (
+                        !entry ||
+                        typeof entry.target !== 'string' ||
+                        !entry.target.trim()
+                    ) {
+                        return null;
+                    }
+                    const target = entry.target.trim();
+                    const safe = escapeTrail(target);
+                    const safeLabel = escapeTrail(entry.label || '');
+                    const isFile = entry.kind
+                        ? entry.kind !== 'url'
+                        : !/^https?:\/\//i.test(target);
+                    let label;
+                    if (safeLabel) {
+                        label = safeLabel;
+                    } else if (isFile) {
+                        label = safe.split('/').filter(Boolean).pop() || safe;
+                    } else {
+                        // No skill label: never domain-only — show
+                        // host + path, truncated when very long.
+                        label = safe.replace(/^https?:\/\//i, '');
+                        if (label.length > 72) {
+                            label = label.slice(0, 71) + '…';
+                        }
+                    }
+                    if (isFile) {
+                        return `<a href="#" data-file-path="${safe}" class="message-link message-link-file">${label}</a>`;
+                    }
+                    return `<a href="${safe}" class="message-link">${label}</a>`;
+                })
+                .filter(Boolean);
+            if (!items.length) {
+                return '';
+            }
+            codeBlocks.push(
+                `<span class="message-links">${icon} ${items.join(' · ')}</span>`
+            );
+            return `%%CODEBLOCK${blockIndex++}%%`;
+        };
         text = text.replace(
             /_orakle_message_artifacts_\|([^\n]+)/gm,
-            (text, payload) => {
-                let entries;
-                try {
-                    entries = JSON.parse(payload);
-                } catch {
-                    return '';
-                }
-                if (!Array.isArray(entries)) {
-                    return '';
-                }
-                const items = entries
-                    .map((entry) => {
-                        if (
-                            !entry ||
-                            typeof entry.target !== 'string' ||
-                            !entry.target.trim()
-                        ) {
-                            return null;
-                        }
-                        const target = entry.target.trim();
-                        const safe = escapeTrail(target);
-                        const safeLabel = escapeTrail(entry.label || '');
-                        const isFile = entry.kind
-                            ? entry.kind !== 'url'
-                            : !/^https?:\/\//i.test(target);
-                        let label;
-                        if (safeLabel) {
-                            label = safeLabel;
-                        } else if (isFile) {
-                            label = safe.split('/').filter(Boolean).pop() || safe;
-                        } else {
-                            // No skill label: never domain-only — show
-                            // host + path, truncated when very long.
-                            label = safe.replace(/^https?:\/\//i, '');
-                            if (label.length > 72) {
-                                label = label.slice(0, 71) + '…';
-                            }
-                        }
-                        if (isFile) {
-                            return `<a href="#" data-file-path="${safe}" class="message-link message-link-file">${label}</a>`;
-                        }
-                        return `<a href="${safe}" class="message-link">${label}</a>`;
-                    })
-                    .filter(Boolean);
-                if (!items.length) {
-                    return '';
-                }
-                codeBlocks.push(
-                    `<span class="message-links">🔗 ${items.join(' · ')}</span>`
-                );
-                return `%%CODEBLOCK${blockIndex++}%%`;
-            }
+            renderArtifactRecord('🔗')
+        );
+        text = text.replace(
+            /_orakle_message_sources_\|([^\n]+)/gm,
+            renderArtifactRecord('📚')
         );
 
         // Legacy message-links records (_orakle_message_links_|url|url,

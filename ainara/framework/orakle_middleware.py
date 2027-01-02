@@ -2693,6 +2693,19 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                     )
                     yield marker
 
+            # Reserved result field 'sources': candidate references the
+            # answer may draw on. Extracted and stripped exactly like
+            # artifacts, but NOT written as a record here — the
+            # candidates ride into the interpretation prompt as
+            # mechanical data and the model curates through the
+            # validated [[sources: N]] channel; the record (if any) is
+            # written after the interpretation stream completes.
+            sources_chunk = self._extract_message_sources(result)
+            source_candidates = []
+            if sources_chunk is not None:
+                result = sources_chunk[1]
+                source_candidates = sources_chunk[0]
+
             if (
                 skill_info
                 and (skill_info.get("type") == "nexus" or skill_info.get("type") == "user_skill")
@@ -3008,20 +3021,48 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             # generic one; the analysis rides its own template variable
             # alongside the generic formatted_results.
             interpretation_results = [analysis] if analysis else [result]
-            for interpretation_chunk in self.stream_command_interpretation(
-                interpretation_results,
-                query,
-                chat_context=chat_context,
-                reasoning_level=final_reasoning_level,
-                agentic_mode=agentic_mode,
-                analysis=analysis,
-                template_name=(
-                    skill_info.get("interpretation_template")
-                    if skill_info
-                    else None
-                ),
-            ):
-                yield interpretation_chunk
+            # The interpretation stream relays through the sentinel
+            # filter: the model returns its source curation as a
+            # terminal [[sources: N]] line, which must never reach the
+            # live surface (TTS/display) — the filter holds it back and
+            # returns the parsed selection. The framework then validates
+            # the selection against the declared candidates before
+            # writing the record (anti-fabrication, same contract as
+            # digest citations: selection ⊆ candidates, fail to
+            # silence). The mechanical record itself is never
+            # model-written — the model only ever emits numbers through
+            # this structured channel.
+            source_block = (
+                self._format_source_candidates(source_candidates)
+                if source_candidates
+                else None
+            )
+            selection = yield from self._filter_source_selection(
+                self.stream_command_interpretation(
+                    interpretation_results,
+                    query,
+                    chat_context=chat_context,
+                    reasoning_level=final_reasoning_level,
+                    agentic_mode=agentic_mode,
+                    analysis=analysis,
+                    source_candidates=source_block,
+                    template_name=(
+                        skill_info.get("interpretation_template")
+                        if skill_info
+                        else None
+                    ),
+                )
+            )
+            if source_candidates:
+                picked = self._validate_source_selection(
+                    selection, source_candidates
+                )
+                if picked:
+                    yield (
+                        "\n_orakle_message_sources_|"
+                        + json.dumps(picked, ensure_ascii=False)
+                        + "\n"
+                    )
 
     # def ndjson(event_type: str, event_name: str, content: Any = None) -> str:
     #     """Create a standardized NDJSON event string.
@@ -3956,6 +3997,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         reasoning_level: float = 0.0,
         agentic_mode: bool = False,
         analysis: Optional[str] = None,
+        source_candidates: Optional[str] = None,
         template_name: Optional[str] = None,
     ) -> Generator[str, None, None]:
         """
@@ -3969,6 +4011,13 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             analysis: Skill-side digest (issue #26 tier 1), when one was
                 extracted; rides the template's ``analysis`` variable in
                 addition to the generic formatted_results.
+            source_candidates: Pre-formatted mechanical block of numbered
+                candidate references (reserved 'sources' skill result
+                field); rides the template's ``source_candidates``
+                variable. The model curates through the terminal
+                [[sources: N]] sentinel line, which the caller filters
+                out of the stream and validates against the declared
+                candidates.
             template_name: Skill-declared interpretation contract
                 (capability payload attribute 'interpretation_template');
                 falls back to the generic template when absent. The
@@ -4001,6 +4050,7 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                 "chat_context": effective_context,
                 "language": self.current_language or "English",
                 "analysis": analysis,
+                "source_candidates": source_candidates,
             },
         )
 
@@ -5060,9 +5110,10 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         return cls._offload_trail_chunk(analysis, analysis)
 
     _MESSAGE_ARTIFACTS_MAX = 20
+    _MESSAGE_SOURCES_MAX = 8
 
-    @staticmethod
-    def _extract_message_artifacts(result):
+    @classmethod
+    def _extract_message_artifacts(cls, result):
         """Pull the reserved ``artifacts`` field out of a skill result.
 
         Accepts the raw result (str JSON or dict); unwraps the /run
@@ -5104,29 +5155,201 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             legacy = target.pop("links", None)
             if raw_entries is None:
                 raw_entries = legacy
-        artifacts = []
-        if isinstance(raw_entries, (list, tuple)):
-            for entry in raw_entries:
-                if isinstance(entry, str):
-                    value, label = entry.strip(), None
-                elif isinstance(entry, dict):
-                    value = entry.get("url") or entry.get("path")
-                    value = value.strip() if isinstance(value, str) else ""
-                    label = entry.get("label")
-                    label = label.strip() if isinstance(label, str) else None
-                else:
-                    continue
-                if not value:
-                    continue
-                kind = "url" if re.match(r"^https?://", value, re.I) else "file"
-                artifacts.append(
-                    {"target": value, "kind": kind, "label": label}
-                )
-                if len(artifacts) >= OrakleMiddleware._MESSAGE_ARTIFACTS_MAX:
-                    break
+        artifacts = cls._normalize_message_link_entries(
+            raw_entries, cls._MESSAGE_ARTIFACTS_MAX
+        )
         if isinstance(inner, dict):
             candidate["result"] = target
         return artifacts, json.dumps(candidate)
+
+    @staticmethod
+    def _normalize_message_link_entries(raw_entries, max_count):
+        """Normalize a skill-declared link-entry list.
+
+        Accepts plain strings and ``{"url"|"path": ..., "label":
+        ...}`` objects; every entry normalizes to ``{"target", "kind",
+        "label"}`` — the label is kept only when the skill supplied
+        one (Polaris owns the fallback rendering). Only non-empty
+        targets survive; bounded by max_count.
+        """
+        entries = []
+        if not isinstance(raw_entries, (list, tuple)):
+            return entries
+        for entry in raw_entries:
+            if isinstance(entry, str):
+                value, label = entry.strip(), None
+            elif isinstance(entry, dict):
+                value = entry.get("url") or entry.get("path")
+                value = value.strip() if isinstance(value, str) else ""
+                label = entry.get("label")
+                label = label.strip() if isinstance(label, str) else None
+            else:
+                continue
+            if not value:
+                continue
+            kind = "url" if re.match(r"^https?://", value, re.I) else "file"
+            entries.append({"target": value, "kind": kind, "label": label})
+            if len(entries) >= max_count:
+                break
+        return entries
+
+    @classmethod
+    def _extract_message_sources(cls, result):
+        """Pull the reserved ``sources`` field out of a skill result.
+
+        Same envelope/unwrap/stripping contract as
+        _extract_message_artifacts, but the extracted candidates are
+        NOT written as a record here: they ride into the
+        interpretation prompt as mechanical data and the model curates
+        through the validated [[sources: N]] channel — the record (if
+        any) is written after the interpretation stream completes.
+
+        Returns ``(candidates, result_json)`` — the normalized entries
+        (ordered, possibly empty) and the result re-serialized with
+        the field stripped so it never reaches the interpretation
+        pass — or ``None`` when the result is not JSON.
+        """
+        if isinstance(result, dict):
+            candidate = result
+        elif isinstance(result, str) and result.lstrip().startswith("{"):
+            try:
+                candidate = json.loads(result)
+            except json.JSONDecodeError:
+                return None
+        else:
+            return None
+        if not isinstance(candidate, dict):
+            return None
+        inner = candidate.get("result")
+        target = inner if isinstance(inner, dict) else candidate
+        raw_entries = None
+        if isinstance(target, dict):
+            raw_entries = target.pop("sources", None)
+        candidates = cls._normalize_message_link_entries(
+            raw_entries, cls._MESSAGE_ARTIFACTS_MAX
+        )
+        if isinstance(inner, dict):
+            candidate["result"] = target
+        return candidates, json.dumps(candidate)
+
+    @staticmethod
+    def _format_source_candidates(candidates):
+        """Render the mechanical candidates block for the prompt.
+
+        Framework-computed facts injected as data — the model never
+        computes or invents URLs; the 1-based numbering is the
+        selection contract consumed by _validate_source_selection.
+        Labels are capped for prompt hygiene.
+        """
+        lines = []
+        for i, entry in enumerate(candidates, start=1):
+            label = entry.get("label") or ""
+            if len(label) > 120:
+                label = label[:117] + "…"
+            line = f"[{i}] {entry['target']}"
+            if label:
+                line += f" — {label}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _validate_source_selection(selection, candidates):
+        """Map 1-based selection numbers to declared candidates.
+
+        Anti-fabrication (same contract as digest citations): numbers
+        outside the declared candidate set are dropped, duplicates
+        collapse, order follows the model's selection, result bounded
+        by _MESSAGE_SOURCES_MAX. An empty or invalid selection yields
+        an empty list — fail to silence: no record, never a fabricated
+        one.
+        """
+        picked = []
+        seen = set()
+        if not selection:
+            return picked
+        for n in selection:
+            if isinstance(n, int) and 1 <= n <= len(candidates):
+                if n not in seen:
+                    seen.add(n)
+                    picked.append(candidates[n - 1])
+            if len(picked) >= OrakleMiddleware._MESSAGE_SOURCES_MAX:
+                break
+        return picked
+
+    _SOURCES_SENTINEL = "[[sources:"
+    _SOURCES_SELECTION_RE = re.compile(r"\[\[sources:\s*([0-9,\s]+)\]\]")
+
+    @staticmethod
+    def _filter_source_selection(text_stream):
+        """Relay an interpretation stream, holding back the sentinel.
+
+        The interpretation model returns its source curation as a
+        terminal ``[[sources: N, M]]`` line — the only structured
+        channel it may use (the mechanical record itself is never
+        model-written). The sentinel must never reach the live
+        surface (TTS/display): the filter holds back any trailing text
+        that could be a sentinel prefix, and once the sentinel opens
+        it holds everything until stream end; residual non-sentinel
+        text is flushed cleaned. Returns the parsed selection numbers
+        (possibly empty — absence is a valid curation).
+        """
+        sentinel = OrakleMiddleware._SOURCES_SENTINEL
+        opened = False
+        buf = ""
+        for chunk in text_stream:
+            if not isinstance(chunk, str):
+                yield chunk
+                continue
+            buf += chunk
+            if opened:
+                # Everything after the sentinel opens stays held until
+                # stream end (the selection line is terminal by
+                # contract; trailing model prose is delayed, never
+                # leaked).
+                continue
+            idx = buf.find(sentinel)
+            if idx >= 0:
+                opened = True
+                head = buf[:idx]
+                buf = buf[idx:]
+                if head:
+                    yield head
+                continue
+            # Hold back a trailing strict prefix of the sentinel.
+            hold = 0
+            for k in range(min(len(buf), len(sentinel) - 1), 0, -1):
+                if sentinel.startswith(buf[-k:]):
+                    hold = k
+                    break
+            if hold:
+                if len(buf) > hold:
+                    yield buf[:-hold]
+                buf = buf[-hold:]
+            else:
+                yield buf
+                buf = ""
+        # Stream ended: extract the selection, strip every sentinel
+        # occurrence from the residual buffer, flush what remains.
+        selection = []
+        m = OrakleMiddleware._SOURCES_SELECTION_RE.search(buf)
+        if m:
+            try:
+                selection = [
+                    int(n)
+                    for n in m.group(1).replace(",", " ").split()
+                ]
+            except ValueError:
+                selection = []
+        buf = OrakleMiddleware._SOURCES_SELECTION_RE.sub("", buf)
+        if not opened:
+            # Drop a truncated sentinel stub the model never completed.
+            for k in range(min(len(buf), len(sentinel) - 1), 0, -1):
+                if sentinel.startswith(buf[-k:]):
+                    buf = buf[:-k]
+                    break
+        if buf.strip():
+            yield buf
+        return selection
 
     def _create_bureau_agent(
         self,
