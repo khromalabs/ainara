@@ -469,6 +469,24 @@ code {
     flex-wrap: wrap;
 }
 
+/* Chat-history message blocks: parseMarkdown(text, true) wraps each
+   per-message fragment (split on the timestamp+role header) in a
+   .history-msg with a role class. User turns run slightly dimmer and
+   carry a thin left rule so the eye separates the two voices when
+   scanning the transcript; assistant turns keep the surface default. */
+.history-msg {
+    padding-left: 8px;
+}
+
+.history-msg-user {
+    color: #aa8a5a;
+    border-left: 2px solid #3a3a3a;
+}
+
+.history-msg-assistant {
+    color: inherit;
+}
+
 /* Blocks workspace: one accumulating document item per document
    session; each parser block (code, shell, ...) is a labeled section.
    Sections stack vertically and scroll inside the item — the container

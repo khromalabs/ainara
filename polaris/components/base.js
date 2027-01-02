@@ -255,7 +255,22 @@ class BaseComponent extends HTMLElement {
             const parts = text.split(/(?=`\d{2}:\d{2}:\d{2}` \*\*[UA]:\*\*)/);
             return parts.map(part => {
                 try {
-                    return this._processMarkdownBlock(part, true);
+                    const html = this._processMarkdownBlock(part, true);
+                    // Role-tagged block wrapper: every chat-history message
+                    // becomes its own block element carrying a role class,
+                    // so the document view can style user turns apart from
+                    // assistant ones. The role letter comes from the
+                    // framework-written history header (ChatMemory's
+                    // format_messages_to_markdown) — trusted mechanical
+                    // input, never model-authored. Preamble fragments
+                    // (the day heading, leading blanks before the first
+                    // message) match no header and render unwrapped.
+                    const role = part.match(/^`\d{2}:\d{2}:\d{2}` \*\*([UA]):\*\*/);
+                    if (!role) {
+                        return html;
+                    }
+                    const roleClass = role[1] === 'U' ? 'user' : 'assistant';
+                    return `<div class="history-msg history-msg-${roleClass}">${html}</div>`;
                 } catch (error) {
                     console.error('Error parsing chat log part:', error);
                     return `<div class="parse-error">${this.sanitizeText(part)}</div>`;
