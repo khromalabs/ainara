@@ -337,13 +337,18 @@ class BaseComponent extends HTMLElement {
         // Mechanical artifacts/sources records (shared renderer):
         // a clickable section — entries stay in history, one click
         // away, never spoken. Payload is the framework-normalized
-        // entry list ({target, kind, label}); labels: skill-supplied →
-        // basename for files → full host+path for URLs (never
-        // domain-only). Artifacts (🔗) are produced deliverables;
-        // sources (📚) are the model-curated references the answer
-        // draws on. Framework-written records rendered through the
-        // same escape as trail bodies.
-        const renderArtifactRecord = (icon) => (text, payload) => {
+        // entry list ({target, kind, label}); labels: skill-supplied
+        // (+ domain for URLs) → basename for files → full host+path
+        // for URLs (never domain-only). Artifacts (🔗) are produced
+        // deliverables; sources (📚 SOURCES) are the model-curated
+        // references the answer draws on. Framework-written records
+        // rendered through the same escape as trail bodies.
+        const hostOf = (t) => {
+            const m = String(t).match(/^https?:\/\/([^/?#]+)/i);
+            // www. stripped for the label: "Title (wired.com)".
+            return m ? m[1].replace(/^www\./i, '') : '';
+        };
+        const renderArtifactRecord = (prefix) => (text, payload) => {
             let entries;
             try {
                 entries = JSON.parse(payload);
@@ -370,7 +375,11 @@ class BaseComponent extends HTMLElement {
                         : !/^https?:\/\//i.test(target);
                     let label;
                     if (safeLabel) {
-                        label = safeLabel;
+                        // Skill-supplied label; URLs keep the domain
+                        // visible next to it: "Title (wired.com)".
+                        label = isFile
+                            ? safeLabel
+                            : `${safeLabel} (${escapeTrail(hostOf(target))})`;
                     } else if (isFile) {
                         label = safe.split('/').filter(Boolean).pop() || safe;
                     } else {
@@ -391,7 +400,7 @@ class BaseComponent extends HTMLElement {
                 return '';
             }
             codeBlocks.push(
-                `<span class="message-links">${icon} ${items.join(' · ')}</span>`
+                `<span class="message-links">${prefix} ${items.join(' · ')}</span>`
             );
             return `%%CODEBLOCK${blockIndex++}%%`;
         };
@@ -401,7 +410,7 @@ class BaseComponent extends HTMLElement {
         );
         text = text.replace(
             /_orakle_message_sources_\|([^\n]+)/gm,
-            renderArtifactRecord('📚')
+            renderArtifactRecord('📚 SOURCES')
         );
 
         // Legacy message-links records (_orakle_message_links_|url|url,
@@ -423,9 +432,17 @@ class BaseComponent extends HTMLElement {
                 const items = links.map((link) => {
                     const safe = escapeTrail(link);
                     const isFile = !/^https?:\/\//i.test(link);
-                    const label = isFile
-                        ? safe.split('/').filter(Boolean).pop() || safe
-                        : safe.replace(/^https?:\/\//i, '').split('/')[0];
+                    let label;
+                    if (isFile) {
+                        label = safe.split('/').filter(Boolean).pop() || safe;
+                    } else {
+                        // Never domain-only: show host + path, truncated
+                        // when very long (same fallback as artifacts).
+                        label = safe.replace(/^https?:\/\//i, '');
+                        if (label.length > 72) {
+                            label = label.slice(0, 71) + '…';
+                        }
+                    }
                     if (isFile) {
                         return `<a href="#" data-file-path="${safe}" class="message-link message-link-file">${label}</a>`;
                     }
