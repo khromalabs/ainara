@@ -231,6 +231,7 @@ framework and MUST NOT be used for skill-specific data:
 | `instance_key` | (view-mode UI) controls when a re-invocation updates an existing panel instead of appending a new one. |
 | `close_panel` | (panel-mode UI) `true` asks the framework to close the skill's panel; extracted before delivery. |
 | `analysis` | Skill-side digest payload; travels only on the model channel, stripped from render/history. |
+| `links` | Mechanical artifacts (file paths, URLs) the framework renders as a clickable links section in chat history; extracted before delivery — never model-worded, never spoken. |
 | `_surface` | Internal routing field (e.g. `file_listing`); never skill data. |
 
 ---

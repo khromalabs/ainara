@@ -2671,6 +2671,26 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                         "instance_key": target.get("instance_key"),
                     }
 
+            # Reserved result field 'links': skills declare artifacts
+            # (forensic report files, article URLs) mechanically — the
+            # same ownership split as the notification pipeline's facts
+            # footer. The marker chunk persists in the transcript
+            # (Polaris renders it as a clickable links section, one
+            # click away forever) but is NEVER model-worded, never
+            # spoken and never model-visible: the field is stripped
+            # from the payload before the interpretation pass, so the
+            # model only words the substance and the trail keeps the
+            # exact values. Absence is the only format the model cannot
+            # imitate (strip_command_trace_records).
+            links_chunk = self._extract_message_links(result)
+            if links_chunk is not None:
+                result = links_chunk[1]
+                if links_chunk[0]:
+                    marker = "\n_orakle_message_links_|" + "|".join(
+                        link.replace("|", "%7C") for link in links_chunk[0]
+                    ) + "\n"
+                    yield marker
+
             if (
                 skill_info
                 and (skill_info.get("type") == "nexus" or skill_info.get("type") == "user_skill")
@@ -5036,6 +5056,53 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         trail identity: payload-hash keyed like the offload digest.
         """
         return cls._offload_trail_chunk(analysis, analysis)
+
+    _MESSAGE_LINKS_MAX = 20
+
+    @staticmethod
+    def _extract_message_links(result):
+        """Pull the reserved ``links`` field out of a skill result.
+
+        Accepts the raw result (str JSON or dict); unwraps the /run
+        envelope (``{"result": <return>}``) and takes ``links`` from
+        the skill return's top level — the same seat as ``_surface``.
+        Only non-empty strings survive; bounded by _MESSAGE_LINKS_MAX
+        to keep one turn from minting an unbounded link list.
+
+        Returns ``(links, result_json)`` — the extracted links (ordered,
+        possibly empty) and the result re-serialized with the field
+        stripped so it never reaches the interpretation pass — or
+        ``None`` when the result is not JSON. Framework-owned
+        presentation: skills own WHICH artifacts exist, the framework
+        owns the rendered section (same split as the notification
+        pipeline's facts footer).
+        """
+        if isinstance(result, dict):
+            candidate = result
+        elif isinstance(result, str) and result.lstrip().startswith("{"):
+            try:
+                candidate = json.loads(result)
+            except json.JSONDecodeError:
+                return None
+        else:
+            return None
+        if not isinstance(candidate, dict):
+            return None
+        inner = candidate.get("result")
+        target = inner if isinstance(inner, dict) else candidate
+        raw_links = target.pop("links", None) if isinstance(target, dict) else None
+        links = []
+        if isinstance(raw_links, (list, tuple)):
+            for link in raw_links:
+                if isinstance(link, str) and link.strip():
+                    links.append(link.strip())
+                if len(links) >= OrakleMiddleware._MESSAGE_LINKS_MAX:
+                    break
+        if isinstance(inner, dict) and "links" in target:
+            candidate["result"] = target
+        elif isinstance(candidate, dict) and isinstance(raw_links, (list, tuple)):
+            candidate.pop("links", None)
+        return links, json.dumps(candidate)
 
     def _create_bureau_agent(
         self,

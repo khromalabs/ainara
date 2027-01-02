@@ -39,6 +39,21 @@ class BaseComponent extends HTMLElement {
             }
         });
 
+        // Message-links section (reserved 'links' skill result field):
+        // mechanical artifacts — report files, article URLs — rendered
+        // from the persisted _orakle_message_links_ record. Local files
+        // open via shell.openPath (no navigation); http(s) rides the
+        // generic external-link handler above. Framework-written
+        // records, so the values are trustworthy — still entity-escaped
+        // at render time like every other mechanical surface.
+        this.delegate('click', 'a[data-file-path]', (event, target) => {
+            event.preventDefault();
+            const p = target.getAttribute('data-file-path');
+            if (p) {
+                shell.openPath(p);
+            }
+        });
+
         // Code-block "Copy" buttons (generated markdown): use Electron's sync
         // clipboard API — navigator.clipboard silently fails when the window
         // is unfocused. Delegated so it works for dynamically injected blocks.
@@ -279,6 +294,15 @@ class BaseComponent extends HTMLElement {
             return `%%CODEBLOCK${blockIndex++}%%`;
         });
 
+        // Mechanical-record escape helper: entity-escapes untrusted
+        // content before it enters rendered HTML. Defined before every
+        // consumer below (trail records, message links).
+        const escapeTrail = (s) =>
+            String(s || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+
         // Consent-card mechanical records (#26 P2): rendered as
         // receipts, never raw — the history view is for final users.
         // The markers are framework-written (model output is killed by
@@ -289,6 +313,41 @@ class BaseComponent extends HTMLElement {
             );
             return `%%CODEBLOCK${blockIndex++}%%`;
         });
+
+        // Message-links records (_orakle_message_links_|url|url): a
+        // clickable links section — artifacts stay in history, one
+        // click away, never spoken. Values are percent-safe (the
+        // framework encoded '|' as %7C); labels: basename for local
+        // paths, domain for URLs. Framework-written records rendered
+        // through the same escape as trail bodies.
+        text = text.replace(
+            /_orakle_message_links_\|([^\n]+)/gm,
+            (text, joined) => {
+                const links = joined
+                    .split('|')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((s) => s.replace(/%7C/g, '|'));
+                if (!links.length) {
+                    return '';
+                }
+                const items = links.map((link) => {
+                    const safe = escapeTrail(link);
+                    const isFile = !/^https?:\/\//i.test(link);
+                    const label = isFile
+                        ? safe.split('/').filter(Boolean).pop() || safe
+                        : safe.replace(/^https?:\/\//i, '').split('/')[0];
+                    if (isFile) {
+                        return `<a href="#" data-file-path="${safe}" class="message-link message-link-file">${label}</a>`;
+                    }
+                    return `<a href="${safe}" class="message-link">${label}</a>`;
+                });
+                codeBlocks.push(
+                    `<span class="message-links">🔗 ${items.join(' · ')}</span>`
+                );
+                return `%%CODEBLOCK${blockIndex++}%%`;
+            }
+        );
         text = text.replace(
             /_orakle_consent_decision_\|([A-Za-z0-9_]+)\|(approved|denied|dismissed)/gm,
             (text, id, outcome) => {
@@ -315,12 +374,6 @@ class BaseComponent extends HTMLElement {
         // keeps the evidence in history without wall-of-text dumps; the
         // conversation carries only the interpretation. Bodies are
         // untrusted content: entity-escaped, never raw HTML.
-        const escapeTrail = (s) =>
-            String(s || '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;');
-
         const trailRecord = (pillHtml, body) => {
             const safeBody = escapeTrail(body);
             codeBlocks.push(

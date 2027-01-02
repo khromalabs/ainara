@@ -3296,6 +3296,19 @@ class ChatManager:
                     processed_answer += chunk
                     continue
 
+                # Message links (reserved 'links' result field):
+                # mechanical artifacts — report files, article URLs —
+                # rendered by Polaris as a clickable links section from
+                # history. Persisted wholesale, never streamed as live
+                # text, never spoken, never model-visible (stripped at
+                # prompt build, same record family as the trace above).
+                if (
+                    isinstance(chunk, str)
+                    and "_orakle_message_links_" in chunk
+                ):
+                    processed_answer += chunk
+                    continue
+
                 processed_answer += chunk
 
                 # Route chunk to the correct buffer based on current parsing mode

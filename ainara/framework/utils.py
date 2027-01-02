@@ -42,9 +42,10 @@ logger = logging.getLogger(__name__)
 
 # --- Mechanical record vocabulary -------------------------------------
 #
-# Command-trace records (`_orakle_command_trace_|skill|query|facts`) are
+# Command-trace records (`_orakle_command_trace_|skill|query|facts`) and
+# message-link records (`_orakle_message_links_|url|url`) are
 # persistence/UI-bound trail records: the chat history store and the
-# Polaris skill pill render from them, but they are NEVER model-visible
+# Polaris renderers build on them, but they are NEVER model-visible
 # syntax. They are stripped from every prompt at build time — absence is
 # the only format the model cannot imitate (2026-12-05: glm-5.3-flashx
 # reproduced the records from history verbatim and one leaked into TTS).
@@ -53,17 +54,26 @@ logger = logging.getLogger(__name__)
 COMMAND_TRACE_RECORD_RE = re.compile(
     r"^\s*_orakle_command_trace_\|[^\n]*\n?", re.MULTILINE
 )
+MESSAGE_LINK_RECORD_RE = re.compile(
+    r"^\s*_orakle_message_links_\|[^\n]*\n?", re.MULTILINE
+)
 
 
 def strip_command_trace_records(text):
-    """Remove command-trace record lines from model-visible text.
+    """Remove mechanical record lines from model-visible text.
 
-    Persistence is never touched: this runs only at prompt-build time
-    (llm.chat clean_messages, memory/template rendering), so Polaris
-    keeps rendering the trail from the stored records."""
-    if not isinstance(text, str) or "_orakle_command_trace_" not in text:
+    Strips the whole record family: command-trace records and
+    message-link records. Persistence is never touched: this runs only
+    at prompt-build time (llm.chat clean_messages, memory/template
+    rendering), so Polaris keeps rendering the trail from the stored
+    records."""
+    if not isinstance(text, str):
         return text
-    return COMMAND_TRACE_RECORD_RE.sub("", text)
+    if "_orakle_command_trace_" in text:
+        text = COMMAND_TRACE_RECORD_RE.sub("", text)
+    if "_orakle_message_links_" in text:
+        text = MESSAGE_LINK_RECORD_RE.sub("", text)
+    return text
 
 
 def parse_command_trace_sources(text):
