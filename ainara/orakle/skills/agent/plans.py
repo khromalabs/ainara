@@ -21,7 +21,8 @@
 This skill is a thin, deterministic relay over Bureau's plan-artifact
 endpoints — the same shape as the conductor trigger skill. It owns NO
 format knowledge: the plan format's single authority is Bureau's schema
-endpoint (backed by ainara/bureau/plan_schema.py), and this skill surfaces
+endpoint (backed by resources/contracts/bureau.plan.yml via
+ainara/bureau/plan_schema.py), and this skill surfaces
 it verbatim.
 
 WHAT THIS SKILL DOES NOT DO
@@ -56,24 +57,29 @@ from ainara.framework.skill import Skill
 PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class SystemPlans(Skill):
-    """Serve the authoritative Conductor plan format contract.
+class AgentPlans(Skill):
+    """Plan-artifact operations — the agent toolbox for the Conductor plan
+    format contract.
 
-    Returns the plan format manual (curated contract, mechanically verified
-    against the real parser) so any author of plan YAML — an agent routine,
-    the conversation, or a human — grounds itself in exactly the format the
-    Bureau Conductor accepts. This skill deliberately contains no format
-    knowledge of its own and performs no drafting; composition is agent-tier
-    work (see the plan-builder proposal).
+    Serves the plan format manual (curated contract, mechanically verified
+    against the real parser), validates drafts and persists them: the
+    mechanical steps any plan author performs. This skill deliberately
+    contains no format knowledge of its own and performs no drafting;
+    composition is agent-tier work (see the plan-builder proposal).
+
+    Agent-tier by audience (skills/agent/): the conversation never routes
+    here. Creating or editing plans from conversation is the
+    assistant_plan_builder surface (a user-proxy act that spawns the
+    authoring agent); triggering plans is assistant_plan_conductor.
     """
 
     matcher_info = (
-        "Use this skill to retrieve the AUTHORITATIVE FORMAT CONTRACT for"
-        " Ainara Conductor plans (automation routines) — required grounding"
-        " before composing, checking or modifying any plan YAML. It does not"
-        " execute plans (that is the conductor skill) and does not draft"
-        " plans itself. Keywords: plan format, plan schema, plan contract,"
-        " how to write a plan, conductor plan structure."
+        "Plan artifact operations for plan-authoring agents: retrieve the"
+        " AUTHORITATIVE FORMAT CONTRACT ('schema'), validate a draft"
+        " ('check'), persist a validated draft ('save'), list the plans on"
+        " disk ('list'). Always fetch the contract before composing or"
+        " modifying any plan YAML. Keywords: plan format, plan schema, plan"
+        " contract, conductor plan structure."
     )
 
     def __init__(self):
@@ -87,7 +93,7 @@ class SystemPlans(Skill):
     async def run(
         self,
         action: Annotated[
-            Literal["schema", "check", "save", "list", "read"],
+            Literal["schema", "check", "save", "list"],
             "The artifact operation to perform. 'schema' returns the"
             " authoritative plan format contract: fetch it BEFORE composing"
             " or modifying any plan YAML. 'check' validates a plan draft"
@@ -95,17 +101,18 @@ class SystemPlans(Skill):
             " (refuses to replace an existing plan unless 'overwrite' is"
             " true, which may only be set after stating it to the user),"
             " then reloads Bureau so the plan is runnable. 'list' shows the"
-            " plans on disk. 'read' returns one plan's raw YAML.",
+            " plans on disk.",
         ],
         name: Annotated[
             Optional[str],
             "Plan name (becomes <name>.yaml); snake_case identifier. Used"
-            " by 'check' (validation messages), 'save' and 'read'.",
+            " by 'check' (validation messages) and 'save'.",
         ] = None,
         yaml_text: Annotated[
             Optional[str],
             "The complete plan YAML document ('check' and 'save'). Must"
             " follow the format from action='schema' exactly.",
+            "verbatim",
         ] = None,
         overwrite: Annotated[
             bool,
@@ -138,16 +145,6 @@ class SystemPlans(Skill):
             )
         if action == "list":
             return await asyncio.to_thread(self._list_plans)
-        if action == "read":
-            if not isinstance(name, str) or not PLAN_NAME_RE.match(name):
-                return {
-                    "success": False,
-                    "error": (
-                        "The 'read' action requires 'name': the plan's"
-                        " snake_case identifier."
-                    ),
-                }
-            return await asyncio.to_thread(self._read_plan, name)
         # Unreachable with the current Literal, but fails closed if the
         # action enum ever grows without its handler.
         return {"success": False, "error": f"Unknown action '{action}'"}
@@ -168,10 +165,6 @@ class SystemPlans(Skill):
         if not config.config_file_path:
             return None
         return Path(config.config_file_path).parent / "bureau"
-
-    def _allowlisted(self, name: str) -> bool:
-        allowlist = config.get("bureau.plan_runner.allowed_plans", []) or []
-        return name in allowlist
 
     def _check_draft(self, yaml_text: str, name: Optional[str]) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/conductor/plans/validate"
@@ -329,7 +322,6 @@ class SystemPlans(Skill):
         result = {
             "saved": True,
             "path": str(target),
-            "allowlisted": self._allowlisted(name),
             "reloaded": reloaded,
         }
         if not reloaded:
@@ -343,12 +335,12 @@ class SystemPlans(Skill):
             )
         if reload_receipt is not None:
             result["reload"] = reload_receipt
-        if not result["allowlisted"]:
-            result["allowlist_note"] = (
-                "This plan is NOT in bureau.plan_runner.allowed_plans, so it"
-                " cannot be triggered yet. Add it to that config list to"
-                " enable triggering."
-            )
+        result["trigger_note"] = (
+            "A saved plan runs on request from the conversation (the"
+            " conductor's 'run'); standing, unattended launches are"
+            " enrolled per plan in scheduler.yaml's 'plans' section"
+            " (cron + enabled)."
+        )
         return {"success": True, "result": result}
 
     def _list_plans(self) -> Dict[str, Any]:
@@ -368,50 +360,9 @@ class SystemPlans(Skill):
                 {
                     "name": name,
                     "path": str(filepath),
-                    "allowlisted": self._allowlisted(name),
                 }
             )
         return {
             "success": True,
-            "result": {
-                "plans": plans,
-                "allowlist_config_key": "bureau.plan_runner.allowed_plans",
-            },
-        }
-
-    def _read_plan(self, name: str) -> Dict[str, Any]:
-        plans_dir = self._plans_dir()
-        if plans_dir is None:
-            return {
-                "success": False,
-                "error": "Cannot locate the plans directory (no config file"
-                " path set).",
-            }
-        target = plans_dir / f"{name}.yaml"
-        if not target.exists():
-            return {
-                "success": True,
-                "result": {
-                    "found": False,
-                    "message": (
-                        f"No plan file at {target}. Use action='list' to see"
-                        " existing plans."
-                    ),
-                },
-            }
-        try:
-            text = target.read_text(encoding="utf-8")
-        except OSError as e:
-            return {
-                "success": False,
-                "error": f"Could not read plan file {target}: {e}",
-            }
-        return {
-            "success": True,
-            "result": {
-                "found": True,
-                "name": name,
-                "path": str(target),
-                "raw_yaml": text,
-            },
+            "result": {"plans": plans},
         }

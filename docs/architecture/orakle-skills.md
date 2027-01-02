@@ -7,8 +7,7 @@ contract-level documentation: what the rule is, why it exists, and
 where each responsibility lives. The normative skill-artifact standard
 (file layout, naming, `run()` contract, reserved names) lives in
 [skill-standard.md](skill-standard.md); routing mechanics live in
-`orakle-routing.md`; the concrete migration that produced the doctrine
-is `docs/proposals/deep-recall-agent-tier-refactor.md`.
+`orakle-routing.md`.
 
 ---
 
@@ -83,6 +82,42 @@ Encapsulated skills remain legitimate (one invocation → one unified
 result surface, per `orakle-routing.md`) — but encapsulation means
 *mechanical* internalization. The moment the internal steps need a
 model in a loop, the capability has outgrown the skill tier.
+
+### Known debt (recorded, not yet refactored)
+
+The doctrine is settled; two core surfaces predate it and still carry
+the pattern. They are recorded here so the debt is visible and so no
+new work copies them — refactors land when scheduled, not urgently:
+
+- **`memory/deep_recall.py`** — the skill itself is already a thin
+  relay (forwards the query to PyBridge, returns the cited digest),
+  but the loop it triggers lives in PyBridge's bespoke Deep Recall
+  engine: a bounded LLM loop with its own marker protocol — the exact
+  failure class of the 2026-11-30 case study above. Target shape
+  (already stated in "The two-tier pattern"): the investigation moves
+  to the Bureau agent tier — same GREEN tools + a budget + the shared
+  agent loop + mechanical validation — and the bespoke engine retires.
+- **`tools/skillbuilder.py`** — contributor-era meta-skill (gated
+  `enabled_by_default = False`) that makes in-skill LLM calls
+  (`create_llm_backend` + `achat` for stack research, implementation
+  generation and description parsing) and carries contributor-era
+  conventions slated for pruning: SKILL.md generation (retired for
+  core skills, §3.3 of the standard) and self-contained agent
+  functionality inside the skill. A skill generates artifacts; the
+  model calls belong to the agent tier.
+
+### The generalization: trigger, never replicate
+
+The loop rule is a special case of the broader one. Skills — and the
+engines behind them — are TRIGGERS of framework functionality, not
+re-implementations of it. Before any skill (or its backing engine)
+grows machinery that looks like an agent loop, a router, a memory
+system, a scheduler or a consent mechanism, the question is: does the
+framework already own this concern? If yes, the skill calls the
+framework service and returns its receipt. Duplicated machinery
+degrades on every axis the doctrine lists (duplication, protocol
+failure class, guard placement) and forks the user-facing behavior
+that framework components are supposed to guarantee uniformly.
 
 ### The two-tier pattern
 
@@ -233,7 +268,7 @@ disabled = (id in skills.disabled)
 Computing dynamically means a newly default-off skill in an update lands off
 for existing installs too, while both lists keep respecting every past user
 choice. Both lists are wizard-managed (finish step) and schema-backed
-(`resources/config.schema.json`).
+(`resources/contracts/framework.config.yml`).
 
 Behavioral contract of a disabled capability:
 
@@ -259,3 +294,46 @@ Migration rule (config hygiene): when a per-skill flag is retired, a one-time
 startup migration maps its true state into `skills.enabled` and REMOVES the
 legacy key from the user's config (persisted write-back, idempotent — no
 dead keys left behind).
+
+---
+
+## Part IV — Tier audiences
+
+### The principle
+
+**If a skill's outcome is more autonomous work, it belongs to the
+assistant tier by default.** Spawning agents, plan executions or
+authoring routines is a user-proxy act: one explicit, user-conscious
+trigger at the top. Ordinary tools that run short-lived subprocesses
+(command runner, file ops) are unaffected — the criterion is
+autonomous work, not "spawns any process".
+
+Exceptions (an agent legitimately spawning work) are made
+*mechanically*: as deliberate changes to the skill's audience
+declaration in code — visible in the tree, reviewable in a diff —
+never as per-blueprint config.
+
+### Declaration
+
+- `Skill.audiences` class attribute; default
+  `("conversation", "agent")` (both tiers).
+- Reserved category directories make the common case self-evident,
+  mirroring the `user_` namespacing (derivation, not parallel truth —
+  no drift between name and visibility):
+  - `skills/agent/` → id prefix `agent_` → **agents only**
+  - `skills/assistant/` → id prefix `assistant_` → **conversation
+    only**
+- `hiddenCapability` keeps its absolute role (hidden from every tier;
+  container skills).
+- Enforcement is mechanical: the audience axis filters each tier's
+  capability payload, and an id absent from a tier's payload is
+  simply uncallable there (serving and guard mechanics:
+  `orakle-routing.md`, "Tier audiences"). Patching cards ("avoid this
+  if you are an agent") is the rejected alternative: prompt-resident
+  discipline, drift-prone, leaked by every consumer that doesn't read
+  it. Suppression is a **payload fact**, mechanically composed per
+  consumer — never prompt language.
+
+First migration and the case that produced the principle: the plans
+verb map (`assistant_plan_builder` / `assistant_plan_conductor` /
+`agent_plans`), recorded in `docs/proposals/plan-builder.md`.

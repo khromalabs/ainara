@@ -53,11 +53,10 @@ plan-cancel protocol (§ Cancelling a run).
 1. **Cron**: `scripts/scheduler.py` schedules plans from `scheduler.yaml`
    (`plans:` entries, optional per-schedule `variables:`).
 2. **CLI**: `scheduler.py --run-plan NAME [--var name=value]`.
-3. **Conversation**: the `system_conductor` Orakle skill POSTs to
-   `POST /v1/conductor/plans/<name>/run`. Gated deny-by-default by
-   `bureau.plan_runner.allowed_plans` (declared in
-   `resources/config.schema.json`); with an empty allowlist the skill is
-   advertised as observe-only (`list` / `status`).
+3. **Conversation**: the `assistant_plan_conductor` Orakle skill POSTs to
+   `POST /v1/conductor/plans/<name>/run`. Consent-by-request: the user's
+   explicit petition IS the authorization (skillbuilder doctrine — same as
+   every other skill); there is no allowlist.
 4. **Cancellation**: `POST /v1/conductor/plans/<name>/cancel` (see below).
 
 ## Cancelling a run
@@ -74,8 +73,8 @@ fall out of the run-scoping:
 - a cancel landing in the trigger-to-executor window aborts the run before
   any step launches.
 
-The skill exposes this as `action='cancel'` behind the **same allowlist as
-`run`** (cancelling is at least as sensitive as triggering). The stop itself
+The skill exposes this as `action='cancel'` (same consent-by-request
+surface as `run`). The stop itself
 is confirmed mechanically by the completion watch (below) as a `stopped`
 terminal event through the notification pipeline — the trigger receipt only
 says the cancel was requested. The endpoint returns 404 (unknown plan) / 409
@@ -100,9 +99,9 @@ plan is doing right now.
 - **Failure notification**: on failure (when `on_failure: notify`) a message
   is routed to the connector target `conductor_notifications` — which is not
   configured by default.
-- **Completion watch (the reliable surface)**: the `system_conductor` skill
+- **Completion watch (the reliable surface)**: the `assistant_plan_conductor` skill
   schedules itself (`default_schedule`, one-minute interval, overridable via
-  `scheduler.overrides.conductor`) and polls `/v1/conductor/status`. Bureau's
+  `scheduler.overrides.assistant_plan_conductor`) and polls `/v1/conductor/status`. Bureau's
   per-plan `last_run` timestamp only changes when a NEW run starts and
   survives the run's transition back to `idle`, so diffing it against a map
   persisted in the skill's data dir (`conductor_plan_watch.json`) yields
@@ -122,9 +121,8 @@ plan is doing right now.
 ## Known gaps
 
 A **uniform job record** across plan runs and agent runs (Bureau-owned
-registry with list/get/cancel), a `jobs` listing skill action, the #18
-posture migration for the allowlist gate, and a Polaris jobs panel do not
-exist yet. Provenance for the completion watch is carried by
+registry with list/get/cancel), a `jobs` listing skill action, and a Polaris
+jobs panel do not exist yet. Provenance for the completion watch is carried by
 `plan_status`/`current_run_id` for now; the registry becomes necessary the
 same day agent runs join the watch (background agent missions), since the
 conductor skill cannot watch Bureau's whole agent registry without spamming

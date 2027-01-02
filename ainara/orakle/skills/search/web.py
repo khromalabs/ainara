@@ -492,6 +492,14 @@ class SearchWeb(Skill):
             "status": "success",
             "query": query,
             "results": formatted_results,
+            # Reserved field: article URLs surface as a clickable links
+            # section in the chat history — mechanically extracted, never
+            # spoken, never model-worded (the interpretation pass never
+            # sees them). This retires the old habit of the model wording
+            # full URLs into spoken text.
+            "links": [
+                r["url"] for r in formatted_results if r.get("url")
+            ],
             "search_type": search_type,
             "engine": ",".join(available_engines),
             "count": len(formatted_results),

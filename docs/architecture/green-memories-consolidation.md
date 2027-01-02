@@ -231,11 +231,18 @@ coverage. The sweep makes coverage a framework guarantee.
   user-visible outcome of a healthy sweep is simply that the assistant
   stops suggesting cancelled things. The ONE sanctioned surface is the
   startup progress bar: sweep events report a mechanical phase label
-  ("Sweeping superseded memories... (1/2)") through the same progress
-  channel as chunks and candidates — its judgment calls are LLM work,
-  and without a label the bar would sit frozen for tens of seconds on
-  local models. Beyond that, diagnostics only:
-  `get_processing_health()` reports `sweep_queued` / `sweep_given_up`.
+  through the same progress channel as chunks and candidates — its
+  judgment calls are LLM work, and without a label the bar would sit
+  frozen for tens of seconds on local models. The label carries
+  candidate-level progress ("Sweeping superseded memories... (25/76)",
+  "Resuming memory sweep... (250/260)" when the boot continues an
+  event that already had persisted progress); the judged/pool counts
+  are framework-computed (the pool denominator is persisted on the
+  event as `pool_size` and is a live count, never a promise of
+  remaining work) and the bar maps the judged/pool fraction into its
+  window so a multi-boot drain reads as forward motion. Beyond that,
+  diagnostics only: `get_processing_health()` reports `sweep_queued` /
+  `sweep_given_up`.
 - **Seeding pre-existing corrections**: write-time triggers only fire on
   new decisions; `scripts/evaluation/seed_sweep_events.py` queues the
   store's pre-existing cancellation memories (copy-first by default,

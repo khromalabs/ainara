@@ -1031,11 +1031,36 @@ def create_app():
             # assimilation) as separate honest units of work. The supersession
             # sweep (prefix + suffix of the run) reports its own events — its
             # judgment calls are LLM work and the bar must not appear hung.
+            # Sweep labels carry candidate-level progress (judged/pool, both
+            # framework-computed, pool persisted on the event queue): the
+            # count advances across boots, so a long multi-boot drain reads
+            # as forward motion instead of a stuck retry. "Resumed" marks
+            # an event that already had persisted progress; when the pool
+            # is not yet known (first label of a legacy event) the label
+            # stays count-free until the traversal reports it.
             if report.get("phase") == "sweep":
-                message = (
-                    f"Sweeping superseded memories... "
-                    f"({report['event']}/{report['events']})"
-                )
+                judged = report.get("judged") or 0
+                pool = report.get("pool")
+                if pool:
+                    # The bar crawls with the drain across the same
+                    # 70-90 window; the pool is a live count, never a
+                    # promise of remaining work.
+                    scaled_progress = 70 + int(
+                        min(1.0, judged / pool) * 20
+                    )
+                    verb = (
+                        "Resuming memory sweep"
+                        if report.get("resumed")
+                        else "Sweeping superseded memories"
+                    )
+                    message = f"{verb}... ({judged}/{pool})"
+                elif judged > 0:
+                    message = "Resuming memory sweep..."
+                else:
+                    message = (
+                        f"Sweeping superseded memories... "
+                        f"({report['event']}/{report['events']})"
+                    )
             elif report.get("phase") == "assimilation":
                 message = (
                     f"Consolidating memories... "
@@ -1075,6 +1100,12 @@ def create_app():
     # Don't activate notifications without memory, anyway
     if chat_memory and hasattr(chat_memory, "storage"):
         app.notification_manager = NotificationManager(app.llm, system_storage)
+        # Real-time wake (push end-to-end): wired here because ChatManager
+        # is constructed above, before this manager exists — its own
+        # init-time attempt finds nothing in that order.
+        app.notification_manager.on_events_stored = (
+            app.chat_manager._update_notifications_in_background
+        )
     else:
         logger.info("Notifications disabled (Chat Memory not available)")
 

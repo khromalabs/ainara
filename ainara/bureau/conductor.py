@@ -48,6 +48,14 @@ from ainara.framework.template_manager import default_template_context
 
 logger = logging.getLogger(__name__)
 
+# Same guard agent_plans.save applies: a plan name can never carry a
+# path component, so file access refuses traversal by construction.
+PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Run ids are uuid4 prefixes (hex, 8 chars) — strictly bounded so a
+# crafted 'run' query can never smuggle glob metacharacters into the
+# reports-dir lookup.
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 
 def _format_binding_value(value: Any, limit: int = 160) -> str:
     """Compact, markdown-table-safe repr of a resolved binding value."""
@@ -250,8 +258,13 @@ class Conductor:
                 self.plan_status[plan.name] = {
                     "state": "idle",
                     "last_run": None,
+                    "last_run_id": None,
                     "last_result": None,
                     "last_failure": None,
+                    "last_steps_ok": None,
+                    "last_steps_total": None,
+                    "last_duration_seconds": None,
+                    "last_report_path": None,
                 }
                 logger.info("Loaded conductor plan: %s", plan.name)
             except PlanValidationError as e:
@@ -330,8 +343,13 @@ class Conductor:
                 self.plan_status[name] = {
                     "state": "idle",
                     "last_run": None,
+                    "last_run_id": None,
                     "last_result": None,
                     "last_failure": None,
+                    "last_steps_ok": None,
+                    "last_steps_total": None,
+                    "last_duration_seconds": None,
+                    "last_report_path": None,
                 }
                 receipt["added"].append(name)
 
@@ -503,6 +521,12 @@ class Conductor:
             timezone.utc
         ).isoformat()
         self.plan_status[plan_name]["current_run_id"] = run_id
+        # last_run_id persists past terminal state (current_run_id is
+        # popped on completion): the receipt facts and the report action
+        # need the finished run's identity.
+        self.plan_status[plan_name]["last_run_id"] = run_id
+        # The previous run's report belongs to the previous run.
+        self.plan_status[plan_name]["last_report_path"] = None
 
         logger.info("%s Plan execution started", log_prefix)
 
@@ -773,6 +797,11 @@ class Conductor:
             )
             self.plan_status[plan_name]["state"] = "stopped"
             self.plan_status[plan_name]["last_result"] = "stopped"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = {
                 "run_id": run_id,
                 "step": None,
@@ -783,6 +812,11 @@ class Conductor:
         elif failed:
             self.plan_status[plan_name]["state"] = "failed"
             self.plan_status[plan_name]["last_result"] = "failed"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = {
                 "run_id": run_id,
                 "step": failed_step,
@@ -814,6 +848,11 @@ class Conductor:
         else:
             self.plan_status[plan_name]["state"] = "idle"
             self.plan_status[plan_name]["last_result"] = "success"
+            self.plan_status[plan_name]["last_steps_ok"] = len(completed)
+            self.plan_status[plan_name]["last_steps_total"] = len(plan.steps)
+            self.plan_status[plan_name]["last_duration_seconds"] = round(
+                (datetime.now(timezone.utc) - start_time).total_seconds(), 1
+            )
             self.plan_status[plan_name]["last_failure"] = None
             logger.info("%s Plan completed successfully", log_prefix)
 
@@ -848,6 +887,9 @@ class Conductor:
                         plan.avoid_report_if,
                         "truthy" if is_truthy else "falsy (negated)",
                     )
+                    # No report this run: clear the path so status/poll
+                    # never surfaces the PREVIOUS run's report file.
+                    self.plan_status[plan_name]["last_report_path"] = None
                     # Clean up state and release lock without writing a report
                     self.plan_status[plan_name].pop("running_step_ids", None)
                     self.plan_status[plan_name].pop("current_run_id", None)
@@ -1152,12 +1194,7 @@ class Conductor:
             # other log; only fall back to the platform default when the key is
             # unset. Forensic reports carry run detail, so they follow the
             # same local-disk rule as the rest of the logs.
-            log_base = (self.config_manager.get("logging.directory")
-                        if self.config_manager else None)
-            reports_dir = (
-                Path(log_base) if log_base
-                else Path(self.config_manager.get_default_log_dir())
-            ) / "bureau" / "reports"
+            reports_dir = self._reports_dir()
             reports_dir.mkdir(parents=True, exist_ok=True)
             timestamp_str = start_time.astimezone().strftime("%Y%m%d_%H%M")
             report_name = f"plan_{plan_name}-{timestamp_str}-{run_id}.md"
@@ -1304,10 +1341,17 @@ class Conductor:
 
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines))
+            # Publish the exact path: plan_status is the surface both the
+            # /v1/conductor/status endpoint and the Orakle completion
+            # watch read, so the notification can name the file.
+            self.plan_status[plan_name]["last_report_path"] = str(report_path)
             logger.info(
                 "%s Forensic report saved to %s", log_prefix, report_path
             )
         except Exception as e:
+            # No report this run: clear any stale path from the previous
+            # run so status/poll never names a file that does not exist.
+            self.plan_status[plan_name]["last_report_path"] = None
             logger.error(
                 "%s Failed to generate forensic report: %s",
                 log_prefix,
@@ -1699,7 +1743,7 @@ class Conductor:
             try:
                 loop.run_until_complete(
                     self.router.route_request(
-                        contract="messages",
+                        contract="connectors.messages",
                         path="/messages",
                         method="POST",
                         params={
@@ -1746,6 +1790,99 @@ class Conductor:
             }
         return result
 
+    def _reports_dir(self) -> Path:
+        """Forensic reports root — follows the configured
+        logging.directory like every other log (the same local-disk
+        rule _generate_forensic_report writes under)."""
+        log_base = (
+            self.config_manager.get("logging.directory")
+            if self.config_manager else None
+        )
+        if not log_base:
+            log_base = (
+                self.config_manager.get_default_log_dir()
+                if self.config_manager else "."
+            )
+        return Path(log_base) / "bureau" / "reports"
+
+    def get_plan_report(
+        self, plan_name: str, run_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Serve one plan run's forensic report content.
+
+        Resolution: an explicit run_id globs the reports dir for that
+        run's file; otherwise the plan's last_report_path (the run the
+        status surface already names). Fail-closed: suppressed,
+        never-run or missing reports return an error naming why — never
+        fabricated content.
+        """
+        if not PLAN_NAME_RE.match(plan_name):
+            return {
+                "error": (
+                    "'plan' must be a snake_case identifier matching an"
+                    " existing plan."
+                ),
+                "path": None,
+            }
+        st = self.plan_status.get(plan_name)
+        if st is None:
+            return {
+                "error": f"Unknown plan '{plan_name}'.",
+                "path": None,
+            }
+        if run_id:
+            if not RUN_ID_RE.match(run_id):
+                return {
+                    "error": "'run' must be a run id as shown by status"
+                             " or a receipt.",
+                    "path": None,
+                }
+            path = None
+            reports_dir = self._reports_dir()
+            if reports_dir.exists():
+                matches = sorted(
+                    reports_dir.glob(f"plan_{plan_name}-*-{run_id}.md")
+                )
+                path = matches[0] if matches else None
+            if path is None:
+                return {
+                    "error": (
+                        f"No forensic report found for run '{run_id}' of"
+                        f" plan '{plan_name}'."
+                    ),
+                    "path": None,
+                }
+        else:
+            path_str = st.get("last_report_path")
+            if not path_str:
+                return {
+                    "error": (
+                        f"Plan '{plan_name}' has no forensic report for"
+                        " its last run (never run, suppressed by"
+                        " avoid_report_if, or generation failed)."
+                    ),
+                    "path": None,
+                }
+            path = Path(path_str)
+        if not path.exists():
+            return {
+                "error": f"Report file missing: {path}",
+                "path": None,
+            }
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as e:
+            return {
+                "error": f"Could not read report {path}: {e}",
+                "path": None,
+            }
+        return {
+            "plan": plan_name,
+            "run_id": run_id or st.get("last_run_id"),
+            "path": str(path),
+            "report": content,
+        }
+
     def get_status(self) -> Dict[str, Any]:
         """Return status information for all loaded plans."""
         result = {}
@@ -1757,6 +1894,17 @@ class Conductor:
                 "last_run": status.get("last_run"),
                 "last_result": status.get("last_result"),
                 "last_failure": status.get("last_failure"),
+                "last_steps_ok": status.get("last_steps_ok"),
+                "last_steps_total": status.get("last_steps_total"),
+                "last_duration_seconds": status.get(
+                    "last_duration_seconds"
+                ),
+                # The last run's identity and its forensic report file —
+                # the receipt facts the notification pipeline emits and
+                # the report action resolves against. None when the plan
+                # never ran or the report was suppressed.
+                "last_run_id": status.get("last_run_id"),
+                "last_report_path": status.get("last_report_path"),
             }
             running = status.get("running_step_ids") or {}
             if running:

@@ -3106,17 +3106,27 @@ class GREENMemories:
         def _sweep_reporter(at_progress):
             """Mechanical progress hook: the sweep's judgment calls are
             LLM work; without a report the startup bar would sit frozen
-            for tens of seconds on local models."""
-            def _report(event_idx, events_total):
+            for tens of seconds on local models. Optional ``judged``/
+            ``pool`` carry candidate-level progress (the real unit of
+            work; it persists across boots via the event queue so the
+            label can show a drain advancing rather than repeating);
+            ``resumed`` marks the first report of an event that already
+            had persisted progress."""
+            def _report(event_idx, events_total, judged=None, pool=None,
+                        resumed=False):
                 if progress_callback:
-                    progress_callback(
-                        at_progress,
-                        {
-                            "phase": "sweep",
-                            "event": event_idx + 1,
-                            "events": events_total,
-                        },
-                    )
+                    payload = {
+                        "phase": "sweep",
+                        "event": event_idx + 1,
+                        "events": events_total,
+                    }
+                    if judged is not None:
+                        payload["judged"] = judged
+                    if pool is not None:
+                        payload["pool"] = pool
+                    if resumed:
+                        payload["resumed"] = True
+                    progress_callback(at_progress, payload)
             return _report
 
         try:
@@ -4444,10 +4454,14 @@ class GREENMemories:
         given_up counter, fail-forward, [GREEN] trail. Never blocks the
         new-messages pipeline that follows.
 
-        ``report_event(event_idx, events_total)`` — optional mechanical
-        progress hook for host UIs; the sweep's judgment calls are LLM
-        work and can take tens of seconds on local models, so the
-        startup bar must show them rather than appear hung.
+        ``report_event(event_idx, events_total, judged=None, pool=None,
+        resumed=False)`` — optional mechanical progress hook for host
+        UIs; the sweep's judgment calls are LLM work and can take tens
+        of seconds on local models, so the startup bar must show them
+        rather than appear hung. ``judged``/``pool`` report candidate-
+        level progress (the pool denominator comes from the traversal
+        and is also persisted on the event as ``pool_size`` so the next
+        boot can show real progress immediately).
         """
         events = self._load_sweep_events()
         active = [e for e in events if e.get("status") != "given_up"]
@@ -4477,12 +4491,20 @@ class GREENMemories:
         for event_idx, event in enumerate(active[:budget]):
             if report_event:
                 try:
-                    report_event(event_idx, events_total)
+                    judged = len(event.get("processed_candidate_ids", []))
+                    report_event(
+                        event_idx,
+                        events_total,
+                        judged=judged,
+                        pool=event.get("pool_size"),
+                        resumed=judged > 0,
+                    )
                 except Exception:
                     pass  # progress reporting never breaks the sweep
             try:
                 completed = self._process_sweep_event(
-                    event, current_memories, corpus_index
+                    event, current_memories, corpus_index,
+                    report_event=report_event,
                 )
                 processed_any = True
                 event["attempts"] = 0
@@ -4526,6 +4548,7 @@ class GREENMemories:
         event: Dict,
         current_memories: List[Dict],
         corpus_index: List,
+        report_event=None,
     ) -> bool:
         """Run one sweep event through traversal -> judgment ->
         application. Returns True when the event is fully drained
@@ -4632,6 +4655,19 @@ class GREENMemories:
         shortlist = candidates[:shortlist_cap]
         partial = len(candidates) > len(shortlist)
 
+        # Pool snapshot: the honest denominator for the startup label
+        # (checked X of Y). Persisted on the event so the NEXT boot's
+        # first label can show real progress before this run's own
+        # traversal; the pool is live (grounds can grow between runs),
+        # never a promise of remaining work.
+        pool = len(candidates) + len(processed_set)
+        event["pool_size"] = pool
+        if report_event:
+            try:
+                report_event(0, 1, judged=len(processed_set), pool=pool)
+            except Exception:
+                pass  # progress reporting never breaks the sweep
+
         # Phase 2 — batched judgment over the visible shortlist.
         verdicts, rewrites, judgment_complete = self._judge_sweep_candidates(
             seed_id, seed_ground, seed_text, event.get("reason", ""),
@@ -4699,6 +4735,15 @@ class GREENMemories:
         event["processed_candidate_ids"] = processed + list(
             judged_ids if judged_ids is not None else shortlist_ids
         )
+        if report_event:
+            try:
+                report_event(
+                    0, 1,
+                    judged=len(event["processed_candidate_ids"]),
+                    pool=pool,
+                )
+            except Exception:
+                pass  # progress reporting never breaks the sweep
         logger.info(
             "[GREEN] Sweep seed=%s: %d superseded, %d rewritten,"
             " %d unaffected (shortlist %d/%d%s).",

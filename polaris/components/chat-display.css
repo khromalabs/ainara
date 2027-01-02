@@ -225,3 +225,32 @@
     opacity: 0.7;
     font-style: italic;
 }
+
+/* Message-links records (reserved 'links' skill result field): a
+ * clickable artifacts section — report files, article URLs — rendered
+ * from the persisted record. Files open via shell.openPath, URLs via
+ * the generic external handler. Never spoken, never model-worded. */
+.message-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    max-width: 98%;
+    margin: 4px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background-color: #AAA;
+    color: black;
+    font-size: 14px;
+}
+
+.message-link {
+    color: #1a4d8f;
+    text-decoration: none;
+    border-bottom: 1px dotted #1a4d8f;
+    cursor: pointer;
+}
+
+.message-link:hover {
+    text-decoration: underline;
+}

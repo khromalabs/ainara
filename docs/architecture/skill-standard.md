@@ -46,8 +46,9 @@ interpreted as in RFC 2119.
 
 ## 3. Artifact layout
 
-A skill is **one `.py` file** (MUST) plus, optionally, one `SKILL.md`
-document and one UI component directory.
+A skill is **one `.py` file** (MUST) — self-contained, carrying its card,
+description and behavioral rules in the module itself — plus, optionally,
+one UI component directory.
 
 ### 3.1 Locations
 
@@ -71,19 +72,24 @@ document and one UI component directory.
 - A new skill's namespace MUST NOT shadow an existing module
   (`namespace_conflict` check at scaffolding time).
 
-### 3.3 SKILL.md (SHOULD, REQUIRED for skills with a UI component)
+### 3.3 SKILL.md (retired for core skills)
 
-- Sibling of the `.py` file, named `<name>.SKILL.md`.
-- YAML front-matter following the agentskills.io open standard. Keys:
-  `name` (the capability id, quoted), `version` (skill's own version,
-  quoted), `description`, `category` — all four MUST be present.
-- Body sections (SHOULD, in this order): a human/AI-facing
-  description, behavioral rules, Trigger Conditions, Parameters,
-  Returns, Examples.
-- The SKILL.md MUST NOT contradict the code. Parameter facts live in
-  the annotations (§5.2) and are advertised mechanically; the SKILL.md
-  restates them for humans and for consumers that read the file
-  directly. When they drift, the annotations win — fix the document.
+Skills are SELF-CONTAINED: one Python module carrying everything — card,
+description, behavioral rules — self-documenting by construction. The
+`.SKILL.md` sibling document was an inherited contributor-era convention,
+not a framework design decision, and was removed from the core skills
+(2027-01-02): nothing in the runtime ever read it (not discovery, not the
+capabilities manager, not selection), and its content duplicated what
+already lives in the module — the docstring is the semantic contract,
+`matcher_info` is the routing card, the annotations are the parameter menu.
+Duplicated text is the drift class §4.2 warns about, and every contract
+change had to be made twice.
+
+Core skills MUST NOT ship a `.SKILL.md`. User-space tooling (the skill
+scaffolder) may still generate one as a convenience artifact for user
+skills — harmless precisely because nothing in the framework reads it —
+but it is not part of the artifact contract and the annotations always
+win when they disagree.
 
 ---
 
@@ -107,8 +113,8 @@ skipped; `_PROPERTIES` validation runs there and raises
 `run()` parameter names, types, allowed values and defaults MUST be
 declared via `Annotated[...]` descriptions and `Literal` types on the
 `run()` signature. They are advertised mechanically from the
-capability payload. The docstring and SKILL.md MUST NOT duplicate
-parameter enumerations — duplicated text drifts, and a stale name
+capability payload. The docstring MUST NOT duplicate parameter
+enumerations — duplicated text drifts, and a stale name
 teaches the LLM to call the skill wrong.
 
 - Dynamic value sets (e.g. an engine pool) MUST be exposed as a
@@ -123,6 +129,7 @@ teaches the LLM to call the skill wrong.
 | Attribute | Default | Meaning |
 |---|---|---|
 | `ui_mode` | `"view"` | Surface mode for skills shipping a component: `"view"` (reproducible artifact) or `"panel"` (singleton living surface). Binary; unknown values fail closed at discovery. Contract: `orakle-skills.md` Part II. |
+| `audiences` | `("conversation", "agent")` | Tier visibility (doctrine: `orakle-skills.md` Part IV; mechanics: `orakle-routing.md`, "Tier audiences"). The reserved `agent/` / `assistant/` category directories DERIVE it — explicit declaration only matters on neutral ground. |
 | `compound_scope` | `False` | Declared (never inferred) claim that the skill's documented contract covers multi-part requests. |
 | `interpretation_template` | `None` | Template replacing the generic command-interpretation one when the result is worded into speech. |
 | `enabled_by_default` | `True` | FACTORY default only, never runtime state. Set `False` when `run()` can cause effects not every user expects on first run (codegen, file writes, command execution). |
@@ -145,6 +152,17 @@ mechanical trigger (doctrine: `orakle-skills.md` Part I). Facts the
 model must state (counts, sizes, costs, dates) MUST be
 framework-computed and shipped in the result payload — never computed
 or stated by the model.
+
+**Trigger, never replicate.** The loop rule generalizes: a skill —
+and the engine behind it — MUST trigger existing framework services
+(Bureau agent tier, chat_manager, memories, scheduler, notification
+pipeline) rather than re-implement their concerns. Machinery that
+duplicates a framework responsibility (agent loops, routing, memory,
+scheduling, consent) is a violation even when it lives outside
+`run()` — e.g. in a backing engine the skill relays to. Before growing
+such machinery, the question is whether the framework already owns
+the concern; if yes, call it and return its receipt
+(`orakle-skills.md` Part I, "The generalization").
 
 ### 5.2 Structured returns (MUST)
 
@@ -213,6 +231,7 @@ framework and MUST NOT be used for skill-specific data:
 | `instance_key` | (view-mode UI) controls when a re-invocation updates an existing panel instead of appending a new one. |
 | `close_panel` | (panel-mode UI) `true` asks the framework to close the skill's panel; extracted before delivery. |
 | `analysis` | Skill-side digest payload; travels only on the model channel, stripped from render/history. |
+| `links` | Mechanical artifacts (file paths, URLs) the framework renders as a clickable links section in chat history; extracted before delivery — never model-worded, never spoken. |
 | `_surface` | Internal routing field (e.g. `file_listing`); never skill data. |
 
 ---
@@ -224,14 +243,14 @@ A quick mechanical audit — every line is a rule from §3–§7:
 - [ ] One `.py` in a valid category subdir; names match §3.2 patterns; class name matches the path.
 - [ ] Subclasses `Skill`; `super().__init__()` called.
 - [ ] `run()` + `matcher_info` + semantic class docstring present.
-- [ ] All parameters declared with `Annotated[...]`; closed value sets in `Literal`; no parameter enumeration in docstring or SKILL.md.
+- [ ] All parameters declared with `Annotated[...]`; closed value sets in `Literal`; no parameter enumeration in the docstring.
 - [ ] Deterministic `run()`: no LLM loop inside; facts framework-computed.
 - [ ] Structured returns; failures returned as `{"success": False, "error": ...}`, never raised.
 - [ ] Blocking I/O wrapped in `asyncio.to_thread` inside `async run()`.
+- [ ] No embedded LLM/agent loop; framework machinery is triggered, not re-implemented (§5.1).
 - [ ] Persistence only under the tier's data directory.
 - [ ] No self-implemented confirmation/gating UX.
 - [ ] Component (if any): presentational only, matched by class name, `ui_mode` declared, reserved fields untouched.
-- [ ] `SKILL.md` (if any): front-matter complete, contents consistent with the annotations.
 
 ---
 

@@ -38,7 +38,7 @@ collisions.
 | `PARTICIPATION: str` | `"weighted"` (default): joins every eligible search. `"specialty"`: only joins searches whose `search_type` matches a declared specialty. Intended for vertical engines. |
 
 Per-engine settings live under `apis.search.<engine name>` in
-`ainara.yaml` (declared in `resources/config.schema.json`). Keyless
+`ainara.yaml` (declared in `resources/contracts/framework.config.yml`). Keyless
 engines receive their whole config section as constructor kwargs.
 
 ## Dynamic search types and participation

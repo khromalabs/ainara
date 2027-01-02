@@ -64,11 +64,18 @@ Nexus market model; the separate curated-skills repo was discarded)
   belongs outside core — as a Nexus App or in the user's own directory.
 - **Core bloat directly degrades routing**: every discovered skill is a
   semantic-matcher candidate for every query. Keep core small.
+- **Audience principle** (tier visibility doctrine,
+  `docs/architecture/orakle-skills.md` Part IV): if a skill's outcome
+  is more autonomous work (spawning agents, plan executions, authoring
+  routines), it belongs to the assistant tier by default — a
+  user-proxy act, one explicit user-conscious trigger. Exceptions are
+  code-declaration changes (the `audiences` attribute), never
+  per-blueprint config.
 - **User skills** live in `user_skills.directory` (LLM-generated skills also go
   there — never into core). Capability-id prefixes (`user_`, Nexus apps use
   their own namespace) guarantee no collision with core ids by construction.
 - **Nexus Apps** are for complex bundles (UI components, licensing,
-  multi-capability apps). One skill file + SKILL.md → skill tier; more than
+  multi-capability apps). One skill file → skill tier; more than
   that → Nexus.
 - **Encapsulated skills** are a contract, not a separate tier: a regular
   Orakle skill whose documented contract internalizes its steps and
@@ -98,8 +105,8 @@ Nexus market model; the separate curated-skills repo was discarded)
   results).
 - This is not a style rule: duplicating the agent core per skill
   re-creates the parser/protocol failure class with every bespoke
-  protocol (Deep Recall 2026-11-30 case study in the doctrine page;
-  refactor tracked in `docs/proposals/deep-recall-agent-tier-refactor.md`).
+  protocol (Deep Recall 2026-11-30 case study and pending refactor in
+  the doctrine page's known-debt register, `orakle-skills.md`).
 
 ### Skill conventions
 
@@ -108,8 +115,11 @@ reserved names, conformance checklist) is
 `docs/architecture/skill-standard.md` (v1) — the rules below summarize
 it; the standard is the contract of record.
 
-- One skill = one `.py` + OPTIONALLY one `SKILL.md` (agentskills.io
-  front-matter), structured returns (`{"success": bool, "result"|"error"}`),
+- One skill = one self-contained `.py` module — card, description and
+  behavioral rules live in the code (docstring = semantic contract,
+  annotations = parameter menu); core skills carry no `SKILL.md`
+  (user-space scaffolding may still generate one, harmless — nothing in
+  the framework reads it). Structured returns (`{"success": bool, "result"|"error"}`),
   quality `matcher_info` (it drives routing), and all persistent data under
   `get_data_dir()` (core skills) or `get_nexus_app_data_dir()` (Nexus apps —
   resolves `<data>/nexus/.data/<vendor>.<bundle>/`, mirrors the `.apps` code
@@ -436,7 +446,8 @@ pyinstaller scripts/pyinstaller/servers.spec
       specialties become dynamic `search_type` values; vertical types
       are engine-exclusive. Per-engine settings under
       `apis.search.<name>`; search.web settings declared in
-      `resources/config.schema.json`.
+      `resources/contracts/framework.config.yml` (contracts live in
+      `resources/contracts/` — see `docs/architecture/contracts.md`).
     - `system/` – File ops, clipboard, command runner, URL opener
     - `tools/` – Calculator, report generation
     - `messaging/` – Inbox/email

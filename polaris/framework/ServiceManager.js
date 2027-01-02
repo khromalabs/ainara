@@ -37,7 +37,7 @@ const config = new ConfigManager();
 // SERVICE_PROGRESS (requirements guard heartbeats while pip installs).
 // If nothing reports progress within this window, the boot is hung and
 // the user should see the failure, not a stuck splash screen.
-const SERVICE_START_TIMEOUT_MS = 2 * 60 * 1000;
+const SERVICE_START_TIMEOUT_MS = 10 * 60 * 1000;
 
 class ServiceManager {
     constructor() {

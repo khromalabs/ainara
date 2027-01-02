@@ -295,7 +295,9 @@ class CapabilitiesManager:
             f" {len(self.load_errors)} load errors)."
         )
 
-    def get_capabilities(self, view_mode: str = "llm") -> Dict[str, Dict[str, Any]]:
+    def get_capabilities(
+        self, view_mode: str = "llm", audience: Optional[str] = None
+    ) -> Dict[str, Dict[str, Any]]:
         """
         Get information about all available capabilities.
 
@@ -303,6 +305,14 @@ class CapabilitiesManager:
             view_mode: "llm" (default) for lean output (no schemas, no hidden params),
                        "full" for complete details (schemas, hidden params, schedules).
                        "properties" just listing skills properties
+            audience: optional tier filter (tier audiences doctrine):
+                      "conversation" or "agent". LLM-facing consumers
+                      request their tier; a capability whose declared
+                      audiences exclude it is not served at all — the
+                      advertised menu is the callable menu. None (the
+                      default) serves every non-hidden capability:
+                      internal consumers (scheduler discovery, manager
+                      internals) are never audience-filtered.
         """
         if view_mode == "properties":
             return self.get_config_properties()
@@ -310,6 +320,13 @@ class CapabilitiesManager:
         output_capabilities = {}
         for name, cap_data in self.capabilities.items():
             if cap_data.get("hidden", False):
+                continue
+
+            # Audience axis: only filter when the caller asks for a
+            # tier; a capability without the field (legacy payload)
+            # stays visible to be safe.
+            cap_audiences = cap_data.get("audiences")
+            if audience and cap_audiences and audience not in cap_audiences:
                 continue
 
             is_disabled = cap_data.get("disabled", False)
@@ -529,7 +546,26 @@ class CapabilitiesManager:
             try:
                 # Get view mode from query param, default to 'llm'
                 view_mode = request.args.get("view", "llm")
-                return jsonify(self.get_capabilities(view_mode=view_mode))
+                # Audience tier filter (tier audiences doctrine)
+                audience = request.args.get("audience")
+                if audience is not None and audience not in (
+                    "conversation",
+                    "agent",
+                ):
+                    return (
+                        jsonify(
+                            {
+                                "error": "Invalid audience value; expected"
+                                " 'conversation' or 'agent'"
+                            }
+                        ),
+                        400,
+                    )
+                return jsonify(
+                    self.get_capabilities(
+                        view_mode=view_mode, audience=audience
+                    )
+                )
             except Exception as e:
                 logger.error(
                     "Error generating capabilities list for endpoint"

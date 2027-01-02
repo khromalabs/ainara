@@ -273,7 +273,11 @@ class ChatManager:
             self.capabilities = capabilities
         else:
             fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-            self.capabilities = fetcher.fetch_capabilities()
+            # Conversation tier payload (tier audiences doctrine): the
+            # assistant's roster excludes agent-only skills.
+            self.capabilities = fetcher.fetch_capabilities(
+                audience="conversation"
+            )
 
         # --- Reasoning Level Heuristic ---
         self.reasoning_heuristic_enabled = config.get(
@@ -357,6 +361,7 @@ class ChatManager:
             capabilities=self.capabilities,
             include_conversation_context=True,
             user_profile_provider=lambda: self.user_profile_summary,
+            audience="conversation",
         )
 
         # Deep Recall engine (deliberative memory tier): registered so
@@ -444,6 +449,28 @@ class ChatManager:
             # Lock specifically for buffer operations
             self.notifications_lock = threading.Lock()
             self.notification_in_progress = False
+            # Set when events arrive during an in-flight consolidation;
+            # the running task resubmits itself so no wake is lost.
+            self._notifications_dirty = False
+            # Real-time wake (push end-to-end): a freshly stored
+            # background event consolidates immediately instead of
+            # waiting for the next conversation turn — the pipeline
+            # drives, the conversation doesn't. Replaces the retired
+            # turn-end sweep (chat_completion tail), which left the
+            # silence regime unconsolidated: an event landing while the
+            # user was away slept until they returned and asked, then
+            # arrived one turn late anyway.
+            # Wiring note: pybridge constructs ChatManager before
+            # NotificationManager, so the authoritative hook wiring
+            # happens there right after the manager exists; this
+            # attempt covers any wiring order where it already exists.
+            notification_manager = getattr(
+                self.app, "notification_manager", None
+            )
+            if notification_manager is not None:
+                notification_manager.on_events_stored = (
+                    self._update_notifications_in_background
+                )
 
     def update_llm(self, llm):
         self.llm = llm
@@ -1248,36 +1275,49 @@ class ChatManager:
         self.topic_executor.submit(_background_topic_task)
 
     def _update_notifications_in_background(self):
-        """Trigger background task to update the notifications notification"""
-        # Check if notification is already in progress without locking the buffer
-        if self.notification_in_progress:
-            return
+        """Trigger background consolidation of stored notification events.
 
-        # Check if there are messages to summarize
+        Called in real time by NotificationManager's ``on_events_stored``
+        hook whenever new events land. If a consolidation is already
+        running, only the dirty flag is set: the running task re-checks
+        at its end and resubmits itself, so no wake is ever lost (the
+        pre-dirty-flag early-return could drop one).
+        """
         with self.notifications_lock:
+            self._notifications_dirty = True
+            if self.notification_in_progress:
+                return
             self.notification_in_progress = True
 
         def _background_notification_task():
             try:
-                self.app.notification_manager.consolidate_events()
-                pending_items = (
-                    self.app.notification_manager.get_and_clear_notifications()
-                )
-                _notifications_prompt = ""
-                for item in pending_items:
-                    _notifications_prompt += (
-                        f"- [{item['source']} - {item['timestamp']}]:"
-                        f" {item['summary']}\n"
+                while True:
+                    with self.notifications_lock:
+                        self._notifications_dirty = False
+                    self.app.notification_manager.consolidate_events()
+                    pending_items = (
+                        self.app.notification_manager
+                        .get_and_clear_notifications()
                     )
-                # Safely update the notifications_prompt with the lock
-                with self.notifications_lock:
-                    if _notifications_prompt:
-                        self.notifications_prompt = _notifications_prompt
-                    self.notification_in_progress = False
-                    logger.info(
-                        "Generated new notifications:"
-                        f" {self.notifications_prompt[:50]}..."
-                    )
+                    _notifications_prompt = ""
+                    for item in pending_items:
+                        _notifications_prompt += (
+                            f"- [{item['source']} - {item['timestamp']}]:"
+                            f" {item['summary']}\n"
+                        )
+                    # Safely update the notifications_prompt with the lock
+                    with self.notifications_lock:
+                        if _notifications_prompt:
+                            self.notifications_prompt = _notifications_prompt
+                            logger.info(
+                                "Generated new notifications:"
+                                f" {_notifications_prompt[:50]}..."
+                            )
+                        dirty = self._notifications_dirty
+                        if not dirty:
+                            self.notification_in_progress = False
+                    if not dirty:
+                        break
 
             except Exception as e:
                 logger.error(f"Error in background notification task: {e}")
@@ -3256,6 +3296,19 @@ class ChatManager:
                     processed_answer += chunk
                     continue
 
+                # Message links (reserved 'links' result field):
+                # mechanical artifacts — report files, article URLs —
+                # rendered by Polaris as a clickable links section from
+                # history. Persisted wholesale, never streamed as live
+                # text, never spoken, never model-visible (stripped at
+                # prompt build, same record family as the trace above).
+                if (
+                    isinstance(chunk, str)
+                    and "_orakle_message_links_" in chunk
+                ):
+                    processed_answer += chunk
+                    continue
+
                 processed_answer += chunk
 
                 # Route chunk to the correct buffer based on current parsing mode
@@ -3498,8 +3551,11 @@ class ChatManager:
             if self.summary_enabled:
                 self._update_summary_in_background()
 
-            if self.notifications_enabled:
-                self._update_notifications_in_background()
+            # Notification consolidation no longer triggers here: the
+            # notification manager wakes the consolidator in real time
+            # when events are stored (see ChatManager.__init__ wiring).
+            # The turn-end sweep left the silence regime unconsolidated
+            # and arrived one turn late in the return-after-absence case.
 
             # Trigger background session-topic detection (runs every turn;
             # cheap embedding inference while the user composes the next one)

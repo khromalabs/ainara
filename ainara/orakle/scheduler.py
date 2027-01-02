@@ -185,6 +185,17 @@ class OrakleScheduler:
 
     def _send_result_to_pybridge(self, skill_name, result):
         endpoint = f"{self.pybridge_url}/framework/queue/push"
+        # Unwrap the structured skill envelope ({"success", "result"}):
+        # the notification pipeline treats payload["result"] as THE events
+        # (per-event dicts with an optional 'id' used for dedup). Pushing
+        # the whole envelope double-wraps it: event ids are never seen and
+        # the summarizer receives wrapper noise instead of the event.
+        if (
+            isinstance(result, dict)
+            and "success" in result
+            and "result" in result
+        ):
+            result = result["result"]
         payload = {
             "source": skill_name,
             "type": "scheduled_execution",

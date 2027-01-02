@@ -126,6 +126,41 @@ def _to_pascal(s: str) -> str:
     return "".join(w.capitalize() for w in s.split("_") if w)
 
 
+def _resolve_audiences(
+    instance: Any, parts: tuple, flat: bool
+) -> tuple:
+    """Tier visibility resolution (tier audiences doctrine).
+
+    Reserved category directories (skills/agent/, skills/assistant/)
+    derive the audience — derivation, not parallel truth: the tree
+    announces it, so a directory declaration wins and a contradicting
+    explicit attribute is ignored with a warning. An explicit
+    ``audiences`` attribute on the skill class is honored only on
+    neutral ground; the default is both tiers.
+    """
+    declared = getattr(instance, "audiences", None)
+    category = (
+        parts[0] if (not flat and len(parts) == 2) else None
+    )
+    if category == "agent":
+        derived = ("agent",)
+    elif category == "assistant":
+        derived = ("conversation",)
+    elif declared:
+        return tuple(declared)
+    else:
+        return ("conversation", "agent")
+    if declared and tuple(declared) != derived:
+        logger.warning(
+            "Skill in reserved category '%s/' declares audiences=%s;"
+            " the directory derivation wins (%s).",
+            category,
+            tuple(declared),
+            derived,
+        )
+    return derived
+
+
 def _generate_json_schema(type_hint: Any) -> Dict[str, Any]:
     """Generate a JSON Schema from a Python type hint."""
     origin = get_origin(type_hint)
@@ -239,6 +274,7 @@ def _get_method_details(
             args = get_args(param_type_hint)
             actual_type = param_type_hint
             is_hidden = False
+            is_verbatim = False
 
             if origin is Annotated and len(args) >= 2:
                 actual_type = args[0]
@@ -253,6 +289,16 @@ def _get_method_details(
                 # Check for "hidden" flag in Annotated args
                 if "hidden" in args[1:]:
                     is_hidden = True
+
+                # Check for "verbatim" flag in Annotated args: the
+                # parameter carries large mechanical payloads (e.g. a
+                # full plan YAML draft) that must cross from the caller's
+                # tag content to execution WITHOUT the selection LLM
+                # re-typing them. The middleware extracts such values
+                # mechanically from a fenced block (see
+                # OrakleMiddleware._apply_verbatim_params).
+                if "verbatim" in args[1:]:
+                    is_verbatim = True
 
             # Generate JSON Schema for the type
             json_schema = _generate_json_schema(actual_type)
@@ -275,6 +321,7 @@ def _get_method_details(
                 "required": param.default is param.empty,
                 "description": param_desc,
                 "hidden": is_hidden,
+                "verbatim": is_verbatim,
                 "schema": json_schema,
             }
     except Exception as e:
@@ -658,6 +705,9 @@ class BasePythonSkillProvider(CapabilityProvider):
                                     getattr(
                                         instance, "hiddenCapability", False
                                     ),
+                                ),
+                                "audiences": _resolve_audiences(
+                                    instance, parts, flat
                                 ),
                                 "run_info": meta.get(
                                     "run_info",

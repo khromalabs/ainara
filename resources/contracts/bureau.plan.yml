@@ -1,0 +1,230 @@
+# =============================================================================
+# Conductor plan format contract (see docs/architecture/contracts.md).
+#
+# Declarative format truth for Conductor plans. The owning code is
+# ainara/bureau/plan_schema.py: it loads this file, injects code-derived
+# facts at the documented `{builtin_static_roots}` token (never restated
+# here), projects the LLM-facing manual and enforces the draft-time
+# structural checks. Honesty mechanism: the `example` plan round-trips
+# through the real Plan parser in scripts/test_plan_schema.py — if this
+# contract and the parser ever disagree, that test fails.
+# =============================================================================
+contract_version: '1'
+owner: bureau
+
+artifact: conductor_plan
+syntax: >-
+  YAML single document; top-level mapping. Plan identity is the .yaml
+  filename stem. Unknown top-level or step keys are silently ignored by
+  the parser.
+
+top_level:
+  steps:
+    required: true
+    type: mapping of step_name -> step definition
+    desc: >-
+      The DAG. Step names must be simple identifiers (letters, digits,
+      underscores) — they are referenced by bindings and gates.
+  on_failure:
+    required: false
+    type: str
+    default: notify
+    desc: >-
+      'notify' sends a failure notification; ANY other value suppresses it.
+  max_parallel:
+    required: false
+    type: int
+    default: 4
+    desc: Maximum steps running simultaneously.
+  scratchpad_max_chars:
+    required: false
+    type: int
+    default: 10000
+    desc: >-
+      Per-step result size cap. TOP-LEVEL ONLY — a value under 'defaults'
+      is ignored.
+  language:
+    required: false
+    type: str
+    default: en
+    desc: Seeds {{$language}} and the agent steps' user context.
+  defaults:
+    required: false
+    type: mapping
+    fields: [max_turns, execution_timeout]
+    desc: >-
+      Step defaults. ONLY these two keys are consumed; anything else under
+      'defaults' is ignored.
+  variables:
+    required: false
+    type: mapping name -> scalar (str/int/float/bool)
+    desc: >-
+      Static bindings referenced as {{$name}} or {{$name.path}}. No
+      {{$...}} chains inside values. Names must be simple identifiers and
+      must not collide with config_aliases names.
+  config_aliases:
+    required: false
+    type: mapping name -> config path
+    desc: >-
+      Live skill properties resolved from platform config at run start.
+      The target is a RAW config path WITHOUT a leading '$' (e.g.
+      skills.nexus.vendor.app.key). An unresolvable path aborts the run
+      before any step executes.
+  avoid_report_if:
+    required: false
+    type: str
+    desc: >-
+      Dotted path into a step result (optional 'not ' prefix). Evaluated
+      ONLY on success; truthy suppresses the forensic report. NOT
+      validated at load time — an invalid path degrades to generating the
+      report anyway.
+
+step_common:
+  depends_on:
+    required: false
+    type: list of step names
+    default: []
+    desc: >-
+      DAG edges. The step waits for all of them. Referenced steps must
+      exist; cycles are rejected.
+  execution_timeout:
+    required: false
+    type: int (seconds)
+    default: 300
+    desc: Per-step execution bound.
+  avoid_step_if:
+    required: false
+    type: str or list of str
+    desc: >-
+      Skip gate: dotted path into ANOTHER step's result
+      ('<step>.<field>.<path>', optional 'not ' prefix). If ANY resolved
+      value is truthy, the step is skipped. The referenced step must be in
+      this step's dependency chain.
+
+step_types:
+  agent:
+    required_fields: [type, goal]
+    goal:
+      type: str
+      desc: >-
+        Instruction for the LLM step. May use static and dynamic
+        references.
+    blueprint:
+      required: false
+      type: mapping
+      fields:
+        name: display name
+        system_message: agent persona; may use references
+        allowed_skills: >-
+          list of capability ids this step may use; absent/'*' = all,
+          [] = none
+        llm_providers: provider failover order; empty/absent = plan default
+    max_turns:
+      required: false
+      type: int
+      default: 20
+      desc: Agent conversation-turn bound.
+  skill:
+    required_fields: [type, skill]
+    skill:
+      type: capability id
+      desc: >-
+        Must exist in the live capability roster (checked at validate
+        time).
+    params:
+      required: false
+      type: mapping
+      desc: >-
+        Capability arguments; scanned recursively for references. See the
+        capability's own annotations for the accepted parameters.
+
+bindings:
+  static:
+    syntax: '{{$name.path.to.key}}'
+    desc: >-
+      Resolved ONCE at run start. Root must be: a 'variables' name, a
+      'config_aliases' name, a built-in root ({builtin_static_roots}), or
+      'skills' (full config path). Unknown roots are rejected at load
+      time.
+    scan_targets: >-
+      agent goals, agent blueprint system_message, skill params
+      (recursive).
+  dynamic:
+    syntax: '{{step_name.field.path}}'
+    desc: >-
+      Path into another step's stored result, resolved at execution time.
+      Root must be an existing step AND in the referencing step's
+      dependency chain; at least one field after the step name is
+      required. Built-in values (date/time/language) use the STATIC
+      syntax instead.
+    scan_targets: same as static.
+
+includes:
+  directive: '!include <target>  (own line, resolved before YAML parsing)'
+  relative: >-
+    Resolved against the plan file's directory; multi-pass (an include may
+    contain includes), depth-capped at 10.
+  nexus_app: >-
+    '@vendor.bundle/relative/path' splices a file from an installed or
+    dev-registered Nexus app bundle.
+  pattern: >-
+    Companion .inc files let a plan template keep user personalization
+    separate from updatable template bodies.
+
+# The authoritative contract sample, round-tripped through the real parser
+# by scripts/test_plan_schema.py.
+example: |
+  # ======================================================================
+  # EXAMPLE — Conductor plan format (authoritative contract sample).
+  # The plan's identity is its .yaml filename stem. Step names must be
+  # simple identifiers (they are referenced by bindings and gates).
+  # ======================================================================
+  on_failure: notify            # on plan failure; any other value suppresses the notification
+  max_parallel: 3               # steps that may run simultaneously
+  scratchpad_max_chars: 20000   # TOP-LEVEL ONLY — never read from 'defaults'
+  language: en                  # seeds {{$language}} and agent user_context
+
+  defaults:                     # ONLY max_turns and execution_timeout are consumed
+    max_turns: 15
+    execution_timeout: 600
+
+  variables:                    # scalars only (str/int/float/bool); no {{$...}} chains
+    city: Madrid
+
+  config_aliases:               # raw config paths, WITHOUT a leading '$'
+    temperature_units: skills.orakle.weather.units
+
+  steps:
+    fetch_weather:
+      type: skill
+      skill: weather            # capability id; existence checked at validate time
+      params:
+        location: "{{$city}}"
+        units: "{{$temperature_units}}"
+      execution_timeout: 120    # per-step override of the default
+
+    summarize:
+      type: agent
+      goal: >
+        Write a short morning briefing for {{$city}} on {{$current_date}},
+        in {{$language}}. Use ONLY the forecast data below.
+        Forecast: {{fetch_weather.response.forecast}}
+      blueprint:
+        name: "Morning Briefing Writer"
+        system_message: >
+          You are a concise briefing writer. Never invent numbers.
+        allowed_skills: []      # capability ids this step may use; [] = no tools
+        llm_providers: ["gemini/gemini-3.8-flash"]   # failover order; empty/absent = plan default
+      max_turns: 8
+      depends_on: [fetch_weather]
+
+    save_briefing:
+      type: skill
+      skill: system_filewrite
+      params:
+        path: "~/briefings/{{$current_date}}.md"
+        content: "{{summarize.response.briefing}}"
+      depends_on: [summarize]
+      avoid_step_if: "fetch_weather.response.service_unavailable"  # truthy path -> step skipped
+
+  avoid_report_if: "save_briefing.response.suppress_report"  # success only; suppresses the forensic report

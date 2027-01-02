@@ -30,7 +30,6 @@ import time
 from pathlib import Path
 # import traceback
 import yaml
-import json
 import platform
 from jsonschema import Draft7Validator
 from typing import List, Optional
@@ -388,19 +387,23 @@ class ConfigManager:
         return None
 
     def _get_config_schema_path(self):
-        """Get the path to the configuration schema"""
+        """Get the path to the configuration schema contract.
+
+        Declarative contract artifact: resources/contracts/
+        framework.config.yml (see docs/architecture/contracts.md).
+        """
         if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-            path = Path(sys._MEIPASS + "/resources/config.schema.json")
+            path = Path(sys._MEIPASS + "/resources/contracts/framework.config.yml")
             if path.exists():
                 return path
 
         possible_paths = [
-            Path("resources/config.schema.json"),  # Project root
-            Path("../resources/config.schema.json"),  # Project root
+            Path("resources/contracts/framework.config.yml"),
+            Path("../resources/contracts/framework.config.yml"),
             Path(__file__).parent.parent
-            / "resources/config.schema.json",  # Relative to this file
+            / "resources/contracts/framework.config.yml",
             Path(
-                "/usr/share/ainara/config.schema.json"
+                "/usr/share/ainara/framework.config.yml"
             ),  # System-wide installation
         ]
 
@@ -473,7 +476,7 @@ class ConfigManager:
                         self.config = user_config
                     else:
                         with open(schema_path) as f:
-                            schema = json.load(f)
+                            schema = yaml.safe_load(f)
                         validator = Draft7Validator(schema)
                         errors = sorted(
                             validator.iter_errors(user_config),

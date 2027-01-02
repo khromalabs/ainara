@@ -34,8 +34,9 @@ itself remains deterministic.
 
 It is a TRIGGER, not an executor: the DAG runs asynchronously in Bureau's own
 process, outside every Orakle timebox. The skill returns a receipt (run id).
-Closure is both pull (`status` for per-plan state, plus Bureau's forensic
-report files under <logging.directory>/bureau/reports/) and push: the skill
+Closure is both pull (`status` for per-plan state, `report` for the
+full forensic report content of a run — the node-by-node record; the
+response carries the exact file path) and push: the skill
 schedules itself (default_schedule) to poll Bureau's status every minute and
 reports terminal plan states (completed/failed/stopped) through the regular
 scheduler → PyBridge notification pipeline, so a finished run reaches the
@@ -45,15 +46,25 @@ a NEW run starts) against a persisted map, so each run notifies exactly once
 and idle polls are silent (empty result → discarded by the notification
 manager). Gated by bureau.plan_runner.notify: always | failure | never.
 
-Some plans have real-world side effects, so running is OFF by default: a plan
-must be named in `bureau.plan_runner.allowed_plans` before it can be triggered.
-An unset allowlist refuses everything and says so; `list` and `status` stay
-available, and with an empty allowlist the matcher is steered to advertise
-only the observe surface (see __init__).
+Failure modes worth explicit framing: a 409 conflict is the interlock
+working, not an error (the plan is already running or was blocked by
+`avoid_if` — do not retry immediately), and a timeout is INDETERMINATE —
+the trigger may still have started the run, so check `status` before
+retrying; a blind retry could run the plan twice.
+
+Consent model — two surfaces, both user-owned, no allowlist: a
+conversation-triggered run consents by the request itself (the user asks,
+the skill runs it — the same doctrine as every other skill and the
+skillbuilder flow). Standing, unattended autonomy is a separate, explicit
+act: enrolling a plan in scheduler.yaml's 'plans' section (cron + enabled).
+There is deliberately nothing in between to authorize, so there is nothing
+the system could self-authorize and nothing to get stuck on.
 """
 
+import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -62,23 +73,44 @@ import requests
 from ainara.framework.config import config, get_data_dir
 from ainara.framework.skill import Skill
 
+# Same guard agent_plans.save applies: a plan name can never carry a
+# path component, so file access refuses traversal by construction.
+PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Run ids are uuid4 prefixes — strictly bounded so a crafted run_id can
+# never carry URL or path metacharacters.
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
-class SystemConductor(Skill):
-    """Trigger and inspect Ainara Conductor plans via the Bureau API."""
+
+class AssistantPlanConductor(Skill):
+    """Trigger and inspect Ainara Conductor plans via the Bureau API.
+
+    Assistant-tier by audience (skills/assistant/): launching a plan is a
+    user-proxy act — one explicit, user-conscious trigger — so plan
+    orchestration is never reachable from agents or plan steps (the
+    tier audiences doctrine); the deterministic launch paths outside the
+    conversation are scheduler crons. Observation (list/status/read) is
+    read-only and always available. Surfaces and their objects do not
+    overlap: 'status' and 'cancel' here act on plan RUNS (runtime
+    objects); authoring a plan is a separate surface (the
+    assistant_plan_builder skill), whose own 'status'/'cancel' act on
+    the background authoring session, never on plan runs.
+    """
 
     matcher_info = (
         "Use this skill to RUN a named Ainara automation plan (Conductor plan)"
-        " on demand, to CANCEL one that is currently running, or to list"
-        " which plans exist and which are runnable. This is how"
+        " on demand, to CANCEL one that is currently running, to list"
+        " which plans exist, or to SHOW what a plan"
+        " contains (its raw YAML). This is how"
         " a multi-step routine is executed as a whole rather than by calling its"
         " individual skills one at a time — it preserves the plan's step order and"
         " its safety gates. Keywords: run plan, run the routine, trigger"
-        " automation, cancel plan, stop plan, conductor plan, list plans."
+        " automation, cancel plan, stop plan, conductor plan, list plans,"
+        " what does the plan do, show plan contents."
     )
 
     def __init__(self):
         super().__init__()
-        self.name = "conductor"
+        self.name = "plan_conductor"
         self.logger = logging.getLogger(__name__)
         self.base_url = config.get(
             "apis.bureau.url", "http://127.0.0.1:8010"
@@ -97,50 +129,54 @@ class SystemConductor(Skill):
         )
         self._watch_state: Dict[str, Any] = {}
         self._watch_loaded = False
-        # Routing honesty: with an empty allowlist this skill cannot run
-        # anything — it is an observe-only surface. Steer the matcher to
-        # advertise exactly that instead of a capability whose `run`
-        # always refuses (instance attribute shadows the class default).
-        if not self._allowed():
-            self.matcher_info = (
-                "Use this skill to LIST the Ainara automation plans"
-                " (Conductor plans) that exist, or to CHECK their run status"
-                " (idle/running/failed and the last run's result). Triggering"
-                " a plan from a conversation is disabled until plans are"
-                " configured in bureau.plan_runner.allowed_plans. Keywords:"
-                " list plans, plan status, automation status, conductor."
-            )
 
     # ------------------------------------------------------------------
-    def _allowed(self) -> List[str]:
-        """Plans this skill may trigger. Empty = refuse everything.
+    def _plans_dir(self) -> Optional[Path]:
+        """The plans directory, derived from the loaded config file — the
+        same derivation Bureau's Conductor and agent_plans use, so
+        AINARA_CONFIG redirects all of them consistently."""
+        if not config.config_file_path:
+            return None
+        return Path(config.config_file_path).parent / "bureau"
 
-        Deny-by-default on purpose. Some plans act on the outside world, so the operator
-        opts each one in by name rather than the model being able to reach anything
-        the Conductor happens to have loaded.
-        """
-        raw = config.get("bureau.plan_runner.allowed_plans", []) or []
-        return [str(p) for p in raw]
-
-    def _refusal(self, plan: str) -> Dict[str, Any]:
-        allowed = self._allowed()
-        if not allowed:
+    def _read_plan(self, name: str) -> Dict[str, Any]:
+        """One plan's raw YAML — what the plan actually does. Reads the
+        plan file directly: the disk is the source of truth Bureau
+        reloads from after every save."""
+        plans_dir = self._plans_dir()
+        if plans_dir is None:
             return {
-                "ran": False,
-                "refused": "plan_runner_not_configured",
-                "detail": (
-                    "No plans are allowed to be triggered this way. Add them to"
-                    " bureau.plan_runner.allowed_plans in ainara.yaml. Until"
-                    " then this skill can only 'list' and 'status'."
-                ),
+                "success": False,
+                "error": "Cannot locate the plans directory (no config file"
+                " path set).",
+            }
+        target = plans_dir / f"{name}.yaml"
+        if not target.exists():
+            return {
+                "success": True,
+                "result": {
+                    "found": False,
+                    "message": (
+                        f"No plan file at {target}. Use action='list' to see"
+                        " existing plans."
+                    ),
+                },
+            }
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            return {
+                "success": False,
+                "error": f"Could not read plan file {target}: {e}",
             }
         return {
-            "ran": False,
-            "refused": "plan_not_allowed",
-            "detail": (
-                f"'{plan}' is not in bureau.plan_runner.allowed_plans."
-                f" Allowed: {', '.join(allowed)}."
-            ),
+            "success": True,
+            "result": {
+                "found": True,
+                "name": name,
+                "path": str(target),
+                "raw_yaml": text,
+            },
         }
 
     def _get(self, path: str):
@@ -170,18 +206,27 @@ class SystemConductor(Skill):
             # framework-facing surface invoked by the scheduler directly, and
             # the scheduler never reads annotations. Advertising "poll" here
             # would only invite the model to route conversations to it.
-            Literal["run", "list", "status", "cancel"],
-            "'list' the Conductor's plans and which are allowed to be triggered"
-            " (read-only, always available); 'status' shows each plan's run"
+            Literal["run", "list", "status", "cancel", "read", "report"],
+            "'list' the Conductor's plans (read-only, always available);"
+            " 'status' shows each plan's run"
             " state (idle/running/failed), last run and last failure"
+            " (read-only, always available); 'report' returns the FULL"
+            " forensic report of the plan's last (or given) run — the"
+            " node-by-node record of what actually happened, with the"
+            " exact report file path (read-only, always available);"
+            " 'read' returns one plan's raw YAML — the plan DEFINITION,"
+            " what the plan does, not what a run produced"
             " (read-only, always available); 'run' triggers one by name;"
-            " 'cancel' stops a currently running plan (same allowlist as"
-            " 'run').",
+            " 'cancel' stops a currently running plan.",
         ] = "list",
         plan: Annotated[
             Optional[str],
-            "Plan name to run, as shown by 'list'. Must be listed in"
-            " bureau.plan_runner.allowed_plans.",
+            "Plan name to run, as shown by 'list'.",
+        ] = None,
+        run_id: Annotated[
+            Optional[str],
+            "Run id (as shown by 'status' or a completion receipt) for"
+            " action='report'; omit for the plan's last run.",
         ] = None,
         variables: Annotated[
             Optional[Dict[str, Any]],
@@ -200,16 +245,86 @@ class SystemConductor(Skill):
             # Literal above — see the note there and the module docstring.
             return self._poll()
 
+        if action == "read":
+            # Read-only observation (same tier as list/status). The user
+            # asks what a plan does; the YAML is the honest answer.
+            if not plan:
+                return {
+                    "success": False,
+                    "error": "action='read' needs a plan name. Use"
+                             " action='list' to see existing plans.",
+                }
+            if not PLAN_NAME_RE.match(plan):
+                return {
+                    "success": False,
+                    "error": (
+                        "'plan' must be a snake_case identifier (letters,"
+                        " digits, underscores) matching an existing plan"
+                        " file."
+                    ),
+                }
+            return await asyncio.to_thread(self._read_plan, plan)
+
+        if action == "report":
+            # Read-only observation. The forensic report is Bureau's
+            # machinery — the skill triggers Bureau's report endpoint
+            # (trigger, never replicate): resolution, fail-closed
+            # semantics and file access live there.
+            if not plan:
+                return {
+                    "success": False,
+                    "error": "action='report' needs a plan name. Use"
+                             " action='list' to see existing plans.",
+                }
+            if not PLAN_NAME_RE.match(plan):
+                return {
+                    "success": False,
+                    "error": (
+                        "'plan' must be a snake_case identifier (letters,"
+                        " digits, underscores) matching an existing plan"
+                        " file."
+                    ),
+                }
+            if run_id and not RUN_ID_RE.match(run_id):
+                return {
+                    "success": False,
+                    "error": "'run_id' must be a run id as shown by"
+                             " 'status' or a completion receipt.",
+                }
+            query = f"?run={run_id}" if run_id else ""
+            rep = self._get(
+                f"/v1/conductor/plans/{plan}/report{query}"
+            )
+            if isinstance(rep, dict) and rep.get("error"):
+                return {"success": False, "error": rep["error"]}
+            return {
+                "success": True,
+                # Reserved field: the framework renders these as a
+                # clickable links section in the chat history — the
+                # report stays one click away forever, never spoken,
+                # never model-worded.
+                "links": [rep.get("path")] if rep.get("path") else [],
+                "result": {
+                    "plan": plan,
+                    "run_id": rep.get("run_id"),
+                    # The exact file path: the assistant can name the
+                    # artifact and re-open it later (system_fileread).
+                    "report_path": rep.get("path"),
+                    "report": rep.get("report"),
+                },
+            }
+
         if action == "list":
             plans = self._get("/v1/conductor/plans")
             if isinstance(plans, dict) and plans.get("error"):
                 return plans
             return {
                 "plans": plans,
-                "allowed_to_run": self._allowed(),
                 "note": (
-                    "Only plans in 'allowed_to_run' can be triggered from a"
-                    " conversation; the rest are CLI/cron only."
+                    "Any plan can be run on request from the conversation"
+                    " ('run'); standing, unattended launches are enrolled"
+                    " per plan in scheduler.yaml's 'plans' section"
+                    " (cron + enabled)."
                 ),
             }
 
@@ -217,16 +332,18 @@ class SystemConductor(Skill):
             status = self._get("/v1/conductor/status")
             if isinstance(status, dict) and status.get("error"):
                 return status
-            # Mechanical pass-through of Bureau-computed state facts, plus
-            # the allowlist so runnable plans need no inference.
+            # Mechanical pass-through of Bureau-computed state facts.
             return {
                 "status": status,
-                "allowed_to_run": self._allowed(),
                 "note": (
                     "state is per plan: idle | running | failed | stopped."
                     " last_failure names the step and reason when the last"
-                    " run failed. Full run detail is written to Bureau's"
-                    " forensic reports (<logging.directory>/bureau/reports/)."
+                    " run failed. last_report_path names the exact forensic"
+                    " report file of the last run (None when suppressed by"
+                    " avoid_report_if or generation failed); action='report'"
+                    " returns its content. Full run detail is written to"
+                    " Bureau's forensic reports"
+                    " (<logging.directory>/bureau/reports/)."
                 ),
             }
 
@@ -237,8 +354,6 @@ class SystemConductor(Skill):
                     "error": "action='cancel' needs a plan name. Use"
                              " action='status' to see what is running.",
                 }
-            if plan not in self._allowed():
-                return self._refusal(plan)
             url = f"{self.base_url}/v1/conductor/plans/{plan}/cancel"
             try:
                 r = requests.post(url, timeout=self.timeout)
@@ -296,8 +411,6 @@ class SystemConductor(Skill):
         if not plan:
             return {"ran": False, "error": "action='run' needs a plan name."
                                            " Use action='list' to see them."}
-        if plan not in self._allowed():
-            return self._refusal(plan)
 
         body: Dict[str, Any] = {}
         if variables:
@@ -380,6 +493,34 @@ class SystemConductor(Skill):
                 f"Failed to persist conductor watch state: {e}"
             )
 
+    @staticmethod
+    def _event_facts(st: Dict[str, Any]) -> List[str]:
+        """Mechanical facts for the notification footer (reserved event
+        field ``facts`` — see notifications.py). The framework appends
+        these verbatim after the summarize call, so the run digest pill
+        and the exact forensic report path survive regardless of how
+        the model words its summary."""
+        facts: List[str] = []
+        digest = []
+        if st.get("last_steps_total"):
+            digest.append(
+                f"{st.get('last_steps_ok')}/{st.get('last_steps_total')}"
+                " steps"
+            )
+        if st.get("last_duration_seconds") is not None:
+            digest.append(f"{st.get('last_duration_seconds')}s")
+        if digest:
+            # The run id makes 'read the report of run X' precisely
+            # addressable (the report action takes it as run_id).
+            prefix = (
+                f"run {st['last_run_id']}: "
+                if st.get("last_run_id") else "run: "
+            )
+            facts.append(prefix + ", ".join(digest))
+        if st.get("last_report_path"):
+            facts.append("report: " + str(st["last_report_path"]))
+        return facts
+
     def _poll(self) -> Dict[str, Any]:
         """One scheduled poll: report unseen terminal plan states.
 
@@ -426,6 +567,20 @@ class SystemConductor(Skill):
                 "result": st.get("last_result"),
                 "run_started": last_run,
                 "failure": st.get("last_failure"),
+                # Mechanical run digest (Bureau-computed, pass-through):
+                # the substance that lets a completion survive the
+                # notification pipeline's relevance filter.
+                "steps_ok": st.get("last_steps_ok"),
+                "steps_total": st.get("last_steps_total"),
+                "duration_seconds": st.get("last_duration_seconds"),
+                # Exact forensic report file for THIS run (Bureau-computed;
+                # None when suppressed by avoid_report_if or generation
+                # failed). A mechanical fact: the notification can name
+                # the file, the live chat can ask to read it.
+                "report_path": st.get("last_report_path"),
+                # Reserved mechanical facts (framework-composed into the
+                # notification footer, never LLM-dependent).
+                "facts": self._event_facts(st),
             })
 
         if seen_terminal:

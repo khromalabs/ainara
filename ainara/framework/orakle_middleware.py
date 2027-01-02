@@ -153,6 +153,15 @@ _FUZZY_ORAKLE_RE = re.compile(
 # with the next token — keep it buffered meanwhile.
 _BARE_TRAILING_ORAKLE_RE = re.compile(r"(?:^|[^a-z0-9_-])orakle$")
 
+# Fenced code blocks in orakle tag content: the mechanical carrier for
+# VERBATIM parameters (payload-declared values that must cross from the
+# caller's content to execution without the selection LLM re-typing
+# them). Group 1: optional info string (may name the target parameter);
+# group 2: block body.
+_FENCED_BLOCK_RE = re.compile(
+    r"```([A-Za-z0-9_-]*)[^\n]*\n(.*?)```", re.DOTALL
+)
+
 # Static fallback for the C1 offload size trigger (issue #37): used only
 # when no context window can be resolved (the ratio-based derivation is
 # unavailable). Matches the pre-derivation default so the protective
@@ -470,17 +479,22 @@ class OrakleCapabilityFetcher:
         self.orakle_servers = orakle_servers
         self._config_properties_cache = None
 
-    def fetch_once(self) -> List[dict]:
+    def fetch_once(self, audience: str = None) -> List[dict]:
         """Single non-blocking pass over the configured servers.
 
         Returns the first non-empty capability list found, or [] —
         no sleeps, no retries. Callers that need patience wrap this
         in their own retry policy (see fetch_capabilities).
+
+        ``audience`` requests a tier-scoped payload (tier audiences
+        proposal): "conversation" or "agent". None fetches every
+        non-hidden capability.
         """
+        params = {"audience": audience} if audience else None
         for server in self.orakle_servers:
             try:
                 response = requests.get(
-                    f"{server}/capabilities", timeout=2
+                    f"{server}/capabilities", params=params, timeout=2
                 )
                 if response.status_code == 200:
                     raw_capabilities = response.json()
@@ -501,7 +515,10 @@ class OrakleCapabilityFetcher:
         return []
 
     def fetch_capabilities(
-        self, max_attempts: int = 10, delay: float = 2.0
+        self,
+        max_attempts: int = 10,
+        delay: float = 2.0,
+        audience: str = None,
     ) -> List[dict]:
         """Query Orakle servers for capabilities, retrying until found.
 
@@ -509,10 +526,12 @@ class OrakleCapabilityFetcher:
         seconds between them (~20s by default). Startup callers that
         must not stall on a slow Orakle use fetch_once() plus a
         background recovery strategy instead.
+
+        ``audience`` requests a tier-scoped payload (see fetch_once).
         """
         attempts = 0
         while True:
-            capabilities = self.fetch_once()
+            capabilities = self.fetch_once(audience=audience)
             if capabilities:
                 return capabilities
             attempts += 1
@@ -662,6 +681,17 @@ def format_skill_block(
             f"- {param_name} ({param_type}, {param_required}):"
             f" {param_desc}"
         )
+        if param_info.get("verbatim", False):
+            # Payload-declared verbatim parameter: the middleware extracts
+            # this value MECHANICALLY from a fenced block in the tag
+            # content, bypassing the selection LLM's parameter filling.
+            # The instruction rides on the payload so it can never drift
+            # from the flag.
+            block += (
+                " VERBATIM: pass the complete value in ONE fenced code"
+                " block (```...```) in the tag content — do NOT copy it"
+                " into parameters; it is extracted mechanically."
+            )
         if not param_info.get("required", False):
             block += f" Default: {param_default}"
         block += "\n"
@@ -701,6 +731,7 @@ class OrakleMiddleware:
         config_manager: Optional[ConfigManager] = None,
         include_conversation_context: bool = False,
         user_profile_provider: Optional[Callable[[], Optional[str]]] = None,
+        audience: Optional[str] = None,
     ):
         """
         Initialize the OrakleMiddleware.
@@ -721,12 +752,21 @@ class OrakleMiddleware:
                 callable returning the narrative user profile summary
                 (framework-computed fact, kept fresh via the getter).
                 None or falsy return → block omitted, fail-open.
+            audience: Tier identity for LLM-facing payload fetches
+                (tier audiences doctrine) — "conversation" or "agent".
+                Governs both the degraded-start fetch and the background
+                roster refresh, so a tier never silently widens. None
+                keeps the unfiltered payload (internal consumers).
         """
         self.llm = llm
         self.orakle_servers = orakle_servers
         self.system_message = system_message or ""
         self.include_conversation_context = include_conversation_context
         self.user_profile_provider = user_profile_provider
+        # Tier identity for LLM-facing payload fetches (tier audiences
+        # proposal). Governs the degraded-start fetch and the roster
+        # refresh so a tier never silently widens to the full payload.
+        self.audience = audience
         self.template_manager = TemplateManager()
         self.config_manager = config_manager or ConfigManager()
         self.current_language = None
@@ -974,7 +1014,9 @@ class OrakleMiddleware:
             degraded_start = False
         else:
             fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-            self.capabilities = fetcher.fetch_once()
+            self.capabilities = fetcher.fetch_once(
+                audience=self.audience
+            )
             degraded_start = bool(
                 not self.capabilities and self.orakle_servers
             )
@@ -1081,7 +1123,7 @@ class OrakleMiddleware:
         Returns True if the roster was refreshed.
         """
         fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-        fetched = fetcher.fetch_once()
+        fetched = fetcher.fetch_once(audience=self.audience)
         if not fetched:
             logger.warning(
                 "Capability refresh: Orakle returned no roster; keeping"
@@ -2511,6 +2553,14 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         # Get skill info to check its type
         skill_info = self._get_skill_info(selected_skill_id)
 
+        # VERBATIM parameters: payload-declared values (e.g. a full plan
+        # YAML draft) are extracted mechanically from fenced blocks in
+        # the tag content, overriding whatever the selection LLM filled —
+        # the selection layer never re-types large artifacts (the
+        # lossless channel, plan-builder proposal §3.6). Both the chat
+        # and the agent paths flow through here.
+        self._apply_verbatim_params(skill_info, parameters, orakle_data)
+
         # Execute the selected skill with parameters
         result = self.execute_orakle_command(
             selected_skill_id, parameters, chat_history
@@ -2620,6 +2670,26 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
                         "data": target,
                         "instance_key": target.get("instance_key"),
                     }
+
+            # Reserved result field 'links': skills declare artifacts
+            # (forensic report files, article URLs) mechanically — the
+            # same ownership split as the notification pipeline's facts
+            # footer. The marker chunk persists in the transcript
+            # (Polaris renders it as a clickable links section, one
+            # click away forever) but is NEVER model-worded, never
+            # spoken and never model-visible: the field is stripped
+            # from the payload before the interpretation pass, so the
+            # model only words the substance and the trail keeps the
+            # exact values. Absence is the only format the model cannot
+            # imitate (strip_command_trace_records).
+            links_chunk = self._extract_message_links(result)
+            if links_chunk is not None:
+                result = links_chunk[1]
+                if links_chunk[0]:
+                    marker = "\n_orakle_message_links_|" + "|".join(
+                        link.replace("|", "%7C") for link in links_chunk[0]
+                    ) + "\n"
+                    yield marker
 
             if (
                 skill_info
@@ -3510,6 +3580,66 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
             return analysis, json.dumps(parsed)
         except (TypeError, ValueError):
             return analysis, result
+
+    def _apply_verbatim_params(
+        self,
+        skill_info: dict,
+        parameters: dict,
+        orakle_data: Optional[str],
+    ) -> None:
+        """Extract VERBATIM parameter values mechanically from fenced
+        blocks in the tag content.
+
+        A payload-declared verbatim parameter (Annotated flag 'verbatim',
+        e.g. agent_plans' yaml_text) carries a large mechanical payload
+        that must reach execution byte-exact. Re-typing it through the
+        selection LLM is a lossy, slow, JSON-escaping-prone hop — the
+        parser/protocol failure class in artifact form. Instead: fenced
+        code blocks in the tag content are the mechanical carrier.
+
+        Block selection, deterministic:
+        1. a block whose info string names the parameter (```yaml_text ...
+           ```) wins;
+        2. otherwise, with exactly one block and one verbatim param,
+           that block;
+        3. otherwise the LAST block (artifact-last convention).
+
+        Fail-open to the selection-filled value when no block is found:
+        the artifact gates downstream (plan validation) catch a mangled
+        copy anyway, and chat-path callers never learned the contract.
+        """
+        if not orakle_data:
+            return
+        run_info = skill_info.get("run_info", {})
+        params_meta = run_info.get("parameters") or {}
+        verbatim_names = [
+            name
+            for name, meta in params_meta.items()
+            if isinstance(meta, dict) and meta.get("verbatim")
+        ]
+        if not verbatim_names:
+            return
+        blocks = _FENCED_BLOCK_RE.findall(orakle_data)
+        if not blocks:
+            return
+        by_tag = {tag: body for tag, body in blocks if tag}
+        for name in verbatim_names:
+            if name in by_tag:
+                body = by_tag[name]
+            elif len(blocks) == 1 and len(verbatim_names) == 1:
+                body = blocks[0][1]
+            else:
+                body = blocks[-1][1]
+            # One trailing newline of the fenced block is formatting,
+            # not content.
+            parameters[name] = body.rstrip("\n")
+            logger.info(
+                "ORAKLE verbatim param '%s' extracted mechanically from"
+                " tag content (%d chars, %d block(s) available).",
+                name,
+                len(body),
+                len(blocks),
+            )
 
     def _get_skill_info(self, skill_id: str) -> dict:
         """
@@ -4926,6 +5056,53 @@ IMPORTANT: If multiple skills seem equally relevant for the user's intent, alway
         trail identity: payload-hash keyed like the offload digest.
         """
         return cls._offload_trail_chunk(analysis, analysis)
+
+    _MESSAGE_LINKS_MAX = 20
+
+    @staticmethod
+    def _extract_message_links(result):
+        """Pull the reserved ``links`` field out of a skill result.
+
+        Accepts the raw result (str JSON or dict); unwraps the /run
+        envelope (``{"result": <return>}``) and takes ``links`` from
+        the skill return's top level — the same seat as ``_surface``.
+        Only non-empty strings survive; bounded by _MESSAGE_LINKS_MAX
+        to keep one turn from minting an unbounded link list.
+
+        Returns ``(links, result_json)`` — the extracted links (ordered,
+        possibly empty) and the result re-serialized with the field
+        stripped so it never reaches the interpretation pass — or
+        ``None`` when the result is not JSON. Framework-owned
+        presentation: skills own WHICH artifacts exist, the framework
+        owns the rendered section (same split as the notification
+        pipeline's facts footer).
+        """
+        if isinstance(result, dict):
+            candidate = result
+        elif isinstance(result, str) and result.lstrip().startswith("{"):
+            try:
+                candidate = json.loads(result)
+            except json.JSONDecodeError:
+                return None
+        else:
+            return None
+        if not isinstance(candidate, dict):
+            return None
+        inner = candidate.get("result")
+        target = inner if isinstance(inner, dict) else candidate
+        raw_links = target.pop("links", None) if isinstance(target, dict) else None
+        links = []
+        if isinstance(raw_links, (list, tuple)):
+            for link in raw_links:
+                if isinstance(link, str) and link.strip():
+                    links.append(link.strip())
+                if len(links) >= OrakleMiddleware._MESSAGE_LINKS_MAX:
+                    break
+        if isinstance(inner, dict) and "links" in target:
+            candidate["result"] = target
+        elif isinstance(candidate, dict) and isinstance(raw_links, (list, tuple)):
+            candidate.pop("links", None)
+        return links, json.dumps(candidate)
 
     def _create_bureau_agent(
         self,

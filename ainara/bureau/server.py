@@ -33,7 +33,11 @@ from flask import Flask, jsonify, request
 
 from ainara.bureau.conductor import Conductor
 from ainara.bureau.plan import Plan, PlanValidationError, parse_plan_source
-from ainara.bureau.plan_schema import get_plan_schema, validate_structure
+from ainara.bureau.routines import ROUTINES, get_routine
+from ainara.bureau.plan_schema import (
+    get_plan_schema,
+    validate_structure,
+)
 from ainara.framework.config import ConfigManager
 from ainara.framework.connectors.manager import ConnectorManager
 from ainara.framework.connectors.router import ConnectorRouter
@@ -409,7 +413,9 @@ def initialize_components():
     logger.info("Fetching global Orakle capabilities")
     orakle_servers = config.get("orakle.servers", ["http://127.0.0.1:8100"])
     fetcher = OrakleCapabilityFetcher(orakle_servers)
-    global_capabilities = fetcher.fetch_capabilities()
+    # Agent tier: request the agent-scoped payload so skills that are
+    # conversation-only never reach agents (tier audiences doctrine).
+    global_capabilities = fetcher.fetch_capabilities(audience="agent")
 
     # Flat skill-property registry (full_key -> descriptor) used by the
     # Conductor to resolve config_aliases / $skills.* references against
@@ -485,6 +491,38 @@ def initialize_components():
         )
 
 
+def build_agent_menu(
+    blueprint: dict,
+    agent_capabilities: list,
+    global_capabilities: list,
+    llm_backend: Any,
+) -> str:
+    """Build the Agent-specific system-message capability menu.
+
+    Default projection: the ID-free capability digest compiled from the
+    blueprint's allowed_skills subset — the same ability menu the chat
+    model sees (docs/architecture/orakle-routing.md), derived from the
+    capability payload so parameter facts can never drift from
+    hand-written text. Hash-cached per skill combination; falls back to
+    the mechanical projection; never raises.
+
+    ARTIFACT-AUTHOR VIEW: a blueprint may declare
+    'capability_view: authoring' — the agent composes artifacts that
+    must name capabilities by id (e.g. Conductor plan drafts), so it
+    gets the ID-full roster over the FULL payload. Vocabulary is not
+    permission: the roster teaches the whole capability vocabulary,
+    while executable skills (the middleware's capabilities) stay
+    restricted to allowed_skills. The roster is a pure mechanical
+    projection — no LLM pass, no cache.
+    """
+    capability_view = blueprint.get("capability_view")
+    if capability_view == "authoring":
+        from ainara.framework.capability_roster import build_capability_roster
+
+        return build_capability_roster(global_capabilities or [])
+    return build_capability_digest(agent_capabilities, llm_backend)
+
+
 def run_agent_in_process(
     llm_config: dict,
     orakle_servers: list,
@@ -546,16 +584,10 @@ def run_agent_in_process(
             s for s in global_capabilities or [] if s["name"] in allowed_skills
         ]
 
-    # Build the Agent-specific system message. The agent plans multi-step
-    # goals from this prompt, so it gets the capability digest compiled
-    # from its blueprint's allowed_skills subset — the same ID-free ability
-    # menu the chat model sees (docs/architecture/orakle-routing.md),
-    # derived from the capability payload so parameter facts can never
-    # drift from hand-written text. Compilation is hash-cached per skill
-    # combination and falls back to the mechanical projection; it never
-    # raises.
-    capabilities_menu = build_capability_digest(
-        agent_capabilities, llm_backend
+    # Build the Agent-specific system message from the blueprint's view
+    # (see build_agent_menu for the digest-vs-authoring-roster contract).
+    capabilities_menu = build_agent_menu(
+        blueprint, agent_capabilities, global_capabilities, llm_backend
     )
     from ainara.framework.template_manager import TemplateManager
 
@@ -590,6 +622,7 @@ def run_agent_in_process(
                 llm=llm,
                 orakle_servers=orakle_servers,
                 capabilities=agent_capabilities,
+                audience="agent",
             )
             orakle.system_message = final_system_message
 
@@ -669,6 +702,156 @@ def run_agent_in_process(
 # (All termination now goes through ``_terminate_agent``.)
 
 
+def _spawn_detached_agent(
+    goal: str,
+    blueprint: dict,
+    user_context: dict,
+    max_turns: Any,
+    execution_timeout: Any,
+) -> str:
+    """Spawn a detached agent process (shared by POST /v1/agents and the
+    named-routine runner). Returns the agent_id; raises on spawn failure.
+    The step_registry entry starts PENDING and flips to RUNNING once the
+    process is live.
+    """
+    agent_id = str(uuid.uuid4())
+
+    # Initialize task record
+    step_registry[agent_id] = {
+        "id": agent_id,
+        "status": "PENDING",
+        "goal": goal,
+        "response": None,
+        "turns_used": 0,
+        "skills_executed": [],
+        "failure_reason": None,
+        "error": None,
+        "execution_timeout": execution_timeout,
+        "future": None,
+    }
+
+    # Create a Queue for the agent result
+    result_queue = multiprocessing.Queue()
+    # Queue mirroring the agent's run journal (issue #26)
+    journal_queue = multiprocessing.Queue()
+
+    # Launch a separate process for the agent.
+    # journal_queue rides as a KEYWORD: it sits after conductor_agent
+    # in run_agent_in_process's signature, and a positional pass put
+    # it in conductor_agent instead — the agent never journaled (the
+    # queue is truthy, so the conductor-variant hint applied too) and
+    # every run-journal relay since #26 has been polling an empty
+    # journal (issue #35).
+    process = multiprocessing.Process(
+        target=run_agent_in_process,
+        args=(
+            config_manager.config.get("llm", {}),
+            config_manager.config.get(
+                "orakle.servers", ["http://127.0.0.1:8100"]
+            ),
+            blueprint,
+            user_context,
+            goal,
+            max_turns,
+            result_queue,
+        ),
+        kwargs={
+            "blacklisted_providers": None,
+            "global_capabilities": global_capabilities,
+            "journal_queue": journal_queue,
+        },
+    )
+    process.start()
+
+    # Store process information for monitoring and result retrieval
+    step_registry[agent_id]["process"] = process
+    step_registry[agent_id]["result_queue"] = result_queue
+    step_registry[agent_id]["journal_queue"] = journal_queue
+    step_registry[agent_id]["journal"] = []
+    step_registry[agent_id]["pid"] = process.pid
+    step_registry[agent_id]["status"] = "RUNNING"
+    step_registry[agent_id]["start_time"] = time.time()
+    return agent_id
+
+
+@app.route("/v1/routines", methods=["GET"])
+def list_routines():
+    """Named framework routines spawnable by the conversation.
+
+    Routines are code-owned blueprints (see routines.py) — the caller
+    supplies only a goal; the process lives in the blueprint.
+    """
+    return jsonify(
+        {
+            "routines": [
+                {"name": name, "description": entry["description"],
+                 "triggerable_by_default": bool(
+                     entry.get("triggerable_by_default")
+                 )}
+                for name, entry in ROUTINES.items()
+            ]
+        }
+    ), 200
+
+
+@app.route("/v1/routines/<routine_name>/run", methods=["POST"])
+def run_routine(routine_name: str):
+    """Trigger a named routine as a detached Bureau agent.
+
+    Payload: goal (required — the routine's task, e.g. the routine the
+    user wants authored), user_context (optional), max_turns (optional),
+    execution_timeout (optional). The blueprint is code-owned; callers
+    cannot override it. Returns 202 with the agent_id; the completion
+    report arrives through the agent-completion pipeline.
+    """
+    entry = get_routine(routine_name)
+    if entry is None:
+        known = ", ".join(ROUTINES) or "none"
+        return jsonify(
+            {
+                "error": f"Unknown routine '{routine_name}'."
+                f" Available: {known}."
+            }
+        ), 404
+
+    data = request.json or {}
+    goal = data.get("goal")
+    if not goal or not isinstance(goal, str):
+        return jsonify(
+            {
+                "error": "Missing 'goal' in request body (what the"
+                " routine should do)."
+            }
+        ), 400
+
+    try:
+        agent_id = _spawn_detached_agent(
+            goal=goal,
+            blueprint=entry["blueprint"],
+            user_context=data.get("user_context", {}),
+            max_turns=data.get("max_turns"),
+            execution_timeout=data.get(
+                "execution_timeout",
+                config_manager.get("bureau.agent_timeout", 600),
+            ),
+        )
+        return jsonify(
+            {
+                "agent_id": agent_id,
+                "routine": routine_name,
+                "status": "RUNNING",
+                "execution_timeout": step_registry[agent_id][
+                    "execution_timeout"
+                ],
+            }
+        ), 202
+    except Exception as e:
+        logger.error(
+            f"Failed to spawn routine '{routine_name}': {e}", exc_info=True
+        )
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/v1/agents", methods=["POST"])
 def create_agent():
     """
@@ -697,69 +880,14 @@ def create_agent():
         "execution_timeout", config_manager.get("bureau.agent_timeout", 600)
     )
 
-    # Generate a unique ID for this run
-    agent_id = str(uuid.uuid4())
-
     try:
-        # Get configuration needed for the process
-        llm_config = config_manager.config.get("llm", {})
-        orakle_servers = config_manager.config.get(
-            "orakle.servers", ["http://127.0.0.1:8100"]
+        agent_id = _spawn_detached_agent(
+            goal=goal,
+            blueprint=blueprint,
+            user_context=user_context,
+            max_turns=max_turns,
+            execution_timeout=execution_timeout,
         )
-
-        # Initialize task record
-        step_registry[agent_id] = {
-            "id": agent_id,
-            "status": "PENDING",
-            "goal": goal,
-            "response": None,
-            "turns_used": 0,
-            "skills_executed": [],
-            "failure_reason": None,
-            "error": None,
-            "execution_timeout": execution_timeout,
-            "future": None,
-        }
-
-        # Create a Queue for the agent result
-        result_queue = multiprocessing.Queue()
-        # Queue mirroring the agent's run journal (issue #26)
-        journal_queue = multiprocessing.Queue()
-
-        # Launch a separate process for the agent.
-        # journal_queue rides as a KEYWORD: it sits after conductor_agent
-        # in run_agent_in_process's signature, and a positional pass put
-        # it in conductor_agent instead — the agent never journaled (the
-        # queue is truthy, so the conductor-variant hint applied too) and
-        # every run-journal relay since #26 has been polling an empty
-        # journal (issue #35).
-        process = multiprocessing.Process(
-            target=run_agent_in_process,
-            args=(
-                llm_config,
-                orakle_servers,
-                blueprint,
-                user_context,
-                goal,
-                max_turns,
-                result_queue,
-            ),
-            kwargs={
-                "blacklisted_providers": None,
-                "global_capabilities": global_capabilities,
-                "journal_queue": journal_queue,
-            },
-        )
-        process.start()
-
-        # Store process information for monitoring and result retrieval
-        step_registry[agent_id]["process"] = process
-        step_registry[agent_id]["result_queue"] = result_queue
-        step_registry[agent_id]["journal_queue"] = journal_queue
-        step_registry[agent_id]["journal"] = []
-        step_registry[agent_id]["pid"] = process.pid
-        step_registry[agent_id]["status"] = "RUNNING"
-        step_registry[agent_id]["start_time"] = time.time()
 
         return (
             jsonify(
@@ -960,6 +1088,25 @@ def cancel_conductor_plan(plan_name):
     )
 
 
+@app.route("/v1/conductor/plans/<plan_name>/report", methods=["GET"])
+def conductor_plan_report(plan_name):
+    """
+    Serve one plan run's forensic report content.
+
+    Query param ``run`` (optional): a run id as shown by status or a
+    receipt — resolves that run's report file; omit for the plan's last
+    run. The full file path rides in the response so the assistant can
+    name (and later re-open) the exact artifact.
+
+    Fail-closed: suppressed, never-run or missing reports return an
+    error naming why — never fabricated content.
+    """
+    if conductor is None:
+        return jsonify({"error": "Conductor not initialized"}), 503
+    run_id = request.args.get("run") or None
+    return jsonify(conductor.get_plan_report(plan_name, run_id)), 200
+
+
 @app.route("/v1/conductor/status", methods=["GET"])
 def conductor_status():
     """Get the status of all conductor plans."""
@@ -978,7 +1125,8 @@ def list_conductor_plans():
 
 @app.route("/v1/conductor/plans/schema", methods=["GET"])
 def conductor_plan_schema():
-    """The authoritative plan format contract (see plan_schema.py).
+    """The authoritative plan format contract (resources/contracts/
+    bureau.plan.yml, loaded by plan_schema.py).
 
     Static payload — served whether or not the Conductor is initialized,
     so plan-authoring agents can ground themselves before anything runs.
