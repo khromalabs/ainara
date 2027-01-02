@@ -1,5 +1,5 @@
 ---
-name: "assistant_conductor"
+name: "assistant_plan_conductor"
 version: "1.1"
 description: "Run a named Ainara Conductor plan on demand (or list them / check their status), preserving the plan's step order and safety gates"
 category: "assistant"

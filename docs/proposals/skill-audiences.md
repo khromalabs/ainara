@@ -110,7 +110,7 @@ any blueprint would bypass the guard. Audience is authoritative;
 |---|---|---|
 | `assistant_plan_builder` | conversation only | `build`, `edit`, `status`, `cancel` |
 | `agent_plans` (today's `system_plans`) | agents only | `schema`, `check`, `save`, `list`, `read` |
-| `assistant_conductor` | conversation only | `run`, `list`, `status`, `cancel`, `read` |
+| `assistant_plan_conductor` | conversation only | `run`, `list`, `status`, `cancel`, `read` |
 
 - Each concern has exactly one surface per tier: plans as *intentions*
   (builder), plans as *artifacts* (agent toolbox), plans as *runtime
@@ -118,7 +118,7 @@ any blueprint would bypass the guard. Audience is authoritative;
   plans" stays with conductor (richer: run state + allowlist);
   `agent_plans.list` is the authoring agent's naming-collision check.
 - Conversational `read` moves from `agent_plans` to
-  `assistant_conductor` (inspection is conductor's natural territory;
+  `assistant_plan_conductor` (inspection is conductor's natural territory;
   Bureau serves the same parsed+raw payload to both).
 - `edit` is new: fetch the existing plan's YAML mechanically, embed it
   plus the requested change in a follow-up authoring agent's context,
@@ -142,7 +142,7 @@ any blueprint would bypass the guard. Audience is authoritative;
    model conceptually (scheduler-facing, never advertised).
 2. **Plans migration** *(landed 2027-01-01)*: the three skills moved and
    renamed per §4 (`assistant/` and `agent/` categories), conversational
-   `read` moved to `assistant_conductor` (with the plan-name traversal
+   `read` moved to `assistant_plan_conductor` (with the plan-name traversal
    guard), `edit` added to `assistant_plan_builder`, blueprint
    `allowed_skills` → `agent_plans`, cards rewritten; `agent/` and
    `assistant/` shipped with package inits. Sweep of shipped plans for

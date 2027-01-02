@@ -108,8 +108,8 @@ def test_get_capabilities_filtering():
     manager = _stub_manager(
         {
             "agent_plans": _cap("agent_plans", ("agent",)),
-            "assistant_conductor": _cap(
-                "assistant_conductor", ("conversation",)
+            "assistant_plan_conductor": _cap(
+                "assistant_plan_conductor", ("conversation",)
             ),
             "system_clipboard": _cap("system_clipboard"),
             "legacy_skill": _cap("legacy_skill", None),
@@ -128,7 +128,7 @@ def test_get_capabilities_filtering():
     )
     check(
         "conversation tier includes conversation-only skills",
-        "assistant_conductor" in conv,
+        "assistant_plan_conductor" in conv,
     )
     check(
         "conversation tier includes both-tier skills",
@@ -138,7 +138,7 @@ def test_get_capabilities_filtering():
     agent = manager.get_capabilities(audience="agent")
     check(
         "agent tier excludes conversation-only skills",
-        "assistant_conductor" not in agent,
+        "assistant_plan_conductor" not in agent,
         f"got {sorted(agent)}",
     )
     check(
@@ -149,7 +149,7 @@ def test_get_capabilities_filtering():
     everything = manager.get_capabilities()
     check(
         "no audience param serves all tiers (scheduler/internal compat)",
-        {"agent_plans", "assistant_conductor", "system_clipboard"}
+        {"agent_plans", "assistant_plan_conductor", "system_clipboard"}
         <= set(everything),
         f"got {sorted(everything)}",
     )

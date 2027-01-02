@@ -53,7 +53,7 @@ plan-cancel protocol (§ Cancelling a run).
 1. **Cron**: `scripts/scheduler.py` schedules plans from `scheduler.yaml`
    (`plans:` entries, optional per-schedule `variables:`).
 2. **CLI**: `scheduler.py --run-plan NAME [--var name=value]`.
-3. **Conversation**: the `assistant_conductor` Orakle skill POSTs to
+3. **Conversation**: the `assistant_plan_conductor` Orakle skill POSTs to
    `POST /v1/conductor/plans/<name>/run`. Consent-by-request: the user's
    explicit petition IS the authorization (skillbuilder doctrine — same as
    every other skill); there is no allowlist.
@@ -99,9 +99,9 @@ plan is doing right now.
 - **Failure notification**: on failure (when `on_failure: notify`) a message
   is routed to the connector target `conductor_notifications` — which is not
   configured by default.
-- **Completion watch (the reliable surface)**: the `assistant_conductor` skill
+- **Completion watch (the reliable surface)**: the `assistant_plan_conductor` skill
   schedules itself (`default_schedule`, one-minute interval, overridable via
-  `scheduler.overrides.assistant_conductor`) and polls `/v1/conductor/status`. Bureau's
+  `scheduler.overrides.assistant_plan_conductor`) and polls `/v1/conductor/status`. Bureau's
   per-plan `last_run` timestamp only changes when a NEW run starts and
   survives the run's transition back to `idle`, so diffing it against a map
   persisted in the skill's data dir (`conductor_plan_watch.json`) yields

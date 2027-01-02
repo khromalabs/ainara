@@ -70,7 +70,7 @@ class AgentPlans(Skill):
     Agent-tier by audience (skills/agent/): the conversation never routes
     here. Creating or editing plans from conversation is the
     assistant_plan_builder surface (a user-proxy act that spawns the
-    authoring agent); triggering plans is assistant_conductor.
+    authoring agent); triggering plans is assistant_plan_conductor.
     """
 
     matcher_info = (

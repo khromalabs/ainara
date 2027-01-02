@@ -75,7 +75,7 @@ ROUTINES: Dict[str, Dict[str, Any]] = {
         # parked_skills/README.md): open by
         # default because authoring must work dynamically from the
         # conversation. Triggering the finished plan is consent-by-request
-        # (assistant_conductor on the user's explicit petition) — the
+        # (assistant_plan_conductor on the user's explicit petition) — the
         # allowlist that used to gate it is retired — so gating this
         # routine would only add a config step between the user and the
         # feature. Future routines default

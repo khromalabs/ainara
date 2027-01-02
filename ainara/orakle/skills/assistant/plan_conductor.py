@@ -71,7 +71,7 @@ from ainara.framework.skill import Skill
 PLAN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class AssistantConductor(Skill):
+class AssistantPlanConductor(Skill):
     """Trigger and inspect Ainara Conductor plans via the Bureau API.
 
     Assistant-tier by audience (skills/assistant/): launching a plan is a
@@ -79,7 +79,11 @@ class AssistantConductor(Skill):
     orchestration is never reachable from agents or plan steps (the
     skill-audiences proposal); the deterministic launch paths outside the
     conversation are scheduler crons. Observation (list/status/read) is
-    read-only and always available.
+    read-only and always available. Surfaces and their objects do not
+    overlap: 'status' and 'cancel' here act on plan RUNS (runtime
+    objects); authoring a plan is a separate surface (the
+    assistant_plan_builder skill), whose own 'status'/'cancel' act on
+    the background authoring session, never on plan runs.
     """
 
     matcher_info = (
@@ -96,7 +100,7 @@ class AssistantConductor(Skill):
 
     def __init__(self):
         super().__init__()
-        self.name = "conductor"
+        self.name = "plan_conductor"
         self.logger = logging.getLogger(__name__)
         self.base_url = config.get(
             "apis.bureau.url", "http://127.0.0.1:8010"

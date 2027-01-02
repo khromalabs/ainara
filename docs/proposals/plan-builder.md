@@ -95,7 +95,7 @@ owning service's API; no Bureau internals are imported outside Bureau.
 consumer tier — `assistant_plan_builder` (conversation:
 build/edit/status/cancel), `agent_plans` (agents:
 schema/check/save/list/read; today this §3.3 describes under its
-pre-migration name `system_plans`), `assistant_conductor`
+pre-migration name `system_plans`), `assistant_plan_conductor`
 (conversation: run/list/status/cancel/read). The narrative below keeps
 the pre-migration names as the historical design record.
 

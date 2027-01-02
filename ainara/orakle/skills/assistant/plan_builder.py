@@ -31,10 +31,10 @@ skill is a thin deterministic relay that composes Bureau primitives only —
 
 Background by design: ``build`` returns a receipt and completion reaches the
 user through the notification pipeline — the same pattern as
-assistant_conductor's plan watch (one-minute scheduled poll; idle polls are
+assistant_plan_conductor's plan watch (one-minute scheduled poll; idle polls are
 silent, terminal states report exactly once). The skill never drafts, never
 blocks the conversation waiting, and never launches plans (that is
-assistant_conductor, on the user's explicit request).
+assistant_plan_conductor, on the user's explicit request).
 
 Ships disabled by default (meta-skill doctrine, the skillbuilder precedent):
 enablement is a framework-level concern — ``skills.enabled`` or the wizard.
@@ -68,7 +68,7 @@ class AssistantPlanBuilder(Skill):
     the current YAML, applies only the requested change, revalidates and
     saves with overwrite. The conversation stays free; the outcome is
     reported automatically as a notification. Launching the finished plan
-    is a separate step (assistant_conductor, on the user's explicit
+    is a separate step (assistant_plan_conductor, on the user's explicit
     request) — never part of authoring.
 
     Assistant-tier by audience (skills/assistant/): spawning an authoring
@@ -97,7 +97,7 @@ class AssistantPlanBuilder(Skill):
         " or to CHANGE an existing plan ('make the morning plan also...')."
         " It starts a background authoring agent that writes and validates"
         " the plan file; the result is reported as a notification when"
-        " ready. Not for RUNNING plans (that is the assistant_conductor"
+        " ready. Not for RUNNING plans (that is the assistant_plan_conductor"
         " skill). Keywords: create plan, build automation, author routine,"
         " change plan, modify plan, plan builder."
     )
@@ -210,7 +210,7 @@ class AssistantPlanBuilder(Skill):
         if not target.exists():
             return False, (
                 f"No plan file '{name}' (looked at {target}). The"
-                " assistant_conductor 'list' action shows existing plans."
+                " assistant_plan_conductor 'list' action shows existing plans."
             )
         try:
             return True, target.read_text(encoding="utf-8")
@@ -276,7 +276,7 @@ class AssistantPlanBuilder(Skill):
                 " outcome from the save receipt.\n\n"
                 "RULES:\n"
                 "- Never attempt to run the plan: launching is a separate"
-                " surface (the assistant_conductor skill, on the user's"
+                " surface (the assistant_plan_conductor skill, on the user's"
                 " explicit request).\n"
             )
         return (
@@ -301,7 +301,7 @@ class AssistantPlanBuilder(Skill):
             " save receipt.\n\n"
             "RULES:\n"
             "- Never attempt to run the plan: launching is a separate"
-            " surface (the assistant_conductor skill, on the user's"
+            " surface (the assistant_plan_conductor skill, on the user's"
             " explicit request).\n"
             f"- {name_rule}\n"
         )
@@ -538,7 +538,7 @@ class AssistantPlanBuilder(Skill):
     # ------------------------------------------------------------------
     # Scheduled completion watch
     #
-    # Mirrors assistant_conductor's plan watch: a persisted map of spawned
+    # Mirrors assistant_plan_conductor's plan watch: a persisted map of spawned
     # authoring ids, polled once a minute against GET /v1/agents/<id>.
     # Terminal states report exactly once (the in-memory map is the
     # source of truth after load-once, so a failed state-file write
@@ -739,7 +739,7 @@ class AssistantPlanBuilder(Skill):
                     "error": (
                         "The 'edit' action requires 'plan_name': the"
                         " snake_case name of an existing plan (as shown by"
-                        " the assistant_conductor 'list' action)."
+                        " the assistant_plan_conductor 'list' action)."
                     ),
                 }
             if not change_request or not change_request.strip():
