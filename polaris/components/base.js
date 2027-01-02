@@ -400,13 +400,13 @@ class BaseComponent extends HTMLElement {
                 return '';
             }
             codeBlocks.push(
-                `<span class="message-links">${prefix} ${items.join(' · ')}</span>`
+                `<span class="message-links"><span class="message-links-header">${prefix}</span>${items.join('')}</span>`
             );
             return `%%CODEBLOCK${blockIndex++}%%`;
         };
         text = text.replace(
             /_orakle_message_artifacts_\|([^\n]+)/gm,
-            renderArtifactRecord('🔗')
+            renderArtifactRecord('🔗 ARTIFACTS')
         );
         text = text.replace(
             /_orakle_message_sources_\|([^\n]+)/gm,
@@ -449,7 +449,7 @@ class BaseComponent extends HTMLElement {
                     return `<a href="${safe}" class="message-link">${label}</a>`;
                 });
                 codeBlocks.push(
-                    `<span class="message-links">🔗 ${items.join(' · ')}</span>`
+                    `<span class="message-links"><span class="message-links-header">🔗 ARTIFACTS</span>${items.join('')}</span>`
                 );
                 return `%%CODEBLOCK${blockIndex++}%%`;
             }

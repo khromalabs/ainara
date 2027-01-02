@@ -325,33 +325,42 @@ code {
     content: "🔮✨";
 }
 
-/* Message-links records (reserved 'links' skill result field): a
- * clickable artifacts section — report files, article URLs — rendered
- * from the persisted record. Files open via shell.openPath, URLs via
+/* Message artifacts/sources records (reserved 'artifacts'/'sources'
+ * skill result fields): clickable sections — report files, article
+ * URLs, curated references — rendered from the persisted records as a
+ * list under a section header. Files open via shell.openPath, URLs via
  * the generic external handler. Never spoken, never model-worded. */
 .message-links {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
     max-width: 98%;
-    margin: 4px;
-    padding: 4px 8px;
+    margin: 6px 4px;
+    padding: 8px 10px;
     border-radius: 5px;
     background-color: #AAA;
     color: black;
     font-size: 14px;
+    white-space: pre-line;
+}
+
+.message-links-header {
+    font-weight: 600;
+    opacity: 0.7;
+    font-size: 13px;
+    margin-bottom: 2px;
 }
 
 .message-link {
-    color: #1a4d8f;
+    color: #0a2d6f;
     text-decoration: none;
     border-bottom: 1px dotted #1a4d8f;
     cursor: pointer;
 }
 
 .message-link:hover {
-    text-decoration: underline;
+    color: #2a5d9f;
 }
 
 /* Consent-card mechanical records (#26 P2): receipt pills, same visual
