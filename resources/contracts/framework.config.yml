@@ -743,6 +743,36 @@ properties:
                 description: Budget for the synthesized profile, measured on the INJECTED text (after
                   citation-handle expansion). Over-budget reports are condensed on the memory-tier LLM;
                   the [M:id] citations (the mechanical anti-fabrication trail) must survive condensing.
+  notifications:
+    type: object
+    description: Background notification pipeline resilience (NotificationManager).
+    properties:
+      max_events_per_source_per_minute:
+        type: integer
+        default: 20
+        description: Per-source rolling one-minute cap on stored events (flood control). Excess events
+          from a misbehaving source are dropped; the first tripping event of an episode stores one
+          synthetic flood marker so the misbehavior surfaces to the user once.
+      consolidation:
+        type: object
+        description: LLM summarize settings for event consolidation (background, unwatched).
+        properties:
+          timeout_seconds:
+            type: integer
+            default: 60
+            description: First-token deadline for the summarize call. Overrides the interactive
+              default (600s, sized for a watching user with cancel) because consolidation has no
+              watcher; a stuck provider connection must not pin the single consolidation worker.
+      events:
+        type: object
+        description: Raw background-event lifecycle.
+        properties:
+          max_age_hours:
+            type: number
+            default: 24
+            description: Age beyond which unprocessed events are expired (mechanical, timestamp-based).
+              Data death is on the freshness axis, never the failure axis — a recovered provider
+              delivers the still-fresh backlog; stale news is noise, not news.
   framework:
     type: object
     description: Framework-wide execution settings.

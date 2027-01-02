@@ -1075,6 +1075,12 @@ def create_app():
     # Don't activate notifications without memory, anyway
     if chat_memory and hasattr(chat_memory, "storage"):
         app.notification_manager = NotificationManager(app.llm, system_storage)
+        # Real-time wake (push end-to-end): wired here because ChatManager
+        # is constructed above, before this manager exists — its own
+        # init-time attempt finds nothing in that order.
+        app.notification_manager.on_events_stored = (
+            app.chat_manager._update_notifications_in_background
+        )
     else:
         logger.info("Notifications disabled (Chat Memory not available)")
 
