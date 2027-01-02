@@ -276,8 +276,11 @@ class AssistantPlanConductor(Skill):
                 "note": (
                     "state is per plan: idle | running | failed | stopped."
                     " last_failure names the step and reason when the last"
-                    " run failed. Full run detail is written to Bureau's"
-                    " forensic reports (<logging.directory>/bureau/reports/)."
+                    " run failed. last_report_path names the exact forensic"
+                    " report file of the last run (None when suppressed by"
+                    " avoid_report_if or generation failed). Full run detail"
+                    " is written to Bureau's forensic reports"
+                    " (<logging.directory>/bureau/reports/)."
                 ),
             }
 
@@ -479,6 +482,11 @@ class AssistantPlanConductor(Skill):
                 "steps_ok": st.get("last_steps_ok"),
                 "steps_total": st.get("last_steps_total"),
                 "duration_seconds": st.get("last_duration_seconds"),
+                # Exact forensic report file for THIS run (Bureau-computed;
+                # None when suppressed by avoid_report_if or generation
+                # failed). A mechanical fact: the notification can name
+                # the file, the live chat can ask to read it.
+                "report_path": st.get("last_report_path"),
             })
 
         if seen_terminal:

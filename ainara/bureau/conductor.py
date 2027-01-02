@@ -255,6 +255,7 @@ class Conductor:
                     "last_steps_ok": None,
                     "last_steps_total": None,
                     "last_duration_seconds": None,
+                    "last_report_path": None,
                 }
                 logger.info("Loaded conductor plan: %s", plan.name)
             except PlanValidationError as e:
@@ -338,6 +339,7 @@ class Conductor:
                     "last_steps_ok": None,
                     "last_steps_total": None,
                     "last_duration_seconds": None,
+                    "last_report_path": None,
                 }
                 receipt["added"].append(name)
 
@@ -509,6 +511,8 @@ class Conductor:
             timezone.utc
         ).isoformat()
         self.plan_status[plan_name]["current_run_id"] = run_id
+        # The previous run's report belongs to the previous run.
+        self.plan_status[plan_name]["last_report_path"] = None
 
         logger.info("%s Plan execution started", log_prefix)
 
@@ -869,6 +873,9 @@ class Conductor:
                         plan.avoid_report_if,
                         "truthy" if is_truthy else "falsy (negated)",
                     )
+                    # No report this run: clear the path so status/poll
+                    # never surfaces the PREVIOUS run's report file.
+                    self.plan_status[plan_name]["last_report_path"] = None
                     # Clean up state and release lock without writing a report
                     self.plan_status[plan_name].pop("running_step_ids", None)
                     self.plan_status[plan_name].pop("current_run_id", None)
@@ -1325,10 +1332,17 @@ class Conductor:
 
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines))
+            # Publish the exact path: plan_status is the surface both the
+            # /v1/conductor/status endpoint and the Orakle completion
+            # watch read, so the notification can name the file.
+            self.plan_status[plan_name]["last_report_path"] = str(report_path)
             logger.info(
                 "%s Forensic report saved to %s", log_prefix, report_path
             )
         except Exception as e:
+            # No report this run: clear any stale path from the previous
+            # run so status/poll never names a file that does not exist.
+            self.plan_status[plan_name]["last_report_path"] = None
             logger.error(
                 "%s Failed to generate forensic report: %s",
                 log_prefix,
