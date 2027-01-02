@@ -47,7 +47,10 @@ Resilience properties (all mechanical, all config-keyed):
   mechanical artifact (a forensic report path) cannot be swallowed,
   truncated or paraphrased by the summarize LLM. Skills own the fact
   values (computed from their data); the framework owns guaranteed
-  presence.
+  presence. The same guarantee covers the relevance bar: an event
+  carrying facts is de-facto relevant, so IRRELEVANT cannot drop it —
+  the framework delivers the receipt alone (rule of thumb; per-user
+  relevance criteria may fine-tune it later).
 """
 
 import hashlib
@@ -435,19 +438,31 @@ class NotificationManager:
                     return False
 
             if not summary or "IRRELEVANT" in summary.upper():
-                # Deliberately irrelevant content: handled, prune it.
-                return True
-
-            # 3. Store Notification — model-worded summary first, then
-            # the mechanical facts footer (framework-composed, verbatim;
-            # see _extract_facts). Facts are indented so the chat layer's
-            # per-notification prompt line renders them as sub-bullets.
-            fact_lines = self._extract_facts(new_events)
-            content = summary.strip()
-            if fact_lines:
-                content = content + "\n" + "\n".join(
-                    f"  - {line}" for line in fact_lines
+                # Relevance bar. But an event carrying mechanical facts
+                # is de-facto relevant — it ships real artifacts — so
+                # the bar cannot drop it: the framework delivers the
+                # receipt even when the model declines to word it.
+                fact_lines = self._extract_facts(new_events)
+                if not fact_lines:
+                    # Deliberately irrelevant content: handled, prune it.
+                    return True
+                logger.info(
+                    f"NotificationManager: summarize ruled {source}"
+                    " IRRELEVANT but mechanical facts present —"
+                    " delivering receipt"
                 )
+                content = "\n".join(f"  - {line}" for line in fact_lines)
+            else:
+                # 3. Store Notification — model-worded summary first, then
+                # the mechanical facts footer (framework-composed, verbatim;
+                # see _extract_facts). Facts are indented so the chat layer's
+                # per-notification prompt line renders them as sub-bullets.
+                fact_lines = self._extract_facts(new_events)
+                content = summary.strip()
+                if fact_lines:
+                    content = content + "\n" + "\n".join(
+                        f"  - {line}" for line in fact_lines
+                    )
             logger.info(
                 f"NotificationManager: Generated notification for {source}"
             )

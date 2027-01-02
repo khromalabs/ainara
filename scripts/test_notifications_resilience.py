@@ -340,6 +340,40 @@ def test_mechanical_facts_footer():
           f"content: {content2!r}")
 
 
+def test_facts_survive_irrelevant():
+    print("facts survive the relevance bar:")
+    storage = FakeStorage()
+    llm = FakeChatLLM("main", chat_fn=lambda **kw: "IRRELEVANT")
+    m = fresh_manager(llm, storage)
+
+    # With facts: the bar cannot drop the receipt — facts-only delivery
+    m.process_payload({
+        "source": "s1",
+        "result": [{
+            "id": "e1",
+            "facts": ["report: /r/plan_x-001.md"],
+        }],
+    })
+    m.consolidate_events()
+    stored = [n for n in storage._notifications if n["source"] == "s1"]
+    check("IRRELEVANT + facts -> delivered", len(stored) == 1,
+          f"stored: {len(stored)}")
+    if stored:
+        check("facts-only content (no IRRELEVANT text)",
+              "IRRELEVANT" not in stored[0]["content"]
+              and "report: /r/plan_x-001.md" in stored[0]["content"],
+              f"content: {stored[0]['content']!r}")
+
+    # Without facts: the bar works as before — noise pruned
+    m.process_payload({
+        "source": "s2",
+        "result": [{"id": "e2", "state": "idle", "result": "success"}],
+    })
+    m.consolidate_events()
+    stored2 = [n for n in storage._notifications if n["source"] == "s2"]
+    check("IRRELEVANT without facts -> pruned", len(stored2) == 0)
+
+
 def main():
     test_rate_cap()
     test_wake_hook()
@@ -348,6 +382,7 @@ def main():
     test_backoff_pacing()
     test_age_expiry()
     test_mechanical_facts_footer()
+    test_facts_survive_irrelevant()
     print(f"\n{PASSED} passed, {FAILED} failed")
     return 1 if FAILED else 0
 
