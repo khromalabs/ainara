@@ -59,9 +59,8 @@ an agent spawn.
   internalized steps are deterministic code, never a model loop. An
   LLM investigation loop is agent-tier machinery — the skill becomes
   a thin mechanical trigger into Bureau instead (see
-  `orakle-skills.md` for the principle and
-  `docs/proposals/deep-recall-agent-tier-refactor.md` for the Deep
-  Recall migration this supersedes).
+  `orakle-skills.md` for the principle; the Deep Recall migration is
+  recorded there as known debt, pending).
 
 ### Skill/REST split (system-skills retirement)
 

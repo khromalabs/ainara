@@ -98,8 +98,8 @@ Nexus market model; the separate curated-skills repo was discarded)
   results).
 - This is not a style rule: duplicating the agent core per skill
   re-creates the parser/protocol failure class with every bespoke
-  protocol (Deep Recall 2026-11-30 case study in the doctrine page;
-  refactor tracked in `docs/proposals/deep-recall-agent-tier-refactor.md`).
+  protocol (Deep Recall 2026-11-30 case study and pending refactor in
+  the doctrine page's known-debt register, `orakle-skills.md`).
 
 ### Skill conventions
 

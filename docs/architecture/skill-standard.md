@@ -152,6 +152,17 @@ model must state (counts, sizes, costs, dates) MUST be
 framework-computed and shipped in the result payload — never computed
 or stated by the model.
 
+**Trigger, never replicate.** The loop rule generalizes: a skill —
+and the engine behind it — MUST trigger existing framework services
+(Bureau agent tier, chat_manager, memories, scheduler, notification
+pipeline) rather than re-implement their concerns. Machinery that
+duplicates a framework responsibility (agent loops, routing, memory,
+scheduling, consent) is a violation even when it lives outside
+`run()` — e.g. in a backing engine the skill relays to. Before growing
+such machinery, the question is whether the framework already owns
+the concern; if yes, call it and return its receipt
+(`orakle-skills.md` Part I, "The generalization").
+
 ### 5.2 Structured returns (MUST)
 
 - Success: `{"success": True, "result": <payload>}`.
@@ -234,6 +245,7 @@ A quick mechanical audit — every line is a rule from §3–§7:
 - [ ] Deterministic `run()`: no LLM loop inside; facts framework-computed.
 - [ ] Structured returns; failures returned as `{"success": False, "error": ...}`, never raised.
 - [ ] Blocking I/O wrapped in `asyncio.to_thread` inside `async run()`.
+- [ ] No embedded LLM/agent loop; framework machinery is triggered, not re-implemented (§5.1).
 - [ ] Persistence only under the tier's data directory.
 - [ ] No self-implemented confirmation/gating UX.
 - [ ] Component (if any): presentational only, matched by class name, `ui_mode` declared, reserved fields untouched.
