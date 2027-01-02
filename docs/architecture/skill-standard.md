@@ -46,8 +46,9 @@ interpreted as in RFC 2119.
 
 ## 3. Artifact layout
 
-A skill is **one `.py` file** (MUST) plus, optionally, one `SKILL.md`
-document and one UI component directory.
+A skill is **one `.py` file** (MUST) — self-contained, carrying its card,
+description and behavioral rules in the module itself — plus, optionally,
+one UI component directory.
 
 ### 3.1 Locations
 
@@ -71,34 +72,24 @@ document and one UI component directory.
 - A new skill's namespace MUST NOT shadow an existing module
   (`namespace_conflict` check at scaffolding time).
 
-### 3.3 SKILL.md (SHOULD, REQUIRED for skills with a UI component)
+### 3.3 SKILL.md (retired for core skills)
 
-> **Design note (2027-01-01) — under reconsideration, leaning removal.**
-> The SKILL.md document is an inherited convention, not a framework
-> design decision: nothing in the runtime reads it (not discovery, not
-> the capabilities manager, not selection), and its content duplicates
-> what already lives in the module — the docstring is the semantic
-> contract, `matcher_info` is the routing card, the annotations are the
-> parameter menu. Skills are designed to be SELF-CONTAINED: one Python
-> module carrying everything (card, description, behavioral rules),
-> self-documenting by construction. Duplicated text is the drift class
-> §4.2 warns about, and every contract change has to be made twice.
-> Only three `.SKILL.md` files exist today, all slated for absorption
-> into their modules' docstrings and removal. Until that lands: new
-> skills SHOULD NOT ship a SKILL.md; the rules below describe the
-> existing files, not a recommendation.
+Skills are SELF-CONTAINED: one Python module carrying everything — card,
+description, behavioral rules — self-documenting by construction. The
+`.SKILL.md` sibling document was an inherited contributor-era convention,
+not a framework design decision, and was removed from the core skills
+(2027-01-02): nothing in the runtime ever read it (not discovery, not the
+capabilities manager, not selection), and its content duplicated what
+already lives in the module — the docstring is the semantic contract,
+`matcher_info` is the routing card, the annotations are the parameter menu.
+Duplicated text is the drift class §4.2 warns about, and every contract
+change had to be made twice.
 
-- Sibling of the `.py` file, named `<name>.SKILL.md`.
-- YAML front-matter following the agentskills.io open standard. Keys:
-  `name` (the capability id, quoted), `version` (skill's own version,
-  quoted), `description`, `category` — all four MUST be present.
-- Body sections (SHOULD, in this order): a human/AI-facing
-  description, behavioral rules, Trigger Conditions, Parameters,
-  Returns, Examples.
-- The SKILL.md MUST NOT contradict the code. Parameter facts live in
-  the annotations (§5.2) and are advertised mechanically; the SKILL.md
-  restates them for humans and for consumers that read the file
-  directly. When they drift, the annotations win — fix the document.
+Core skills MUST NOT ship a `.SKILL.md`. User-space tooling (the skill
+scaffolder) may still generate one as a convenience artifact for user
+skills — harmless precisely because nothing in the framework reads it —
+but it is not part of the artifact contract and the annotations always
+win when they disagree.
 
 ---
 
@@ -122,8 +113,8 @@ skipped; `_PROPERTIES` validation runs there and raises
 `run()` parameter names, types, allowed values and defaults MUST be
 declared via `Annotated[...]` descriptions and `Literal` types on the
 `run()` signature. They are advertised mechanically from the
-capability payload. The docstring and SKILL.md MUST NOT duplicate
-parameter enumerations — duplicated text drifts, and a stale name
+capability payload. The docstring MUST NOT duplicate parameter
+enumerations — duplicated text drifts, and a stale name
 teaches the LLM to call the skill wrong.
 
 - Dynamic value sets (e.g. an engine pool) MUST be exposed as a
@@ -239,14 +230,13 @@ A quick mechanical audit — every line is a rule from §3–§7:
 - [ ] One `.py` in a valid category subdir; names match §3.2 patterns; class name matches the path.
 - [ ] Subclasses `Skill`; `super().__init__()` called.
 - [ ] `run()` + `matcher_info` + semantic class docstring present.
-- [ ] All parameters declared with `Annotated[...]`; closed value sets in `Literal`; no parameter enumeration in docstring or SKILL.md.
+- [ ] All parameters declared with `Annotated[...]`; closed value sets in `Literal`; no parameter enumeration in the docstring.
 - [ ] Deterministic `run()`: no LLM loop inside; facts framework-computed.
 - [ ] Structured returns; failures returned as `{"success": False, "error": ...}`, never raised.
 - [ ] Blocking I/O wrapped in `asyncio.to_thread` inside `async run()`.
 - [ ] Persistence only under the tier's data directory.
 - [ ] No self-implemented confirmation/gating UX.
 - [ ] Component (if any): presentational only, matched by class name, `ui_mode` declared, reserved fields untouched.
-- [ ] `SKILL.md` (if any): front-matter complete, contents consistent with the annotations.
 
 ---
 

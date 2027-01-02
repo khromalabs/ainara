@@ -68,7 +68,7 @@ Nexus market model; the separate curated-skills repo was discarded)
   there — never into core). Capability-id prefixes (`user_`, Nexus apps use
   their own namespace) guarantee no collision with core ids by construction.
 - **Nexus Apps** are for complex bundles (UI components, licensing,
-  multi-capability apps). One skill file + SKILL.md → skill tier; more than
+  multi-capability apps). One skill file → skill tier; more than
   that → Nexus.
 - **Encapsulated skills** are a contract, not a separate tier: a regular
   Orakle skill whose documented contract internalizes its steps and
@@ -108,8 +108,11 @@ reserved names, conformance checklist) is
 `docs/architecture/skill-standard.md` (v1) — the rules below summarize
 it; the standard is the contract of record.
 
-- One skill = one `.py` + OPTIONALLY one `SKILL.md` (agentskills.io
-  front-matter), structured returns (`{"success": bool, "result"|"error"}`),
+- One skill = one self-contained `.py` module — card, description and
+  behavioral rules live in the code (docstring = semantic contract,
+  annotations = parameter menu); core skills carry no `SKILL.md`
+  (user-space scaffolding may still generate one, harmless — nothing in
+  the framework reads it). Structured returns (`{"success": bool, "result"|"error"}`),
   quality `matcher_info` (it drives routing), and all persistent data under
   `get_data_dir()` (core skills) or `get_nexus_app_data_dir()` (Nexus apps —
   resolves `<data>/nexus/.data/<vendor>.<bundle>/`, mirrors the `.apps` code

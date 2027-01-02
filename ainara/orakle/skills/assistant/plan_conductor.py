@@ -45,6 +45,12 @@ a NEW run starts) against a persisted map, so each run notifies exactly once
 and idle polls are silent (empty result → discarded by the notification
 manager). Gated by bureau.plan_runner.notify: always | failure | never.
 
+Failure modes worth explicit framing: a 409 conflict is the interlock
+working, not an error (the plan is already running or was blocked by
+`avoid_if` — do not retry immediately), and a timeout is INDETERMINATE —
+the trigger may still have started the run, so check `status` before
+retrying; a blind retry could run the plan twice.
+
 Consent model — two surfaces, both user-owned, no allowlist: a
 conversation-triggered run consents by the request itself (the user asks,
 the skill runs it — the same doctrine as every other skill and the
