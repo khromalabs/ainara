@@ -288,10 +288,8 @@ def test_age_expiry():
 
 
 def test_mechanical_facts_footer():
-    print("mechanical facts footer:")
+    print("mechanical receipt (LLM-free):")
     storage = FakeStorage()
-    # Worst case: the summarize LLM words a nice summary and DROPS the
-    # report path entirely — exactly the swallow risk.
     llm = FakeChatLLM(
         "main",
         chat_fn=lambda **kw: "The morning briefing plan completed.",
@@ -317,15 +315,13 @@ def test_mechanical_facts_footer():
     })
     m.consolidate_events()
     stored = storage._notifications
-    check("notification generated", len(stored) == 1)
+    check("receipt delivered", len(stored) == 1)
     content = stored[0]["content"]
-    check("summary survives verbatim",
-          "completed" in content)
-    check("path in notification even though LLM dropped it",
-          path in content, f"content: {content!r}")
-    check("digest pill in notification", "run: 4/4 steps, 38.0s" in content)
-    check("facts indented as sub-bullets",
-          "\n  - report: " in content)
+    check("path verbatim in receipt", path in content)
+    check("digest pill in receipt", "run: 4/4 steps, 38.0s" in content)
+    check("facts indented as sub-bullets", "\n  - report: " in content)
+    check("NO LLM call for receipt batches", len(llm.calls) == 0,
+          f"llm calls: {len(llm.calls)}")
 
     # Dedup: repeated identical fact lines collapse
     m.process_payload({
@@ -340,38 +336,78 @@ def test_mechanical_facts_footer():
           f"content: {content2!r}")
 
 
-def test_facts_survive_irrelevant():
-    print("facts survive the relevance bar:")
+def test_receipts_independent_of_prose():
+    print("receipts independent of prose evaluation:")
     storage = FakeStorage()
+    # The model rules everything IRRELEVANT — receipts must not care.
     llm = FakeChatLLM("main", chat_fn=lambda **kw: "IRRELEVANT")
     m = fresh_manager(llm, storage)
 
-    # With facts: the bar cannot drop the receipt — facts-only delivery
+    # Mixed batch: one receipt event + one prose event.
     m.process_payload({
         "source": "s1",
         "result": [{
-            "id": "e1",
+            "id": "receipt1",
             "facts": ["report: /r/plan_x-001.md"],
+        }, {
+            "id": "prose1", "state": "idle", "result": "success",
         }],
     })
     m.consolidate_events()
     stored = [n for n in storage._notifications if n["source"] == "s1"]
-    check("IRRELEVANT + facts -> delivered", len(stored) == 1,
-          f"stored: {len(stored)}")
+    check("mixed batch -> receipt delivered", len(stored) == 1)
     if stored:
-        check("facts-only content (no IRRELEVANT text)",
+        check("receipt content only (no IRRELEVANT text)",
               "IRRELEVANT" not in stored[0]["content"]
               and "report: /r/plan_x-001.md" in stored[0]["content"],
               f"content: {stored[0]['content']!r}")
+    check("LLM evaluated the prose event", len(llm.calls) == 1)
+    check("model never sees receipt events",
+          "plan_x-001.md" not in llm.calls[0]["history"][0]["content"])
+    # Receipt rows pruned; prose rows pruned too (deliberately irrelevant)
+    check("both handled (pruned)", len(storage.get_unprocessed_events()) == 0)
 
-    # Without facts: the bar works as before — noise pruned
-    m.process_payload({
+    # Prose failure (every provider failed): receipt delivered NOW,
+    # prose survives for retry — and the retry must NOT re-deliver the
+    # receipt as a duplicate.
+    storage2 = FakeStorage()
+    llm2 = FakeChatLLM("main", chat_fn=lambda **kw: "")  # empty -> failure
+    m2 = fresh_manager(llm2, storage2)
+    m2.process_payload({
         "source": "s2",
-        "result": [{"id": "e2", "state": "idle", "result": "success"}],
+        "result": [{
+            "id": "receipt2", "facts": ["report: /r/plan_y-002.md"],
+        }, {
+            "id": "prose2", "event": "email arrived",
+        }],
+    })
+    m2.consolidate_events()
+    stored2 = [n for n in storage2._notifications if n["source"] == "s2"]
+    check("receipt delivered despite prose failure", len(stored2) == 1)
+    unprocessed = storage2.get_unprocessed_events()
+    check("prose rows survive for retry",
+          [e["id"] for e in unprocessed] == ["prose2"],
+          f"left: {[e['id'] for e in unprocessed]}")
+    check("failure backoff registered", m2._in_backoff("s2"))
+
+    # Retry with healthy provider: prose summarized; receipt NOT duplicated
+    llm2.chat_fn = lambda **kw: "An email arrived."
+    m2._source_backoff_until["s2"] = 0.0
+    m2.consolidate_events()
+    stored2 = [n for n in storage2._notifications if n["source"] == "s2"]
+    check("retry delivers prose only (no duplicate receipt)",
+          len(stored2) == 2 and stored2[1]["content"] == "An email arrived.",
+          f"contents: {[n['content'] for n in stored2]!r}")
+    check("backoff reset after full success", not m2._in_backoff("s2"))
+
+    # Prose-only + IRRELEVANT -> pruned (bar works as before)
+    m.process_payload({
+        "source": "s3",
+        "result": [{"id": "e3", "state": "idle", "result": "success"}],
     })
     m.consolidate_events()
-    stored2 = [n for n in storage._notifications if n["source"] == "s2"]
-    check("IRRELEVANT without facts -> pruned", len(stored2) == 0)
+    stored3 = [n for n in storage._notifications if n["source"] == "s3"]
+    check("IRRELEVANT without facts -> pruned", len(stored3) == 0)
 
 
 def main():
@@ -382,7 +418,7 @@ def main():
     test_backoff_pacing()
     test_age_expiry()
     test_mechanical_facts_footer()
-    test_facts_survive_irrelevant()
+    test_receipts_independent_of_prose()
     print(f"\n{PASSED} passed, {FAILED} failed")
     return 1 if FAILED else 0
 

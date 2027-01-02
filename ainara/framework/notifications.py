@@ -42,15 +42,15 @@ Resilience properties (all mechanical, all config-keyed):
   discards — data death is on the freshness axis, not the failure axis).
 - **Age expiry**: events older than ``notifications.events.max_age_hours``
   die mechanically; news that is no longer news is noise.
-- **Mechanical facts**: reserved event ``facts`` lines are appended
-  verbatim to the stored notification AFTER the summarize call — a
-  mechanical artifact (a forensic report path) cannot be swallowed,
-  truncated or paraphrased by the summarize LLM. Skills own the fact
-  values (computed from their data); the framework owns guaranteed
-  presence. The same guarantee covers the relevance bar: an event
-  carrying facts is de-facto relevant, so IRRELEVANT cannot drop it —
-  the framework delivers the receipt alone (rule of thumb; per-user
-  relevance criteria may fine-tune it later).
+- **Mechanical facts**: receipt events (reserved ``facts`` field) are
+  self-delivering — composed mechanically, stored immediately, never
+  touching the summarize LLM. Their relevance is structural (they
+  declare artifacts), so the relevance bar never sees them; a mixed
+  batch composes both surfaces independently, and the model evaluating
+  prose events gains no uncertainty from receipts. Mechanical
+  artifacts (a forensic report path) cannot be swallowed, truncated or
+  paraphrased — the assistant words the receipt live at the turn, the
+  framework owns the artifacts.
 """
 
 import hashlib
@@ -320,22 +320,27 @@ class NotificationManager:
                         f" backoff — deferring {len(rows)} events"
                     )
                     continue
-                events = []
+                pairs = []  # (row, event): row-level handled tracking
                 for row in rows:
                     if not row["data"]:
                         continue
                     try:
-                        events.append(json.loads(row["data"]))
+                        pairs.append((row, json.loads(row["data"])))
                     except Exception as e:
                         logger.error(f"Error processing JSON data back: {e}")
-                if not events:
+                if not pairs:
                     # Unparseable payloads are dead data — prune them.
                     handled_ids.extend(r["id"] for r in rows)
                     continue
-                if self._generate_notification(source, events):
-                    handled_ids.extend(r["id"] for r in rows)
+                handled_pairs = self._generate_notification(source, pairs)
+                handled_ids.extend(r["id"] for r, _ in handled_pairs)
+                if len(handled_pairs) == len(pairs):
                     self._reset_backoff(source)
                 else:
+                    # Unhandled pairs here are ALWAYS provider failures:
+                    # deliberate pruning is marked handled above, so what
+                    # survives is deferred prose (receipts, if any, were
+                    # already delivered and pruned). Pace the retry.
                     self._register_failure(source)
 
             if handled_ids:
@@ -388,10 +393,10 @@ class NotificationManager:
     def _extract_facts(self, new_events: List[Dict]) -> List[str]:
         """Mechanical fact lines from the reserved ``facts`` event field.
 
-        Facts are framework-composed and appended verbatim to the stored
-        notification — they never pass through the summarize LLM, so a
-        mechanical artifact (a forensic report path) cannot be dropped
-        or mangled. Reserved field: skills must not use ``facts`` for
+        Receipt events are composed entirely by the framework — their
+        facts never pass through the summarize LLM, so a mechanical
+        artifact (a forensic report path) cannot be dropped or mangled.
+        Reserved field: skills must not use ``facts`` for
         conversational data.
         """
         lines: List[str] = []
@@ -411,67 +416,85 @@ class NotificationManager:
                     lines.append(fact)
         return lines
 
-    def _generate_notification(self, source: str, new_events: List[Dict]) -> bool:
-        """Summarize the new events into a user-facing notification.
+    def _generate_notification(
+        self, source: str, pairs: List[Any]
+    ) -> List[Any]:
+        """Compose notifications for one source batch.
 
-        Returns True when the events were handled (notification stored,
-        count summary, or deliberately IRRELEVANT content) — the caller
-        may prune them. False means failure: the events must survive for
-        the next pass (backoff deferral is the caller's business).
+        The batch splits per event: **receipt events** (reserved
+        ``facts`` field) are self-delivering — composed mechanically,
+        stored immediately, never touch the LLM; their relevance is
+        structural (they declare artifacts), so the relevance bar never
+        sees them. **Prose events** go through the summarize call and
+        its bar. A mixed batch composes both surfaces independently —
+        receipts ride even when the model prunes the prose part, and
+        no uncertainty is added to the model's evaluation (it only
+        ever sees prose events).
+
+        Returns the handled (row, event) pairs: receipt pairs always;
+        prose pairs only when their path succeeded (or was
+        deliberately pruned as IRRELEVANT). Unhandled prose pairs
+        survive for the next pass — the caller paces retries with
+        backoff, so receipts are never re-delivered as duplicates.
         """
-        try:
-            # If we have too many events, just send a summary count to save tokens
-            if len(new_events) > 10:
-                summary = f"{len(new_events)} new items received."
-            else:
-                prompt = self.template_manager.render(
-                    "framework.notifications.summarize",
-                    {
-                        "source": source,
-                        "events": json.dumps(new_events, indent=2),
-                    },
-                )
+        handled: List[Any] = []
 
-                summary = self._summarize_llm(prompt)
-                if summary is None:
-                    # Every provider in the chain failed; defer the batch.
-                    return False
+        def _is_receipt(pair):
+            _, ev = pair
+            return isinstance(ev, dict) and bool(ev.get("facts"))
 
-            if not summary or "IRRELEVANT" in summary.upper():
-                # Relevance bar. But an event carrying mechanical facts
-                # is de-facto relevant — it ships real artifacts — so
-                # the bar cannot drop it: the framework delivers the
-                # receipt even when the model declines to word it.
-                fact_lines = self._extract_facts(new_events)
-                if not fact_lines:
-                    # Deliberately irrelevant content: handled, prune it.
-                    return True
-                logger.info(
-                    f"NotificationManager: summarize ruled {source}"
-                    " IRRELEVANT but mechanical facts present —"
-                    " delivering receipt"
-                )
-                content = "\n".join(f"  - {line}" for line in fact_lines)
-            else:
-                # 3. Store Notification — model-worded summary first, then
-                # the mechanical facts footer (framework-composed, verbatim;
-                # see _extract_facts). Facts are indented so the chat layer's
-                # per-notification prompt line renders them as sub-bullets.
-                fact_lines = self._extract_facts(new_events)
-                content = summary.strip()
-                if fact_lines:
-                    content = content + "\n" + "\n".join(
-                        f"  - {line}" for line in fact_lines
-                    )
+        receipt_pairs = [p for p in pairs if _is_receipt(p)]
+        prose_pairs = [p for p in pairs if not _is_receipt(p)]
+
+        # Receipts: mechanical, immediate, LLM-free.
+        if receipt_pairs:
+            fact_lines = self._extract_facts(
+                [ev for _, ev in receipt_pairs]
+            )
+            content = "\n".join(f"  - {line}" for line in fact_lines)
             logger.info(
-                f"NotificationManager: Generated notification for {source}"
+                f"NotificationManager: receipt notification for {source}"
             )
             self.storage.add_notification(source, content)
-            return True
+            handled.extend(receipt_pairs)
 
-        except Exception as e:
-            logger.error(f"Error generating notification summary: {e}")
-            return False
+        # Prose: model-worded summary, relevance bar applies.
+        if prose_pairs:
+            prose_events = [ev for _, ev in prose_pairs]
+            try:
+                # If we have too many events, just send a summary count
+                # to save tokens
+                if len(prose_events) > 10:
+                    summary = f"{len(prose_events)} new items received."
+                else:
+                    prompt = self.template_manager.render(
+                        "framework.notifications.summarize",
+                        {
+                            "source": source,
+                            "events": json.dumps(prose_events, indent=2),
+                        },
+                    )
+                    summary = self._summarize_llm(prompt)
+                    if summary is None:
+                        # Every provider in the chain failed; defer the
+                        # prose part (receipts already delivered).
+                        return handled
+
+                if not summary or "IRRELEVANT" in summary.upper():
+                    # Deliberately irrelevant prose: handled, prune it.
+                    handled.extend(prose_pairs)
+                    return handled
+
+                logger.info(
+                    f"NotificationManager: Generated notification for"
+                    f" {source}"
+                )
+                self.storage.add_notification(source, summary.strip())
+                handled.extend(prose_pairs)
+            except Exception as e:
+                logger.error(f"Error generating notification summary: {e}")
+
+        return handled
 
     def _summarize_llm(self, prompt: str):
         """One summarize call over the auxiliary provider chain.
