@@ -294,3 +294,46 @@ Migration rule (config hygiene): when a per-skill flag is retired, a one-time
 startup migration maps its true state into `skills.enabled` and REMOVES the
 legacy key from the user's config (persisted write-back, idempotent — no
 dead keys left behind).
+
+---
+
+## Part IV — Tier audiences
+
+### The principle
+
+**If a skill's outcome is more autonomous work, it belongs to the
+assistant tier by default.** Spawning agents, plan executions or
+authoring routines is a user-proxy act: one explicit, user-conscious
+trigger at the top. Ordinary tools that run short-lived subprocesses
+(command runner, file ops) are unaffected — the criterion is
+autonomous work, not "spawns any process".
+
+Exceptions (an agent legitimately spawning work) are made
+*mechanically*: as deliberate changes to the skill's audience
+declaration in code — visible in the tree, reviewable in a diff —
+never as per-blueprint config.
+
+### Declaration
+
+- `Skill.audiences` class attribute; default
+  `("conversation", "agent")` (both tiers).
+- Reserved category directories make the common case self-evident,
+  mirroring the `user_` namespacing (derivation, not parallel truth —
+  no drift between name and visibility):
+  - `skills/agent/` → id prefix `agent_` → **agents only**
+  - `skills/assistant/` → id prefix `assistant_` → **conversation
+    only**
+- `hiddenCapability` keeps its absolute role (hidden from every tier;
+  container skills).
+- Enforcement is mechanical: the audience axis filters each tier's
+  capability payload, and an id absent from a tier's payload is
+  simply uncallable there (serving and guard mechanics:
+  `orakle-routing.md`, "Tier audiences"). Patching cards ("avoid this
+  if you are an agent") is the rejected alternative: prompt-resident
+  discipline, drift-prone, leaked by every consumer that doesn't read
+  it. Suppression is a **payload fact**, mechanically composed per
+  consumer — never prompt language.
+
+First migration and the case that produced the principle: the plans
+verb map (`assistant_plan_builder` / `assistant_plan_conductor` /
+`agent_plans`), recorded in `docs/proposals/plan-builder.md`.

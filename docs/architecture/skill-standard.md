@@ -129,6 +129,7 @@ teaches the LLM to call the skill wrong.
 | Attribute | Default | Meaning |
 |---|---|---|
 | `ui_mode` | `"view"` | Surface mode for skills shipping a component: `"view"` (reproducible artifact) or `"panel"` (singleton living surface). Binary; unknown values fail closed at discovery. Contract: `orakle-skills.md` Part II. |
+| `audiences` | `("conversation", "agent")` | Tier visibility (doctrine: `orakle-skills.md` Part IV; mechanics: `orakle-routing.md`, "Tier audiences"). The reserved `agent/` / `assistant/` category directories DERIVE it — explicit declaration only matters on neutral ground. |
 | `compound_scope` | `False` | Declared (never inferred) claim that the skill's documented contract covers multi-part requests. |
 | `interpretation_template` | `None` | Template replacing the generic command-interpretation one when the result is worded into speech. |
 | `enabled_by_default` | `True` | FACTORY default only, never runtime state. Set `False` when `run()` can cause effects not every user expects on first run (codegen, file writes, command execution). |

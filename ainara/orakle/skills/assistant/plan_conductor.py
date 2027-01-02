@@ -83,7 +83,7 @@ class AssistantPlanConductor(Skill):
     Assistant-tier by audience (skills/assistant/): launching a plan is a
     user-proxy act — one explicit, user-conscious trigger — so plan
     orchestration is never reachable from agents or plan steps (the
-    skill-audiences proposal); the deterministic launch paths outside the
+    tier audiences doctrine); the deterministic launch paths outside the
     conversation are scheduler crons. Observation (list/status/read) is
     read-only and always available. Surfaces and their objects do not
     overlap: 'status' and 'cancel' here act on plan RUNS (runtime

@@ -91,7 +91,8 @@ This mirrors `system_conductor` exactly: skills are thin relays over the
 owning service's API; no Bureau internals are imported outside Bureau.
 
 **Surface reorganization LANDED 2027-01-01**
-(`docs/proposals/skill-audiences.md`): the plan verbs now live per
+(tier audiences, `docs/architecture/orakle-skills.md` Part IV): the
+plan verbs now live per
 consumer tier — `assistant_plan_builder` (conversation:
 build/edit/status/cancel), `agent_plans` (agents:
 schema/check/save/list/read; today this §3.3 describes under its

@@ -414,7 +414,7 @@ def initialize_components():
     orakle_servers = config.get("orakle.servers", ["http://127.0.0.1:8100"])
     fetcher = OrakleCapabilityFetcher(orakle_servers)
     # Agent tier: request the agent-scoped payload so skills that are
-    # conversation-only never reach agents (skill-audiences proposal).
+    # conversation-only never reach agents (tier audiences doctrine).
     global_capabilities = fetcher.fetch_capabilities(audience="agent")
 
     # Flat skill-property registry (full_key -> descriptor) used by the

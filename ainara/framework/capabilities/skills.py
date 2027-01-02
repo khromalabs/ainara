@@ -129,7 +129,7 @@ def _to_pascal(s: str) -> str:
 def _resolve_audiences(
     instance: Any, parts: tuple, flat: bool
 ) -> tuple:
-    """Tier visibility resolution (skill-audiences proposal).
+    """Tier visibility resolution (tier audiences doctrine).
 
     Reserved category directories (skills/agent/, skills/assistant/)
     derive the audience — derivation, not parallel truth: the tree

@@ -64,6 +64,13 @@ Nexus market model; the separate curated-skills repo was discarded)
   belongs outside core — as a Nexus App or in the user's own directory.
 - **Core bloat directly degrades routing**: every discovered skill is a
   semantic-matcher candidate for every query. Keep core small.
+- **Audience principle** (tier visibility doctrine,
+  `docs/architecture/orakle-skills.md` Part IV): if a skill's outcome
+  is more autonomous work (spawning agents, plan executions, authoring
+  routines), it belongs to the assistant tier by default — a
+  user-proxy act, one explicit user-conscious trigger. Exceptions are
+  code-declaration changes (the `audiences` attribute), never
+  per-blueprint config.
 - **User skills** live in `user_skills.directory` (LLM-generated skills also go
   there — never into core). Capability-id prefixes (`user_`, Nexus apps use
   their own namespace) guarantee no collision with core ids by construction.

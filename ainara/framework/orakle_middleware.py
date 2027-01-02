@@ -486,7 +486,7 @@ class OrakleCapabilityFetcher:
         no sleeps, no retries. Callers that need patience wrap this
         in their own retry policy (see fetch_capabilities).
 
-        ``audience`` requests a tier-scoped payload (skill-audiences
+        ``audience`` requests a tier-scoped payload (tier audiences
         proposal): "conversation" or "agent". None fetches every
         non-hidden capability.
         """
@@ -753,7 +753,7 @@ class OrakleMiddleware:
                 (framework-computed fact, kept fresh via the getter).
                 None or falsy return → block omitted, fail-open.
             audience: Tier identity for LLM-facing payload fetches
-                (skill-audiences proposal) — "conversation" or "agent".
+                (tier audiences doctrine) — "conversation" or "agent".
                 Governs both the degraded-start fetch and the background
                 roster refresh, so a tier never silently widens. None
                 keeps the unfiltered payload (internal consumers).
@@ -763,7 +763,7 @@ class OrakleMiddleware:
         self.system_message = system_message or ""
         self.include_conversation_context = include_conversation_context
         self.user_profile_provider = user_profile_provider
-        # Tier identity for LLM-facing payload fetches (skill-audiences
+        # Tier identity for LLM-facing payload fetches (tier audiences
         # proposal). Governs the degraded-start fetch and the roster
         # refresh so a tier never silently widens to the full payload.
         self.audience = audience

@@ -305,7 +305,7 @@ class CapabilitiesManager:
             view_mode: "llm" (default) for lean output (no schemas, no hidden params),
                        "full" for complete details (schemas, hidden params, schedules).
                        "properties" just listing skills properties
-            audience: optional tier filter (skill-audiences proposal):
+            audience: optional tier filter (tier audiences doctrine):
                       "conversation" or "agent". LLM-facing consumers
                       request their tier; a capability whose declared
                       audiences exclude it is not served at all — the
@@ -546,7 +546,7 @@ class CapabilitiesManager:
             try:
                 # Get view mode from query param, default to 'llm'
                 view_mode = request.args.get("view", "llm")
-                # Audience tier filter (skill-audiences proposal)
+                # Audience tier filter (tier audiences doctrine)
                 audience = request.args.get("audience")
                 if audience is not None and audience not in (
                     "conversation",

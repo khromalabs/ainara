@@ -73,7 +73,7 @@ class AssistantPlanBuilder(Skill):
 
     Assistant-tier by audience (skills/assistant/): spawning an authoring
     agent is a user-proxy act — one explicit, user-conscious trigger — so
-    it is never reachable from agents or plan steps (the skill-audiences
+    it is never reachable from agents or plan steps (the tier audiences
     proposal; the recursion hazard it dissolves).
 
     Behavioral rules:

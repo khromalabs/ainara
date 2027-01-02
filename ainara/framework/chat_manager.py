@@ -273,7 +273,7 @@ class ChatManager:
             self.capabilities = capabilities
         else:
             fetcher = OrakleCapabilityFetcher(self.orakle_servers)
-            # Conversation tier payload (skill-audiences proposal): the
+            # Conversation tier payload (tier audiences doctrine): the
             # assistant's roster excludes agent-only skills.
             self.capabilities = fetcher.fetch_capabilities(
                 audience="conversation"

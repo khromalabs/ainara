@@ -89,6 +89,51 @@ capabilities invisible to the agent universe. The resolution:
   a domain-specific interpretation contract. No
   `if skill_id == ...` branches.
 
+### Tier audiences (payload visibility)
+
+Skills declare which LLM consumers may see and call them; the payload
+each tier fetches is filtered mechanically, so a skill absent from a
+tier's payload is simply uncallable there. Principle and declaration:
+`orakle-skills.md` Part III. Mechanics:
+
+- **Serving**: `/capabilities` carries an audience axis alongside the
+  existing `view` parameter; the filter applies at the same predicate
+  that applies `hidden`/`disabled` (`CapabilitiesManager
+  .get_capabilities`). Bureau fetches the **agent** view for
+  `global_capabilities`; PyBridge fetches the conversation view.
+  Everything downstream self-corrects with zero changes: matcher
+  candidates, capability digest, authoring roster — each consumes its
+  tier's payload, so a hidden-from-agents skill never appears as
+  plan-step vocabulary (and must not: plan steps execute in agent
+  middleware, such a call would fail at runtime).
+- **The scheduler stays unfiltered**: its job discovery and direct
+  `run()` invocations go through the capabilities manager, not an
+  LLM-facing view. Audience filtering lives in the serving layer for
+  LLM-mediated consumers only.
+- **Enforcement — the advertised menu is the callable menu**: the
+  middleware rejects calls to capability ids outside its tier's
+  payload (mechanical, one place — vocabulary is permission at tier
+  level, the mirror of `allowed_skills` at the per-agent level).
+  Direct `/run/{id}` REST calls remain a manual power-user surface
+  (curl-level trust, unchanged).
+- **`allowed_skills` cannot escalate across the tier boundary.**
+  Blueprints narrow within a tier; they never widen across it —
+  otherwise any blueprint would bypass the guard. Audience is
+  authoritative; `allowed_skills` selects a subset of what the tier
+  already grants.
+- **Deliberately rejected: action-level audience filtering inside one
+  skill.** It muddies pill-per-consumer (a skill serves one tier),
+  requires annotation-convention surgery and per-audience description
+  composition. Revisit only if a genuine single-skill multi-tier need
+  appears.
+- **Not issue #18**: this is tier *visibility*, not user-level
+  authorization of dangerous operations. #18 is postponed
+  indefinitely; the enablement flag is the consent fence. The static
+  model is three layers: enablement (consent, wizard), audience
+  (tier), `allowed_skills` (per-agent narrowing). If #18 ever
+  revives, it composes on top — the audience guard already gives it a
+  mechanical boundary to hook into.
+
 ## Routing rule: capability-first, agent-last
 
 > If a single capability's documented contract covers the whole

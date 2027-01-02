@@ -72,7 +72,7 @@ class Skill(ConfigurablePropertiesMixin, ABC):
     # ------------------------------------------------------------------
     hiddenCapability = False
 
-    # Declared tier visibility (skill-audiences proposal): which LLM
+    # Declared tier visibility (tier audiences doctrine): which LLM
     # consumers may see and call this skill — "conversation" (the
     # assistant) and/or "agent" (Bureau agents). Default: both. The
     # reserved category directories (skills/agent/, skills/assistant/)
